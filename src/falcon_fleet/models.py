@@ -1,0 +1,98 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from uuid import UUID
+
+from .rules import Rules
+
+
+@dataclass
+class Tenant:
+    id: UUID
+    slug: str
+    name: str
+    settings: dict = field(default_factory=dict)
+
+    @property
+    def rules(self) -> Rules:
+        return Rules.from_settings(self.settings)
+
+    @property
+    def referent_chat_ids(self) -> list[int]:
+        return [int(c) for c in self.settings.get("referent_telegram_chat_ids", [])]
+
+    @property
+    def direction_chat_ids(self) -> list[int]:
+        return [int(c) for c in self.settings.get("direction_telegram_chat_ids", [])]
+
+
+@dataclass
+class Vehicle:
+    id: UUID
+    tenant_id: UUID
+    label: str
+    category: str = "VL"
+    plate: str | None = None
+    odometer_km: float | None = None
+    fuel_reference_l_100km: float | None = None
+
+
+@dataclass
+class Driver:
+    id: UUID
+    tenant_id: UUID
+    full_name: str
+    vehicle_id: UUID | None = None
+    telegram_user_id: int | None = None
+    telegram_chat_id: int | None = None
+    link_code: str | None = None
+
+
+@dataclass
+class Expense:
+    category: str
+    vehicle_id: UUID | None
+    driver_id: UUID | None
+    spent_on: date | None
+    amount_fcfa: float | None
+    liters: float | None = None
+    odometer_km: float | None = None
+    vendor: str | None = None
+    receipt_file_key: str | None = None
+    extraction_confidence: float | None = None
+    status: str = "enregistre"
+    source_message_id: UUID | None = None
+
+
+@dataclass
+class VehicleDocument:
+    id: UUID
+    vehicle_id: UUID
+    vehicle_label: str
+    doc_type: str
+    expires_on: date | None
+    driver_chat_ids: list[int] = field(default_factory=list)
+
+
+@dataclass
+class MaintenancePlan:
+    id: UUID
+    vehicle_id: UUID
+    vehicle_label: str
+    category: str
+    operation: str
+    interval_km: int | None
+    interval_months: int | None
+    last_done_km: float | None
+    last_done_on: date | None
+    current_km: float | None
+
+
+@dataclass
+class Incident:
+    kind: str
+    vehicle_id: UUID | None
+    driver_id: UUID | None
+    occurred_at: datetime | None
+    description: str
