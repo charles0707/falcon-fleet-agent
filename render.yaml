@@ -28,6 +28,8 @@ services:
         sync: false
       - key: TEST_DRIVER_CODE__FALCON
         sync: false
+      - key: WIALON_TOKEN__FALCON
+        sync: false
       # Générés par Render, à ne pas saisir
       - key: FALCON_APP_PASSWORD
         generateValue: true

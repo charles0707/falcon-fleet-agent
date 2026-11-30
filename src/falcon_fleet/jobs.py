@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from .controls import advance_balance, advance_reminder_stage, check_consumption, usage
 from .deadlines import document_alert_text, next_document_alert
 from .maintenance import MaintenanceStatus, maintenance_due
 from .models import Tenant
@@ -43,7 +44,8 @@ def workdays_between(start: date, end: date) -> int:
     return n
 
 
-def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date) -> list[SentAlert]:
+def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date,
+                     telemetry: dict | None = None) -> list[SentAlert]:
     """Envoie les alertes du jour pour chaque client disposant d'un canal configuré.
 
     Une alerte ou un client en échec est journalisé et n'empêche pas les suivants.
@@ -57,6 +59,13 @@ def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date) -> l
             report += _tenant_alerts(store, sender, tenant, today)
         except Exception:
             log.exception("Alertes du jour en échec pour le client %s", tenant.slug)
+        try:
+            report += _advance_reminders(store, sender, tenant, today)
+        except Exception:
+            log.exception("Relances des avances en échec pour le client %s", tenant.slug)
+        source = (telemetry or {}).get(tenant.slug)
+        if source is not None and today.weekday() == 0:
+            report += _consumption_review(store, sender, tenant, today, source)
     return report
 
 
@@ -143,3 +152,77 @@ def _maintenance_alert(store: Store, tenant: Tenant, plan, today: date) -> tuple
     text = (f"🔧 {plan.vehicle_label} : {plan.operation} {state} ({', '.join(where)}). "
             "Merci de prendre rendez-vous et de me confirmer la date.")
     return stage, text
+
+
+def _fcfa(x: float) -> str:
+    return f"{x:,.0f}".replace(",", " ") + " FCFA"
+
+
+def _advance_reminders(store: Store, sender: Sender, tenant: Tenant, today: date) -> list[SentAlert]:
+    """Relance chauffeur et référent quand une avance n'est pas justifiée par des reçus à temps."""
+    report: list[SentAlert] = []
+    rules = tenant.rules
+    for driver in store.list_drivers(tenant.id):
+        advances = store.advances(tenant.id, driver.id)
+        counted = [a for a in advances if a.status in ("en_attente", "confirmee")]
+        if not counted:
+            continue
+        since = min(a.given_on for a in counted)
+        balance = advance_balance(advances, store.justified_fuel_fcfa(tenant.id, driver.id, since))
+        for advance, left in balance.open_items:
+            stage = advance_reminder_stage(advance, today, rules)
+            if stage is None or stage in store.alerts_sent(tenant.id, "avance", advance.id):
+                continue
+            days = (today - advance.given_on).days
+            recipients = list(tenant.referent_chat_ids)
+            if driver.telegram_chat_id:
+                _send(store, sender, tenant, driver.telegram_chat_id,
+                      f"Rappel : sur l'avance carburant du {advance.given_on:%d/%m/%Y}, {_fcfa(left)} ne sont "
+                      "pas encore justifiés. Envoyez-moi les photos des reçus correspondants.")
+                recipients_driver = 1
+            else:
+                recipients_driver = 0
+            for chat_id in recipients:
+                _send(store, sender, tenant, chat_id,
+                      f"💰 {driver.full_name} : {_fcfa(left)} non justifiés sur l'avance du "
+                      f"{advance.given_on:%d/%m/%Y} ({days} jours).")
+            store.mark_alert_sent(tenant.id, "avance", advance.id, stage)
+            report.append(SentAlert(tenant.slug, "avance", driver.full_name, stage,
+                                    len(recipients) + recipients_driver))
+    return report
+
+
+def _consumption_review(store: Store, sender: Sender, tenant: Tenant, today: date, source) -> list[SentAlert]:
+    """Bilan du lundi : carburant déclaré contre carburant attendu d'après les km et les heures
+    moteur relevés par Wialon, véhicule par véhicule."""
+    from datetime import datetime, time
+    from zoneinfo import ZoneInfo
+    report: list[SentAlert] = []
+    rules = tenant.rules
+    start_day = today - timedelta(days=rules.consumption_window_days)
+    tz = ZoneInfo(tenant.timezone)
+    start, end = datetime.combine(start_day, time(0), tz), datetime.combine(today, time(0), tz)
+    for v in store.list_vehicles(tenant.id):
+        if not v.wialon_unit_id:
+            continue
+        try:
+            stage = f"conso:{today.isoformat()}"
+            if stage in store.alerts_sent(tenant.id, "carburant", v.id):
+                continue
+            declared = store.declared_fuel_liters(tenant.id, v.id, start_day, today - timedelta(days=1))
+            u = usage(source.samples(v.wialon_unit_id, start, end))
+            result = check_consumption(u, declared, mode=v.fuel_control, l_100km=v.fuel_reference_l_100km,
+                                       l_h=v.fuel_reference_l_h, rules=rules)
+            if result is None or not tenant.referent_chat_ids:
+                continue
+            text = (f"⛽ {v.label}, du {start_day:%d/%m} au {today - timedelta(days=1):%d/%m} : "
+                    f"{result.used_l:.0f} L consommés pour {result.expected_l:.0f} L attendus "
+                    f"({result.basis}), soit {result.ratio:.0%} de plus. Merci de vérifier les reçus "
+                    "de la période.").replace("%", " %")
+            for chat_id in tenant.referent_chat_ids:
+                _send(store, sender, tenant, chat_id, text)
+            store.mark_alert_sent(tenant.id, "carburant", v.id, stage)
+            report.append(SentAlert(tenant.slug, "carburant", v.label, stage, len(tenant.referent_chat_ids)))
+        except Exception:
+            log.exception("Bilan de consommation en échec (%s, %s)", tenant.slug, v.label)
+    return report

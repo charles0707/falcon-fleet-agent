@@ -20,7 +20,8 @@ log = logging.getLogger("falcon_fleet")
 
 
 def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
-               senders: Callable[[], dict[str, Sender]] | None = None) -> FastAPI:
+               senders: Callable[[], dict[str, Sender]] | None = None,
+               telemetry: Callable[[], dict] | None = None) -> FastAPI:
     app = FastAPI(title="Falcon Fleet Agent", docs_url=None, redoc_url=None)
 
     @app.get("/health")
@@ -55,15 +56,16 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
         given = (authorization or "").removeprefix("Bearer ").strip()
         if senders is None or not expected or not given or not hmac.compare_digest(expected, given):
             raise HTTPException(status_code=403)
-        background.add_task(_safe_daily, store, senders, date.today())
+        background.add_task(_safe_daily, store, senders, date.today(), telemetry)
         return {"ok": True}
 
     return app
 
 
-def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: date) -> None:
+def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: date,
+                telemetry: Callable[[], dict] | None = None) -> None:
     try:
-        for a in run_daily_alerts(store, senders(), today):
+        for a in run_daily_alerts(store, senders(), today, telemetry() if telemetry else None):
             log.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
     except Exception:
         log.exception("Échec des alertes du jour")
