@@ -58,3 +58,27 @@ def apply_migrations(admin_dsn: str, app_password: str | None = None,
     for name in applied_now:
         log.info("Migration appliquée : %s", name)
     return applied_now
+
+
+def bootstrap_admin(admin_dsn: str, email: str | None, password: str | None) -> bool:
+    """Crée le premier administrateur (ADMIN_EMAIL, ADMIN_INITIAL_PASSWORD) s'il n'existe pas.
+
+    Le mot de passe initial n'est utilisé qu'à la création : le changer ensuite dans l'espace
+    admin, puis vider la variable.
+    """
+    import psycopg
+
+    from .vault import hash_password
+
+    if not email or not password:
+        return False
+    if len(password) < 12:
+        log.warning("ADMIN_INITIAL_PASSWORD trop court (12 caractères au moins) : administrateur non créé")
+        return False
+    with psycopg.connect(admin_dsn, connect_timeout=10) as conn:
+        row = conn.execute("""INSERT INTO admin_users (email, password_hash) VALUES (%s, %s)
+                              ON CONFLICT (email) DO NOTHING RETURNING id""",
+                           (email.strip().lower(), hash_password(password))).fetchone()
+    if row:
+        log.info("Administrateur créé : %s", email)
+    return row is not None

@@ -52,6 +52,7 @@ class Store(Protocol):
     def set_advance_status(self, tenant_id: UUID, advance_id: UUID, status: str) -> None: ...
     def justified_fuel_fcfa(self, tenant_id: UUID, driver_id: UUID, since: date) -> float: ...
     def declared_fuel_liters(self, tenant_id: UUID, vehicle_id: UUID, start: date, end: date) -> float: ...
+    def get_secret(self, tenant_id: UUID, kind: str) -> str | None: ...
 
 
 COUNTED_EXPENSES = ("enregistre", "valide")
@@ -309,6 +310,12 @@ class PostgresStore:
                    AND coalesce(spent_on, created_at::date) >= %s""",
                 (driver_id, list(COUNTED_EXPENSES), since)).fetchone()["s"])
 
+    def get_secret(self, tenant_id, kind):
+        """Jeton chiffré saisi dans l'espace admin (déchiffré par l'appelant, voir runtime.py)."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("SELECT ciphertext FROM tenant_secrets WHERE kind = %s", (kind,)).fetchone()
+            return row["ciphertext"] if row else None
+
     def declared_fuel_liters(self, tenant_id, vehicle_id, start, end):
         with self._tx(tenant_id) as c:
             return float(c.execute(
@@ -333,6 +340,7 @@ class MemoryStore:
         self.sent: set[tuple] = set()
         self.audit_log: list[dict] = []
         self.fuel_advances: list[tuple[UUID, Advance]] = []
+        self.secrets: dict[tuple[UUID, str], str] = {}
 
     # Aides de construction pour les tests
     def add_tenant(self, slug: str, name: str, settings: dict | None = None) -> Tenant:
@@ -497,3 +505,6 @@ class MemoryStore:
         return float(sum(e.liters or 0 for _, e in self._expenses(tenant_id)
                          if e.vehicle_id == vehicle_id and e.category == "carburant"
                          and e.status != "rejete" and e.spent_on and start <= e.spent_on <= end))
+
+    def get_secret(self, tenant_id, kind):
+        return self.secrets.get((tenant_id, kind))

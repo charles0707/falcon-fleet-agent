@@ -22,6 +22,8 @@ from .agent import Agent
 from .extraction import Extractor
 from .files import LocalFileStore, PostgresFileStore
 from .jobs import run_daily_alerts
+from .runtime import Runtime
+from .vault import Vault
 from .store import PostgresStore
 from .telegram import TelegramClient, parse_update
 
@@ -40,50 +42,36 @@ def _files():
     return LocalFileStore(config.files_root())
 
 
-def _telemetry(slug: str):
-    token = config.wialon_token(slug)
-    if not token:
-        return None
-    from .wialon import WialonClient
-    return WialonClient(token, config.wialon_host())
+def _runtime(store) -> Runtime:
+    return Runtime(store, Vault.from_env())
 
 
-def _telemetries(store) -> dict:
-    return {t.slug: c for t in store.list_tenants() if (c := _telemetry(t.slug)) is not None}
-
-
-def _agent(store, slug: str, extractor: Extractor) -> Agent:
-    return Agent(store=store, messenger=_client(slug), reader=extractor, files=_files(),
-                 telemetry=_telemetry(slug))
-
-
-def _senders(store) -> dict:
-    return {t.slug: _client(t.slug) for t in store.list_tenants() if config.telegram_token(t.slug)}
+def _agent(runtime: Runtime, tenant, extractor: Extractor) -> Agent:
+    return Agent(store=runtime.store, messenger=runtime.telegram(tenant), reader=extractor, files=_files(),
+                 telemetry=runtime.telemetry(tenant))
 
 
 def _migrate() -> None:
-    from .migrate import apply_migrations
+    from .migrate import apply_migrations, bootstrap_admin
     admin = config.admin_database_url()
     if not admin:
         sys.exit("Variable ADMIN_DATABASE_URL absente")
     apply_migrations(admin, config.app_password(), config.tenants_to_seed())
+    bootstrap_admin(admin, os.environ.get("ADMIN_EMAIL"), os.environ.get("ADMIN_INITIAL_PASSWORD"))
     from .setup_tenant import configure_tenants
     configure_tenants(admin)
 
 
-def _register_webhooks(store) -> None:
+def _register_webhooks(runtime: Runtime) -> None:
     """Au démarrage, rattache chaque bot configuré à l'adresse publique du service."""
     base = config.public_url()
     if not base:
         return
-    for t in store.list_tenants():
-        secret = config.telegram_webhook_secret(t.slug)
-        if not (config.telegram_token(t.slug) and secret):
-            continue
-        url = f"{base.rstrip('/')}/telegram/{t.slug}/webhook"
+    for t in runtime.store.list_tenants():
         try:
-            _client(t.slug).set_webhook(url, secret)
-            logging.info("Webhook enregistré pour %s : %s", t.slug, url)
+            url = runtime.register_webhook(t, base)
+            if url:
+                logging.info("Webhook enregistré pour %s : %s", t.slug, url)
         except Exception:
             logging.exception("Webhook non enregistré pour %s", t.slug)
 
@@ -127,9 +115,10 @@ def main(argv: list[str] | None = None) -> None:
         _migrate()
 
     store = PostgresStore(config.database_url())
+    runtime = _runtime(store)
 
     if args.cmd == "daily":
-        for a in run_daily_alerts(store, _senders(store), date.today(), _telemetries(store)):
+        for a in run_daily_alerts(store, runtime.senders(), date.today(), runtime.telemetries()):
             logging.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
         return
 
@@ -137,9 +126,9 @@ def main(argv: list[str] | None = None) -> None:
         tenant = store.get_tenant(args.slug)
         if tenant is None:
             sys.exit(f"Client inconnu : {args.slug}")
-        tg = _client(args.slug)
+        tg = runtime.telegram(tenant)
         tg.delete_webhook()
-        agent = _agent(store, args.slug, Extractor())
+        agent = _agent(runtime, tenant, Extractor())
         offset = None
         logging.info("Écoute de @%s (Ctrl+C pour arrêter)", tg.get_me()["username"])
         delay = 1
@@ -164,10 +153,19 @@ def main(argv: list[str] | None = None) -> None:
     if args.cmd == "serve":
         import uvicorn
         from .app import create_app
+        from .admin import AdminDeps
+        from .admin_store import AdminStore
         extractor = Extractor()
-        app = create_app(store, lambda tenant: _agent(store, tenant.slug, extractor),
-                         senders=lambda: _senders(store), telemetry=lambda: _telemetries(store))
-        _register_webhooks(store)
+        admin = None
+        if runtime.vault is not None:
+            admin = AdminDeps(store=AdminStore(config.database_url()), vault=runtime.vault, runtime=runtime,
+                              public_url=config.public_url())
+        else:
+            logging.warning("SECRETS_KEY absente : espace d'administration désactivé")
+        app = create_app(store, lambda tenant: _agent(runtime, tenant, extractor),
+                         senders=runtime.senders, telemetry=runtime.telemetries,
+                         webhook_secret=lambda t: runtime.secret(t, "telegram_webhook_secret"), admin=admin)
+        _register_webhooks(runtime)
         uvicorn.run(app, host=args.host, port=args.port)
 
 

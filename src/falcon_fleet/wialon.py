@@ -25,6 +25,10 @@ DEFAULT_HOST = "https://hst-api.wialon.com"
 
 
 class Telemetry(Protocol):
+    def group_units(self, group_name: str) -> list[tuple[int, str]]:
+        """Unités (identifiant, nom) d'un groupe Wialon désigné par son nom exact."""
+        ...
+
     def samples(self, unit_id: int, start: datetime, end: datetime) -> list[Sample]: ...
 
 
@@ -71,6 +75,23 @@ class WialonClient:
                 by_type.setdefault(s.get("t", ""), []).append(int(sid))
             self._sensors[unit_id] = by_type
         return self._sensors[unit_id]
+
+    def group_units(self, group_name: str) -> list[tuple[int, str]]:
+        """Unités (identifiant, nom) d'un groupe Wialon désigné par son nom exact."""
+        found = self._call("core/search_items", {
+            "spec": {"itemsType": "avl_unit_group", "propName": "sys_name", "propValueMask": group_name,
+                     "sortType": "sys_name"},
+            "force": 1, "flags": 0x1, "from": 0, "to": 0})
+        groups = found.get("items") or []
+        if not groups:
+            raise WialonError(f"Aucun groupe Wialon nommé « {group_name} »")
+        if len(groups) > 1:
+            raise WialonError(f"Plusieurs groupes Wialon correspondent à « {group_name} »")
+        units = []
+        for uid in (groups[0].get("u") or [])[:200]:
+            item = self._call("core/search_item", {"id": uid, "flags": 0x1}).get("item") or {}
+            units.append((int(uid), item.get("nm") or str(uid)))
+        return units
 
     def samples(self, unit_id: int, start: datetime, end: datetime) -> list[Sample]:
         loaded = self._call("messages/load_interval", {

@@ -1,0 +1,176 @@
+"""Espace d'administration : connexion, création d'un client, jetons chiffrés, véhicules, chauffeurs."""
+
+import re
+
+import pytest
+
+psycopg = pytest.importorskip("psycopg")
+from fastapi.testclient import TestClient  # noqa: E402
+
+from falcon_fleet.admin import AdminDeps  # noqa: E402
+from falcon_fleet.admin_store import AdminStore  # noqa: E402
+from falcon_fleet.app import create_app  # noqa: E402
+from falcon_fleet.migrate import bootstrap_admin  # noqa: E402
+from falcon_fleet.runtime import Runtime  # noqa: E402
+from falcon_fleet.store import PostgresStore  # noqa: E402
+from falcon_fleet.vault import Vault, check_password, hash_password  # noqa: E402
+
+EMAIL, PASSWORD = "admin@falcon.example", "un-mot-de-passe-solide"
+TOKEN = "123456:ABCdef_ghiJKL"
+
+
+class FakeBot:
+    instances = []
+
+    def __init__(self, token):
+        if token != TOKEN:
+            raise RuntimeError("Unauthorized")
+        self.webhooks = []
+        FakeBot.instances.append(self)
+
+    def get_me(self):
+        return {"username": "kouassi_flotte_bot"}
+
+    def set_webhook(self, url, secret):
+        self.webhooks.append((url, secret))
+
+
+class FakeWialon:
+    def __init__(self, token):
+        assert token == "jeton-wialon"
+
+    def group_units(self, name):
+        assert name == "KOUASSI"
+        return [(601341078, "4868 LL 01 /  RENAULT DOKKER"), (601364454, "SUZUKI")]
+
+
+@pytest.fixture
+def admin_app(pg):
+    admin_dsn, app_dsn = pg
+    bootstrap_admin(admin_dsn, EMAIL, PASSWORD)
+    vault = Vault("cle-maitresse-de-test-0123456789")
+    store = PostgresStore(app_dsn)
+    deps = AdminDeps(store=AdminStore(app_dsn), vault=vault, runtime=Runtime(store, vault),
+                     public_url="https://flotte.example", telegram_factory=FakeBot,
+                     wialon_factory=FakeWialon, secure_cookie=False)
+    app = create_app(store, lambda t: None, webhook_secret=lambda t: deps.runtime.secret(t, "telegram_webhook_secret"),
+                     admin=deps)
+    return TestClient(app), deps, admin_dsn
+
+
+def login(client):
+    r = client.post("/admin/login", data={"email": EMAIL, "password": PASSWORD}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/admin"
+    return re.search(r'name="csrf" value="([0-9a-f]+)"', client.get("/admin").text)[1]
+
+
+def test_mots_de_passe_et_chiffrement():
+    h = hash_password("abcdefghijkl")
+    assert check_password("abcdefghijkl", h) and not check_password("autre", h)
+    v = Vault("cle-maitresse-de-test-0123456789")
+    c = v.encrypt(TOKEN)
+    assert TOKEN not in c and v.decrypt(c) == TOKEN
+    assert v.unsign(v.sign({"a": 1}, 60))["a"] == 1
+    assert v.unsign(v.sign({"a": 1}, 60) + "x") is None
+
+
+def test_acces_refuse_sans_connexion(admin_app):
+    client, *_ = admin_app
+    r = client.get("/admin", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/admin/login"
+    bad = client.post("/admin/login", data={"email": EMAIL, "password": "mauvais"}, follow_redirects=False)
+    assert bad.headers["location"].startswith("/admin/login")
+
+
+def test_formulaire_sans_jeton_csrf_refuse(admin_app):
+    client, *_ = admin_app
+    login(client)
+    r = client.post("/admin/clients", data={"slug": "pirate", "name": "X", "csrf": "faux"})
+    assert r.status_code == 403
+
+
+def test_parcours_complet_d_un_nouveau_client(admin_app):
+    client, deps, admin_dsn = admin_app
+    csrf = login(client)
+
+    r = client.post("/admin/clients", data={"csrf": csrf, "slug": "kouassi", "name": "Transports Kouassi"},
+                    follow_redirects=False)
+    assert r.headers["location"] == "/admin/clients/kouassi?ok=client_cree"
+    assert client.post("/admin/clients", data={"csrf": csrf, "slug": "kouassi", "name": "Doublon"},
+                       follow_redirects=False).headers["location"] == "/admin?err=slug_pris"
+
+    # Jeton Telegram : vérifié, chiffré, bot branché sur l'adresse publique.
+    r = client.post("/admin/clients/kouassi/telegram", data={"csrf": csrf, "token": "faux"}, follow_redirects=False)
+    assert r.headers["location"].endswith("err=telegram")
+    r = client.post("/admin/clients/kouassi/telegram", data={"csrf": csrf, "token": TOKEN}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=telegram_webhook")
+    url, secret = FakeBot.instances[-1].webhooks[-1]
+    assert url == "https://flotte.example/telegram/kouassi/webhook"
+    with psycopg.connect(admin_dsn) as c:
+        stored = [row[0] for row in c.execute(
+            "SELECT ciphertext FROM tenant_secrets s JOIN tenants t ON t.id = s.tenant_id WHERE t.slug = 'kouassi'")]
+    assert len(stored) == 2 and all(TOKEN not in x and secret not in x for x in stored)
+    tenant = deps.store.get_tenant("kouassi")
+    assert deps.runtime.secret(tenant, "telegram_bot_token") == TOKEN
+
+    # Le webhook du nouveau client accepte son secret et refuse les autres.
+    assert client.post("/telegram/kouassi/webhook", json={}, headers={"X-Telegram-Bot-Api-Secret-Token": "x"}).status_code == 403
+    assert client.post("/telegram/kouassi/webhook", json={}, headers={"X-Telegram-Bot-Api-Secret-Token": secret}).status_code == 200
+
+    # Paramètres : référents, prix du mois, seuils.
+    r = client.post("/admin/clients/kouassi/parametres", data={
+        "csrf": csrf, "name": "Transports Kouassi", "timezone": "Africa/Abidjan", "referents": "111, 222",
+        "direction": "333", "price_super": "875", "price_gasoil": "715", "document_alert_days": "30, 15, 7, 3",
+        "fuel_gap": "20", "price_tolerance": "5", "advance_days": "10"}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=parametres")
+    tenant = deps.store.get_tenant("kouassi")
+    assert tenant.referent_chat_ids == [111, 222] and tenant.direction_chat_ids == [333]
+    rules = tenant.rules
+    assert rules.fuel_gap_ratio == 0.2 and rules.fuel_price_tolerance_ratio == 0.05
+    assert rules.advance_justify_days == 10 and rules.document_alert_days == (30, 15, 7, 3)
+    assert list(tenant.settings["fuel_prices"].values()) == [{"super": 875, "gasoil": 715}]
+    assert client.post("/admin/clients/kouassi/parametres", data={"csrf": csrf, "name": "x", "timezone": "Mars/Olympus"},
+                       follow_redirects=False).headers["location"].endswith("err=fuseau")
+
+    # Wialon : jeton puis import du groupe, sans doublon au second import.
+    client.post("/admin/clients/kouassi/wialon", data={"csrf": csrf, "token": "jeton-wialon"})
+    client.post("/admin/clients/kouassi/wialon/import", data={"csrf": csrf, "group": "KOUASSI"})
+    client.post("/admin/clients/kouassi/wialon/import", data={"csrf": csrf, "group": "KOUASSI"})
+    vehicles = deps.store.vehicle_rows(tenant.id)
+    assert sorted(v["wialon_unit_id"] for v in vehicles) == [601341078, 601364454]
+
+    # Fiche véhicule complétée.
+    dokker = next(v for v in vehicles if v["wialon_unit_id"] == 601341078)
+    r = client.post(f"/admin/clients/kouassi/vehicules/{dokker['id']}", data={
+        "csrf": csrf, "label": "4868 LL 01 · DOKKER", "plate": "4868 LL 01", "fuel_type": "super",
+        "tank_capacity_l": "60", "fuel_reference_l_100km": "7,2", "fuel_reference_l_h": "1.2",
+        "fuel_control": "km_heure", "wialon_unit_id": "601341078", "active": "1"}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=vehicule#vehicules")
+    v = deps.store.get_vehicle(tenant.id, dokker["id"])
+    assert (v.label, v.plate, v.fuel_type, v.tank_capacity_l, v.fuel_reference_l_100km, v.fuel_control) == (
+        "4868 LL 01 · DOKKER", "4868 LL 01", "super", 60.0, 7.2, "km_heure")
+    bad = client.post(f"/admin/clients/kouassi/vehicules/{dokker['id']}",
+                      data={"csrf": csrf, "fuel_control": "n'importe quoi"}, follow_redirects=False)
+    assert bad.headers["location"].endswith("err=champ#vehicules")
+
+    # Chauffeur : lien d'activation affiché avec le nom du bot, utilisable par l'agent.
+    client.post("/admin/clients/kouassi/chauffeurs", data={"csrf": csrf, "full_name": "KOUAKOU BRUNO",
+                                                           "vehicle_id": str(dokker["id"])})
+    page = client.get("/admin/clients/kouassi").text
+    code = re.search(r"https://t\.me/kouassi_flotte_bot\?start=([\w-]+)", page)[1]
+    driver = deps.store.link_driver(tenant.id, code, user_id=42, chat_id=42)
+    assert driver is not None and driver.vehicle_id == dokker["id"]
+    assert TOKEN not in page and "jeton-wialon" not in page
+
+    overview = client.get("/admin").text
+    assert "Transports Kouassi" in overview and "@kouassi_flotte_bot" in overview
+
+
+def test_un_admin_ne_voit_pas_les_jetons_d_un_client_sans_cle(admin_app):
+    client, deps, _ = admin_app
+    tenant = deps.store.get_tenant("kouassi") or deps.store.get_tenant("falcon")
+    other = Runtime(deps.runtime.store, Vault("une-autre-cle-maitresse-0000000"))
+    if deps.store.get_secret(tenant.id, "telegram_bot_token"):
+        from falcon_fleet.vault import VaultError
+        with pytest.raises(VaultError):
+            other.secret(tenant, "telegram_bot_token")
