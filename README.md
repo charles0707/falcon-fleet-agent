@@ -146,7 +146,7 @@ client sans toucher à l'hébergement :
 6. **Chauffeurs** : chaque chauffeur reçoit un lien d'activation `t.me/<bot>?start=<code>` à usage
    unique. Un nouveau lien détache l'ancien téléphone.
 
-Sécurité : mots de passe hachés (scrypt), session signée valable 8 h, cookie HttpOnly et
+Sécurité : mots de passe hachés (scrypt), session signée valable 8 h et fermée par un changement de mot de passe, cookie HttpOnly et
 SameSite=Strict, jeton anti-falsification sur chaque formulaire, blocage de 15 minutes après
 5 échecs de connexion. Les données de chaque client restent cloisonnées par la Row Level Security.
 

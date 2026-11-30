@@ -29,3 +29,6 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON tenant_secrets TO falcon_app;
 ALTER TABLE tenants ADD COLUMN telegram_bot_username text;
 ALTER TABLE tenants ADD COLUMN active boolean NOT NULL DEFAULT true;
 GRANT INSERT, UPDATE ON tenants TO falcon_app;
+
+-- Une unité Wialon ne correspond qu'à un véhicule du client (imports simultanés sans doublon).
+CREATE UNIQUE INDEX vehicles_wialon_unit ON vehicles (tenant_id, wialon_unit_id) WHERE wialon_unit_id IS NOT NULL;

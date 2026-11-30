@@ -13,7 +13,9 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import datetime
+import hashlib
+import hmac
 from typing import Callable
 from uuid import UUID
 from zoneinfo import available_timezones
@@ -54,7 +56,14 @@ ERRORS = {
     "champ": "Valeur invalide dans le formulaire.",
     "mot_de_passe": "Mot de passe actuel incorrect, ou nouveau mot de passe trop court (12 caractères au moins).",
     "fuseau": "Fuseau horaire inconnu (exemple : Africa/Abidjan).",
+    "telegram_pris": "Ce bot Telegram est déjà utilisé par un autre client : un bot ne peut servir qu'un client.",
+    "telegram_env": "Le jeton de ce bot est fixé dans l'hébergement (variable d'environnement) : retirez-la avant d'en saisir un ici.",
+    "webhook": "Telegram n'a pas accepté le branchement du bot. Rien n'a été modifié : réessayez dans un instant.",
+    "chauffeur_inactif": "Réactivez d'abord ce chauffeur : un lien d'activation ne fonctionne que pour un chauffeur actif.",
+    "chauffeur_existe": "Un chauffeur actif porte déjà ce nom.",
+    "formulaire": "Formulaire expiré : rechargez la page et recommencez.",
 }
+MAX_TRACKED_FAILURES = 10_000
 
 
 @dataclass
@@ -108,6 +117,7 @@ label{display:block;font-size:13px;color:var(--muted)}label input,label select{d
 LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block body %}
 <section style="max-width:380px;margin:60px auto"><h1>Administration</h1>
 <form method="post" action="/admin/login" class="grid" style="grid-template-columns:1fr">
+<input type="hidden" name="csrf" value="{{ login_csrf }}">
 <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
 <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>
 <button>Se connecter</button></form></section>{% endblock %}"""
@@ -229,16 +239,42 @@ def build_router(deps: AdminDeps) -> APIRouter:
 
     # -- session -------------------------------------------------------------------------------------
 
-    def session(request: Request) -> dict | None:
-        token = request.cookies.get(COOKIE)
-        data = deps.vault.unsign(token)
-        return {**data, "token": token} if data else None
+    def fingerprint(admin: dict) -> str:
+        # Change avec le mot de passe : une session ouverte avant un changement de mot de passe
+        # (ou un cookie copié) cesse d'être valable.
+        return hmac.new(deps.vault.csrf("session").encode(), admin["password_hash"].encode(),
+                        hashlib.sha256).hexdigest()[:24]
+
+    def new_session(admin: dict) -> str:
+        return deps.vault.sign({"aid": str(admin["id"]), "email": admin["email"], "pv": fingerprint(admin)},
+                               SESSION_TTL_S)
+
+    def set_session(resp, admin: dict) -> None:
+        resp.set_cookie(COOKIE, new_session(admin), max_age=SESSION_TTL_S, httponly=True,
+                        secure=deps.secure_cookie, samesite="strict", path="/admin")
 
     def require(request: Request) -> dict:
-        s = session(request)
-        if s is None:
+        token = request.cookies.get(COOKIE)
+        data = deps.vault.unsign(token)
+        admin = st.find_admin(data["email"]) if data and data.get("email") else None
+        if admin is None or str(admin["id"]) != data.get("aid") or not hmac.compare_digest(
+                fingerprint(admin), str(data.get("pv", ""))):
             raise HTTPException(status_code=303, headers={"Location": "/admin/login"})
-        return s
+        return {**data, "token": token}
+
+    def failure_state(key) -> tuple[int, float]:
+        now = time.time()
+        if len(deps.failures) > MAX_TRACKED_FAILURES:
+            for k, (_, since) in list(deps.failures.items()):
+                if now - since >= LOCK_S:
+                    deps.failures.pop(k, None)
+            while len(deps.failures) > MAX_TRACKED_FAILURES:
+                deps.failures.pop(next(iter(deps.failures)))
+        count, since = deps.failures.get(key, (0, now))
+        if now - since >= LOCK_S:  # fenêtre écoulée : on repart de zéro, à partir de maintenant
+            deps.failures.pop(key, None)
+            return 0, now
+        return count, since
 
     def check_csrf(s: dict, token: str) -> None:
         if not secrets.compare_digest(deps.vault.csrf(s["token"]), token or ""):
@@ -266,25 +302,25 @@ def build_router(deps: AdminDeps) -> APIRouter:
 
     @r.get("/login", response_class=HTMLResponse)
     def login_form(request: Request):
-        return page("login", request, None)
+        return page("login", request, None, login_csrf=deps.vault.sign({"login": 1}, 3600))
 
     @r.post("/login")
-    def login(request: Request, email: str = Form(...), password: str = Form(...)):
+    def login(request: Request, email: str = Form(...), password: str = Form(...), csrf: str = Form("")):
+        if not (deps.vault.unsign(csrf) or {}).get("login"):
+            return RedirectResponse("/admin/login?err=formulaire", status_code=303)
         key = (request.client.host if request.client else "?", email.strip().lower())
-        count, since = deps.failures.get(key, (0, time.time()))
-        if count >= MAX_FAILURES and time.time() - since < LOCK_S:
+        count, since = failure_state(key)
+        if count >= MAX_FAILURES:
             return RedirectResponse("/admin/login?err=champ", status_code=303)
         admin = st.find_admin(email)
         if not admin or not check_password(password, admin["password_hash"]):
-            deps.failures[key] = (count + 1 if time.time() - since < LOCK_S else 1, since)
+            deps.failures[key] = (count + 1, since)
             log.warning("Échec de connexion à l'espace admin pour %s", key[1])
             return RedirectResponse("/admin/login?err=champ", status_code=303)
         deps.failures.pop(key, None)
         st.touch_login(admin["id"])
         resp = RedirectResponse("/admin", status_code=303)
-        resp.set_cookie(COOKIE, deps.vault.sign({"aid": str(admin["id"]), "email": admin["email"]}, SESSION_TTL_S),
-                        max_age=SESSION_TTL_S, httponly=True, secure=deps.secure_cookie, samesite="strict",
-                        path="/admin")
+        set_session(resp, admin)
         return resp
 
     @r.post("/logout")
@@ -306,8 +342,12 @@ def build_router(deps: AdminDeps) -> APIRouter:
         admin = st.find_admin(s["email"])
         if not admin or not check_password(current, admin["password_hash"]) or len(new) < 12:
             return RedirectResponse("/admin/compte?err=mot_de_passe", status_code=303)
-        st.set_password(admin["id"], hash_password(new))
-        return RedirectResponse("/admin/compte?ok=mot_de_passe", status_code=303)
+        new_hash = hash_password(new)
+        st.set_password(admin["id"], new_hash)
+        # Les autres sessions sont invalidées ; celle-ci reçoit un cookie à jour.
+        resp = RedirectResponse("/admin/compte?ok=mot_de_passe", status_code=303)
+        set_session(resp, {**admin, "password_hash": new_hash})
+        return resp
 
     # -- clients -------------------------------------------------------------------------------------
 
@@ -329,7 +369,12 @@ def build_router(deps: AdminDeps) -> APIRouter:
             return RedirectResponse("/admin?err=slug", status_code=303)
         if st.tenant_row(slug):
             return RedirectResponse("/admin?err=slug_pris", status_code=303)
-        t = st.create_tenant(slug, name.strip())
+        try:
+            t = st.create_tenant(slug, name.strip())
+        except Exception as e:  # création simultanée du même identifiant
+            if type(e).__name__ != "UniqueViolation":
+                raise
+            return RedirectResponse("/admin?err=slug_pris", status_code=303)
         st.audit(t.id, f"admin:{s['email']}", "client_cree", "tenant", t.id, None)
         return back(slug, ok="client_cree")
 
@@ -337,7 +382,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
     def client(request: Request, slug: str):
         s = require(request)
         t, row = tenant_or_404(slug)
-        month = f"{date.today():%Y-%m}"
+        month = f"{datetime.now(t.tz):%Y-%m}"
         prices = (t.settings.get("fuel_prices") or {})
         prices = prices.get(month, {}) if isinstance(prices.get(month), dict) else prices
         rules = t.rules
@@ -369,7 +414,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
         settings["referent_telegram_chat_ids"] = _ids(referents)
         settings["direction_telegram_chat_ids"] = _ids(direction)
         try:
-            month = f"{date.today():%Y-%m}"
+            month = f"{datetime.now(t.tz):%Y-%m}"
             prices = settings.get("fuel_prices") if isinstance(settings.get("fuel_prices"), dict) else {}
             if prices and not any(re.fullmatch(r"\d{4}-\d{2}", k) for k in prices):
                 prices = {}  # ancien barème unique : remplacé par un barème mensuel
@@ -379,15 +424,22 @@ def build_router(deps: AdminDeps) -> APIRouter:
             settings["fuel_prices"] = prices
             rules = dict(settings.get("rules") or {})
             days = sorted({int(d) for d in re.findall(r"\d+", document_alert_days)}, reverse=True)
+            # Un champ vidé retire le réglage du client : la valeur par défaut s'applique de nouveau.
             if days:
                 rules["document_alert_days"] = days
-            for key, raw, scale in (("fuel_gap_ratio", fuel_gap, 100), ("fuel_price_tolerance_ratio", price_tolerance, 100)):
+            else:
+                rules.pop("document_alert_days", None)
+            for key, raw in (("fuel_gap_ratio", fuel_gap), ("fuel_price_tolerance_ratio", price_tolerance)):
                 v = _num(raw)
                 if v is not None:
-                    rules[key] = v / scale
+                    rules[key] = v / 100
+                else:
+                    rules.pop(key, None)
             v = _num(advance_days, int)
             if v:
                 rules["advance_justify_days"] = v
+            else:
+                rules.pop("advance_justify_days", None)
             settings["rules"] = rules
         except ValueError:
             return back(slug, err="champ")
@@ -402,24 +454,29 @@ def build_router(deps: AdminDeps) -> APIRouter:
         s = require(request)
         check_csrf(s, csrf)
         t, _ = tenant_or_404(slug)
+        if ENV["telegram_bot_token"](slug) or ENV["telegram_webhook_secret"](slug):
+            return back(slug, err="telegram_env")
         token = token.strip()
         try:
             client = deps.telegram_factory(token)
             me = client.get_me()
         except Exception:
             return back(slug, err="telegram")
-        st.set_secret(t.id, "telegram_bot_token", deps.vault.encrypt(token))
-        st.set_bot_username(t.id, me.get("username"))
+        username = me.get("username")
+        if st.bot_owner(username, exclude=t.id):
+            return back(slug, err="telegram_pris")
         webhook_secret = secrets.token_urlsafe(32)
-        st.set_secret(t.id, "telegram_webhook_secret", deps.vault.encrypt(webhook_secret))
-        st.audit(t.id, f"admin:{s['email']}", "jeton_telegram", "tenant", t.id, {"bot": me.get("username")})
         if deps.public_url:
+            # Le webhook est branché avant l'enregistrement : en cas d'échec, rien n'est modifié.
             try:
                 client.set_webhook(f"{deps.public_url.rstrip('/')}/telegram/{slug}/webhook", webhook_secret)
-                return back(slug, ok="telegram_webhook")
-            except Exception:
-                log.exception("Webhook non enregistré pour %s", slug)
-        return back(slug, ok="telegram")
+            except Exception as e:
+                # Jamais l'exception complète : l'URL d'appel de Telegram contient le jeton.
+                log.warning("Webhook Telegram non enregistré pour %s (%s)", slug, type(e).__name__)
+                return back(slug, err="webhook")
+        st.save_bot(t.id, username, deps.vault.encrypt(token), deps.vault.encrypt(webhook_secret))
+        st.audit(t.id, f"admin:{s['email']}", "jeton_telegram", "tenant", t.id, {"bot": username})
+        return back(slug, ok="telegram_webhook" if deps.public_url else "telegram")
 
     @r.post("/clients/{slug}/wialon")
     def save_wialon(request: Request, slug: str, csrf: str = Form(""), token: str = Form(...)):
@@ -447,8 +504,9 @@ def build_router(deps: AdminDeps) -> APIRouter:
                 from .wialon import WialonClient
                 factory = lambda tok: WialonClient(tok, config.wialon_host())  # noqa: E731
             units = factory(token).group_units(group.strip())
-        except Exception:
-            log.exception("Import Wialon impossible pour %s", slug)
+        except Exception as e:
+            log.warning("Import Wialon impossible pour %s (%s: %s)", slug, type(e).__name__,
+                        e if type(e).__name__ == "WialonError" else "détail masqué")
             return back(slug, err="wialon")
         added = sum(st.import_vehicle(t.id, name, uid) for uid, name in units)
         st.audit(t.id, f"admin:{s['email']}", "import_wialon", "tenant", t.id,
@@ -519,6 +577,8 @@ def build_router(deps: AdminDeps) -> APIRouter:
         t, _ = tenant_or_404(slug)
         if not full_name.strip():
             return back(slug, err="champ")
+        if st.active_driver_named(t.id, full_name.strip()):  # double envoi du formulaire, homonyme
+            return back(slug, err="chauffeur_existe", anchor="#chauffeurs")
         st.add_driver(t.id, full_name.strip(), _vehicle(vehicle_id))
         return back(slug, ok="chauffeur", anchor="#chauffeurs")
 
@@ -536,7 +596,8 @@ def build_router(deps: AdminDeps) -> APIRouter:
         s = require(request)
         check_csrf(s, csrf)
         t, _ = tenant_or_404(slug)
-        st.new_driver_code(t.id, driver_id)
+        if not st.new_driver_code(t.id, driver_id):
+            return back(slug, err="chauffeur_inactif", anchor="#chauffeurs")
         st.audit(t.id, f"admin:{s['email']}", "nouveau_lien", "driver", driver_id, None)
         return back(slug, ok="lien", anchor="#chauffeurs")
 

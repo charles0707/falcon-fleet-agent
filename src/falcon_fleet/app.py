@@ -61,13 +61,13 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
         given = (authorization or "").removeprefix("Bearer ").strip()
         if senders is None or not expected or not given or not hmac.compare_digest(expected, given):
             raise HTTPException(status_code=403)
-        background.add_task(_safe_daily, store, senders, date.today(), telemetry)
+        background.add_task(_safe_daily, store, senders, None, telemetry)
         return {"ok": True}
 
     return app
 
 
-def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: date,
+def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: date | None,
                 telemetry: Callable[[], dict] | None = None) -> None:
     try:
         for a in run_daily_alerts(store, senders(), today, telemetry() if telemetry else None):

@@ -117,6 +117,10 @@ def test_parametrage_par_variables(pg, monkeypatch):
     store = PostgresStore(app_dsn)
     tenant = store.get_tenant("falcon")
     assert tenant.referent_chat_ids == [111, 222]
+    # Valeur de départ seulement : une liste déjà enregistrée (espace admin) n'est pas écrasée.
+    monkeypatch.setenv("REFERENT_TELEGRAM_IDS__FALCON", "333")
+    configure_tenants(admin_dsn)
+    assert store.get_tenant("falcon").referent_chat_ids == [111, 222]
     driver = store.link_driver(tenant.id, "essai-42", user_id=5, chat_id=5)
     assert driver is not None and driver.full_name == "Chauffeur d'essai"
 

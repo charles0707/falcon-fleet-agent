@@ -58,8 +58,13 @@ def admin_app(pg):
     return TestClient(app), deps, admin_dsn
 
 
-def login(client):
-    r = client.post("/admin/login", data={"email": EMAIL, "password": PASSWORD}, follow_redirects=False)
+def login_csrf(client):
+    return re.search(r'name="csrf" value="([^"]+)"', client.get("/admin/login").text)[1]
+
+
+def login(client, password=PASSWORD):
+    r = client.post("/admin/login", data={"email": EMAIL, "password": password, "csrf": login_csrf(client)},
+                    follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/admin"
     return re.search(r'name="csrf" value="([0-9a-f]+)"', client.get("/admin").text)[1]
 
@@ -78,8 +83,47 @@ def test_acces_refuse_sans_connexion(admin_app):
     client, *_ = admin_app
     r = client.get("/admin", follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"] == "/admin/login"
-    bad = client.post("/admin/login", data={"email": EMAIL, "password": "mauvais"}, follow_redirects=False)
-    assert bad.headers["location"].startswith("/admin/login")
+    bad = client.post("/admin/login", data={"email": EMAIL, "password": "mauvais", "csrf": login_csrf(client)},
+                      follow_redirects=False)
+    assert bad.headers["location"].startswith("/admin/login") and "set-cookie" not in bad.headers
+    assert client.get("/admin", follow_redirects=False).status_code == 303
+    # Connexion sans le jeton du formulaire de connexion : refusée.
+    r = client.post("/admin/login", data={"email": EMAIL, "password": PASSWORD}, follow_redirects=False)
+    assert r.headers["location"] == "/admin/login?err=formulaire"
+
+
+def test_blocage_apres_echecs_repetes(admin_app):
+    client, deps, _ = admin_app
+    from falcon_fleet import admin as admin_module
+
+    def attempt(pw):
+        return client.post("/admin/login", data={"email": EMAIL, "password": pw, "csrf": login_csrf(client)},
+                           follow_redirects=False).headers["location"]
+
+    for _ in range(admin_module.MAX_FAILURES):
+        attempt("mauvais")
+    assert attempt(PASSWORD) == "/admin/login?err=champ"  # bloqué, même avec le bon mot de passe
+    # Fenêtre écoulée : le compteur repart de zéro mais se remplit de nouveau.
+    for key, (count, since) in list(deps.failures.items()):
+        deps.failures[key] = (count, since - admin_module.LOCK_S - 1)
+    for _ in range(admin_module.MAX_FAILURES):
+        attempt("mauvais")
+    assert attempt(PASSWORD) == "/admin/login?err=champ"
+    deps.failures.clear()
+
+
+def test_changement_de_mot_de_passe_ferme_les_autres_sessions(admin_app):
+    client, deps, _ = admin_app
+    other = TestClient(client.app)
+    csrf = login(client)
+    login(other)
+    new = "un-autre-mot-de-passe-solide"
+    r = client.post("/admin/compte", data={"csrf": csrf, "current": PASSWORD, "new": new}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=mot_de_passe")
+    assert client.get("/admin", follow_redirects=False).status_code == 200
+    assert other.get("/admin", follow_redirects=False).status_code == 303
+    csrf = re.search(r'name="csrf" value="([0-9a-f]+)"', client.get("/admin/compte").text)[1]
+    client.post("/admin/compte", data={"csrf": csrf, "current": new, "new": PASSWORD})
 
 
 def test_formulaire_sans_jeton_csrf_refuse(admin_app):
@@ -102,6 +146,7 @@ def test_parcours_complet_d_un_nouveau_client(admin_app):
     # Jeton Telegram : vérifié, chiffré, bot branché sur l'adresse publique.
     r = client.post("/admin/clients/kouassi/telegram", data={"csrf": csrf, "token": "faux"}, follow_redirects=False)
     assert r.headers["location"].endswith("err=telegram")
+    assert deps.store.get_secret(deps.store.get_tenant("kouassi").id, "telegram_bot_token") is None
     r = client.post("/admin/clients/kouassi/telegram", data={"csrf": csrf, "token": TOKEN}, follow_redirects=False)
     assert r.headers["location"].endswith("ok=telegram_webhook")
     url, secret = FakeBot.instances[-1].webhooks[-1]
@@ -161,6 +206,25 @@ def test_parcours_complet_d_un_nouveau_client(admin_app):
     driver = deps.store.link_driver(tenant.id, code, user_id=42, chat_id=42)
     assert driver is not None and driver.vehicle_id == dokker["id"]
     assert TOKEN not in page and "jeton-wialon" not in page
+    # Double envoi du formulaire : pas de second chauffeur.
+    r = client.post("/admin/clients/kouassi/chauffeurs", data={"csrf": csrf, "full_name": "Kouakou Bruno"},
+                    follow_redirects=False)
+    assert r.headers["location"].endswith("err=chauffeur_existe#chauffeurs")
+    # Chauffeur désactivé : pas de nouveau lien.
+    client.post(f"/admin/clients/kouassi/chauffeurs/{driver.id}", data={"csrf": csrf, "active": ""})
+    r = client.post(f"/admin/clients/kouassi/chauffeurs/{driver.id}/lien", data={"csrf": csrf},
+                    follow_redirects=False)
+    assert r.headers["location"].endswith("err=chauffeur_inactif#chauffeurs")
+
+    # Un seuil vidé revient à la valeur par défaut.
+    client.post("/admin/clients/kouassi/parametres", data={"csrf": csrf, "name": "Transports Kouassi",
+                                                          "timezone": "Africa/Abidjan", "fuel_gap": ""})
+    assert "fuel_gap_ratio" not in deps.store.get_tenant("kouassi").settings["rules"]
+
+    # Le même bot ne peut pas servir un second client.
+    client.post("/admin/clients", data={"csrf": csrf, "slug": "autre", "name": "Autre client"})
+    r = client.post("/admin/clients/autre/telegram", data={"csrf": csrf, "token": TOKEN}, follow_redirects=False)
+    assert r.headers["location"].endswith("err=telegram_pris")
 
     overview = client.get("/admin").text
     assert "Transports Kouassi" in overview and "@kouassi_flotte_bot" in overview
@@ -174,3 +238,40 @@ def test_un_admin_ne_voit_pas_les_jetons_d_un_client_sans_cle(admin_app):
         from falcon_fleet.vault import VaultError
         with pytest.raises(VaultError):
             other.secret(tenant, "telegram_bot_token")
+
+
+def test_webhook_refuse_rien_n_est_enregistre_et_jeton_absent_des_journaux(admin_app, caplog):
+    client, deps, _ = admin_app
+    csrf = login(client)
+    client.post("/admin/clients", data={"csrf": csrf, "slug": "webhook-ko", "name": "Webhook KO"})
+
+    class BrokenBot(FakeBot):
+        def get_me(self):
+            return {"username": "bot_sans_webhook"}
+
+        def set_webhook(self, url, secret):
+            raise RuntimeError(f"https://api.telegram.org/bot{TOKEN}/setWebhook injoignable")
+
+    deps.telegram_factory = BrokenBot
+    try:
+        r = client.post("/admin/clients/webhook-ko/telegram", data={"csrf": csrf, "token": TOKEN},
+                        follow_redirects=False)
+    finally:
+        deps.telegram_factory = FakeBot
+    assert r.headers["location"].endswith("err=webhook")
+    tenant = deps.store.get_tenant("webhook-ko")
+    assert deps.store.get_secret(tenant.id, "telegram_bot_token") is None
+    assert deps.store.tenant_row("webhook-ko")["telegram_bot_username"] is None
+    assert TOKEN not in caplog.text
+
+
+def test_import_rattache_un_vehicule_saisi_a_la_main(admin_app):
+    client, deps, _ = admin_app
+    csrf = login(client)
+    client.post("/admin/clients", data={"csrf": csrf, "slug": "manuel", "name": "Saisie manuelle"})
+    tenant = deps.store.get_tenant("manuel")
+    vid = deps.store.add_vehicle(tenant.id, "SUZUKI")
+    assert deps.store.import_vehicle(tenant.id, "SUZUKI", 601364454) is True
+    assert deps.store.import_vehicle(tenant.id, "SUZUKI", 601364454) is False
+    rows = deps.store.vehicle_rows(tenant.id)
+    assert [(r["id"], r["wialon_unit_id"]) for r in rows] == [(vid, 601364454)]

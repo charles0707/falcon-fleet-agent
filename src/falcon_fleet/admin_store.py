@@ -90,6 +90,25 @@ class AdminStore(PostgresStore):
         with self._tx() as c:
             c.execute("UPDATE tenants SET telegram_bot_username = %s WHERE id = %s", (username, tenant_id))
 
+    def bot_owner(self, username: str | None, *, exclude: UUID) -> str | None:
+        """Client qui utilise déjà ce bot Telegram (un bot n'a qu'un webhook, donc qu'un client)."""
+        if not username:
+            return None
+        with self._tx() as c:
+            row = c.execute("SELECT slug FROM tenants WHERE lower(telegram_bot_username) = lower(%s) AND id <> %s",
+                            (username, exclude)).fetchone()
+        return row["slug"] if row else None
+
+    def save_bot(self, tenant_id: UUID, username: str | None, token_ct: str, webhook_secret_ct: str) -> None:
+        """Jeton, secret du webhook et nom du bot enregistrés ensemble, ou pas du tout."""
+        with self._tx(tenant_id) as c:
+            c.execute("UPDATE tenants SET telegram_bot_username = %s WHERE id = %s", (username, tenant_id))
+            for kind, ct in (("telegram_bot_token", token_ct), ("telegram_webhook_secret", webhook_secret_ct)):
+                c.execute("""INSERT INTO tenant_secrets (tenant_id, kind, ciphertext) VALUES (%s, %s, %s)
+                             ON CONFLICT (tenant_id, kind) DO UPDATE
+                             SET ciphertext = EXCLUDED.ciphertext, updated_at = now()""",
+                          (tenant_id, kind, ct))
+
     # -- jetons chiffrés ---------------------------------------------------------------------------
 
     def set_secret(self, tenant_id: UUID, kind: str, ciphertext: str) -> None:
@@ -110,15 +129,21 @@ class AdminStore(PostgresStore):
             return c.execute("SELECT * FROM vehicles ORDER BY active DESC, label").fetchall()
 
     def import_vehicle(self, tenant_id: UUID, label: str, wialon_unit_id: int) -> bool:
-        """Ajoute un véhicule venu de Wialon. Renvoie False s'il existait déjà (même unité ou même nom)."""
+        """Ajoute un véhicule venu de Wialon. Un véhicule saisi à la main sous le même nom et sans
+        unité Wialon y est rattaché. Renvoie False si l'unité était déjà connue ou le nom déjà pris.
+
+        Sûr en cas d'imports simultanés : contraintes d'unicité (client, nom) et (client, unité)."""
         with self._tx(tenant_id) as c:
-            exists = c.execute("SELECT 1 FROM vehicles WHERE wialon_unit_id = %s OR label = %s",
-                               (wialon_unit_id, label)).fetchone()
-            if exists:
+            if c.execute("SELECT 1 FROM vehicles WHERE wialon_unit_id = %s", (wialon_unit_id,)).fetchone():
                 return False
-            c.execute("INSERT INTO vehicles (tenant_id, label, wialon_unit_id) VALUES (%s, %s, %s)",
-                      (tenant_id, label, wialon_unit_id))
-            return True
+            linked = c.execute("""UPDATE vehicles SET wialon_unit_id = %s
+                                  WHERE label = %s AND wialon_unit_id IS NULL RETURNING id""",
+                               (wialon_unit_id, label)).fetchone()
+            if linked:
+                return True
+            return c.execute("""INSERT INTO vehicles (tenant_id, label, wialon_unit_id) VALUES (%s, %s, %s)
+                                ON CONFLICT DO NOTHING RETURNING id""",
+                             (tenant_id, label, wialon_unit_id)).fetchone() is not None
 
     def add_vehicle(self, tenant_id: UUID, label: str) -> UUID:
         with self._tx(tenant_id) as c:
@@ -129,10 +154,12 @@ class AdminStore(PostgresStore):
         cols = [k for k in values if k in VEHICLE_FIELDS]
         if not cols:
             return
-        assignments = ", ".join(f"{k} = %s" for k in cols)  # noms issus de VEHICLE_FIELDS uniquement
+        from psycopg import sql
+
+        query = sql.SQL("UPDATE vehicles SET {} WHERE id = %s").format(
+            sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in cols))
         with self._tx(tenant_id) as c:
-            c.execute(f"UPDATE vehicles SET {assignments} WHERE id = %s",
-                      [values[k] for k in cols] + [vehicle_id])
+            c.execute(query, [values[k] for k in cols] + [vehicle_id])
 
     # -- chauffeurs ---------------------------------------------------------------------------------
 
@@ -142,6 +169,11 @@ class AdminStore(PostgresStore):
                 """SELECT d.*, v.label AS vehicle_label FROM drivers d
                    LEFT JOIN vehicles v ON v.id = d.vehicle_id
                    ORDER BY d.active DESC, d.full_name""").fetchall()
+
+    def active_driver_named(self, tenant_id: UUID, full_name: str) -> bool:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT 1 FROM drivers WHERE active AND lower(full_name) = lower(%s)",
+                             (full_name,)).fetchone() is not None
 
     def add_driver(self, tenant_id: UUID, full_name: str, vehicle_id: UUID | None) -> str:
         code = new_link_code()
@@ -155,10 +187,11 @@ class AdminStore(PostgresStore):
             c.execute("UPDATE drivers SET vehicle_id = %s, active = %s WHERE id = %s",
                       (vehicle_id, active, driver_id))
 
-    def new_driver_code(self, tenant_id: UUID, driver_id: UUID) -> str:
-        """Nouveau lien d'activation (téléphone changé ou perdu) : l'ancien compte Telegram est détaché."""
+    def new_driver_code(self, tenant_id: UUID, driver_id: UUID) -> str | None:
+        """Nouveau lien d'activation (téléphone changé ou perdu) : l'ancien compte Telegram est détaché.
+        None si le chauffeur est inactif (le lien serait refusé à l'activation)."""
         code = new_link_code()
         with self._tx(tenant_id) as c:
-            c.execute("""UPDATE drivers SET link_code = %s, telegram_user_id = NULL, telegram_chat_id = NULL
-                         WHERE id = %s""", (code, driver_id))
-        return code
+            row = c.execute("""UPDATE drivers SET link_code = %s, telegram_user_id = NULL, telegram_chat_id = NULL
+                               WHERE id = %s AND active RETURNING id""", (code, driver_id)).fetchone()
+        return code if row else None

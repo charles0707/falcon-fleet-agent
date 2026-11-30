@@ -88,7 +88,7 @@ class WialonClient:
         if len(groups) > 1:
             raise WialonError(f"Plusieurs groupes Wialon correspondent à « {group_name} »")
         units = []
-        for uid in (groups[0].get("u") or [])[:200]:
+        for uid in groups[0].get("u") or []:
             item = self._call("core/search_item", {"id": uid, "flags": 0x1}).get("item") or {}
             units.append((int(uid), item.get("nm") or str(uid)))
         return units

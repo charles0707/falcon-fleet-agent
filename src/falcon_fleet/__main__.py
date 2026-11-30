@@ -15,7 +15,6 @@ import logging
 import os
 import time
 import sys
-from datetime import date
 
 from . import config
 from .agent import Agent
@@ -118,7 +117,7 @@ def main(argv: list[str] | None = None) -> None:
     runtime = _runtime(store)
 
     if args.cmd == "daily":
-        for a in run_daily_alerts(store, runtime.senders(), date.today(), runtime.telemetries()):
+        for a in run_daily_alerts(store, runtime.senders(), None, runtime.telemetries()):
             logging.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
         return
 
