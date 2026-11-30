@@ -54,3 +54,9 @@ def test_interval_without_distance_is_ignored():
     fills = [Fill(date(2026, 11, 1), 1000, 40), Fill(date(2026, 11, 1), 1000, 30)]
     assert full_to_full_intervals(fills) == []
     assert fill_without_movement(0.4, 30) and not fill_without_movement(120, 30)
+
+
+def test_plan_au_km_sans_compteur_actuel_est_a_saisir():
+    due = maintenance_due(interval_km=10_000, interval_months=None, last_done_km=150_000,
+                          last_done_on=None, current_km=None, today=date(2026, 12, 1))
+    assert due.status == MaintenanceStatus.A_SAISIR

@@ -37,7 +37,7 @@ class PostgresFileStore:
         import psycopg
 
         key = _new_key(tenant_slug, media_type)
-        with psycopg.connect(self._dsn) as conn:
+        with psycopg.connect(self._dsn, connect_timeout=10) as conn:
             conn.execute("SET client_encoding TO 'UTF8'")
             self._insert(conn, tenant_slug, key, content, media_type)
         return key

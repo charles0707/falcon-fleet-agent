@@ -50,7 +50,8 @@ def maintenance_due(
     km_left = due_km - current_km if (due_km is not None and current_km is not None) else None
     days = (due_on - today).days if due_on else None
 
-    if due_km is None and due_on is None:
+    if (due_km is None and due_on is None) or (km_left is None and due_on is None):
+        # Rien d'évaluable (pas d'historique, ou kilométrage actuel inconnu pour un plan au km)
         status = MaintenanceStatus.A_SAISIR
     elif (km_left is not None and km_left < 0) or (days is not None and days < 0):
         status = MaintenanceStatus.EN_RETARD

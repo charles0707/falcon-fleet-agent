@@ -191,6 +191,117 @@ def test_maintenance_alert_goes_to_referent_only(world):
         last_done_on=date(2026, 10, 1), current_km=168_307)))
     tg = FakeTelegram()
     report = run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 1))
-    assert [(a.kind, a.stage) for a in report] == [("maintenance", "a_planifier")]
+    assert [(a.kind, a.stage) for a in report] == [("maintenance", "a_planifier:159000|2026-10-01")]
     assert [c for c, _ in tg.sent] == [REFERENT]
     assert "Vidange à planifier (693 km restants" in tg.sent[0][1]
+
+
+def _plan(store, tenant, vehicle, **kw):
+    base = dict(id=vehicle.id, vehicle_id=vehicle.id, vehicle_label=vehicle.label, category="VL",
+                operation="Vidange", interval_km=10_000, interval_months=6, last_done_km=159_000,
+                last_done_on=date(2026, 10, 1), current_km=168_307)
+    base.update(kw)
+    store.plans.append((tenant.id, MaintenancePlan(**base)))
+    return store.plans[-1][1]
+
+
+def test_new_maintenance_cycle_alerts_again(world):
+    store, tenant, vehicle, _ = world
+    plan = _plan(store, tenant, vehicle)
+    tg = FakeTelegram()
+    assert len(run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 1))) == 1
+    assert run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 2)) == []
+    # Vidange faite puis nouveau cycle arrivant à échéance : nouvelle alerte.
+    plan.last_done_km, plan.last_done_on, plan.current_km = 168_500, date(2026, 12, 3), 177_900
+    assert len(run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 10))) == 1
+
+
+def test_overdue_reminders_follow_configured_cadence(world):
+    store, tenant, vehicle, _ = world
+    _plan(store, tenant, vehicle, current_km=170_000)  # 1 000 km de dépassement
+    tg = FakeTelegram()
+    sent_on = [d for d in range(1, 12)
+               if run_daily_alerts(store, {"falcon": tg}, date(2026, 12, d))]
+    # Mardi 1er, puis tous les 2 jours ouvrés, jamais le week-end (5-6 décembre).
+    assert sent_on == [1, 3, 7, 9, 11]
+
+
+def test_alert_without_recipient_is_kept_for_later(world):
+    store, tenant, vehicle, _ = world
+    tenant.settings["referent_telegram_chat_ids"] = []
+    tenant.settings["direction_telegram_chat_ids"] = []
+    store.add_document(tenant.id, vehicle.id, doc_type="assurance", number=None,
+                       expires_on=date(2026, 12, 25), file_key=None)
+    tg = FakeTelegram()
+    assert run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 1)) == []
+    tenant.settings["referent_telegram_chat_ids"] = [REFERENT]
+    assert len(run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 1))) == 1
+
+
+def test_failing_alert_does_not_block_others(world):
+    store, tenant, vehicle, _ = world
+    store.add_document(tenant.id, vehicle.id, doc_type="assurance", number=None,
+                       expires_on=date(2026, 12, 25), file_key=None)
+    other = store.add_tenant("autre", "Autre", {"referent_telegram_chat_ids": [77]})
+    v2 = store.add_vehicle(other, "VL 2", plate="X")
+    store.add_document(other.id, v2.id, doc_type="assurance", number=None,
+                       expires_on=date(2026, 12, 25), file_key=None)
+
+    class Broken:
+        def send_message(self, chat_id, text):
+            raise RuntimeError("Telegram indisponible")
+
+    tg = FakeTelegram()
+    report = run_daily_alerts(store, {"falcon": Broken(), "autre": tg}, date(2026, 12, 1))
+    assert [a.tenant for a in report] == ["autre"]
+
+
+def test_dashboard_lower_odometer_is_not_recorded(world):
+    store, tenant, vehicle, _ = world
+    agent, tg = activated(world, FakeReader(kind="tableau_de_bord", odometer_km=150_000.0,
+                                            amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    assert vehicle.odometer_km == 168_307
+    assert "inférieur au dernier connu" in tg.texts(REFERENT)[0]
+
+
+def test_document_for_another_vehicle_is_not_recorded(world):
+    store, tenant, vehicle, _ = world
+    agent, tg = activated(world, FakeReader(kind="document_vehicule", doc_type="assurance", plate_seen="AA-193 VB-01",
+                                            expires_on=date(2027, 12, 9), amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    assert store.current_documents(tenant.id) == []
+    assert "AA-193 VB-01" in tg.texts(REFERENT)[0]
+
+
+def test_older_document_does_not_replace_newer(world):
+    store, tenant, vehicle, _ = world
+    store.add_document(tenant.id, vehicle.id, doc_type="assurance", number="A2",
+                       expires_on=date(2027, 12, 9), file_key=None)
+    agent, tg = activated(world, FakeReader(kind="document_vehicule", doc_type="assurance",
+                                            expires_on=date(2026, 12, 10), amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    [current] = store.current_documents(tenant.id)
+    assert current.expires_on == date(2027, 12, 9)
+    assert "garde la plus récente" in tg.texts(DRIVER_CHAT)[0]
+
+
+def test_processing_failure_asks_driver_to_resend(world):
+    store, tenant, *_ = world
+
+    class Exploding(FakeReader):
+        def extract(self, image, media_type, context=""):
+            raise RuntimeError("API indisponible")
+
+    agent, tg = activated(world, Exploding())
+    with pytest.raises(RuntimeError):
+        agent.handle(tenant, msg(photo="f1"))
+    assert "renvoyer dans quelques minutes" in tg.texts(DRIVER_CHAT)[0]
+
+
+def test_incoming_message_is_attributed_to_driver(world):
+    store, tenant, vehicle, driver = world
+    agent, tg = activated(world)
+    agent.handle(tenant, msg(text="/aide"))
+    incoming = [m for m in store.messages if m["direction"] == "in"]
+    assert incoming[0]["driver_id"] == driver.id

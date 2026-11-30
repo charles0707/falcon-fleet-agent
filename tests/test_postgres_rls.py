@@ -138,3 +138,24 @@ def test_pieces_stockees_par_client(pg):
         assert c.execute("SELECT count(*) FROM stored_files").fetchone()[0] == 0
     with psycopg.connect(admin_dsn) as c:
         assert c.execute("SELECT content FROM stored_files WHERE key = %s", (key,)).fetchone()[0] == b"\xff\xd8photo"
+
+
+def test_un_seul_document_en_vigueur(pg):
+    admin_dsn, app_dsn = pg
+    with psycopg.connect(admin_dsn) as c:
+        tid, vid = c.execute("SELECT tenant_id, id FROM vehicles WHERE label = 'VL falcon'").fetchone()
+        c.execute("INSERT INTO vehicle_documents (tenant_id, vehicle_id, doc_type) VALUES (%s, %s, 'vignette')", (tid, vid))
+    with pytest.raises(psycopg.errors.UniqueViolation), psycopg.connect(admin_dsn) as c:
+        c.execute("INSERT INTO vehicle_documents (tenant_id, vehicle_id, doc_type) VALUES (%s, %s, 'vignette')", (tid, vid))
+
+
+def test_role_applicatif_dangereux_refuse(pg):
+    admin_dsn, _ = pg
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        c.execute("ALTER ROLE falcon_app BYPASSRLS")
+    try:
+        with pytest.raises(RuntimeError, match="BYPASSRLS"):
+            apply_migrations(admin_dsn, directory=MIGRATIONS)
+    finally:
+        with psycopg.connect(admin_dsn, autocommit=True) as c:
+            c.execute("ALTER ROLE falcon_app NOBYPASSRLS")

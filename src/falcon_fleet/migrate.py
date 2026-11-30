@@ -28,7 +28,7 @@ def apply_migrations(admin_dsn: str, app_password: str | None = None,
     if not files:
         raise RuntimeError(f"Aucune migration trouvée dans {directory}")
     applied_now: list[str] = []
-    with psycopg.connect(admin_dsn) as conn:
+    with psycopg.connect(admin_dsn, connect_timeout=10) as conn:
         conn.execute("SET client_encoding TO 'UTF8'")
         conn.execute("""CREATE TABLE IF NOT EXISTS schema_migrations (
                             name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())""")
@@ -41,6 +41,15 @@ def apply_migrations(admin_dsn: str, app_password: str | None = None,
             conn.execute(f.read_text())
             conn.execute("INSERT INTO schema_migrations (name) VALUES (%s)", (f.name,))
             applied_now.append(f.name)
+        # Le cloisonnement repose sur un rôle applicatif soumis à la RLS : on refuse de démarrer
+        # si un rôle falcon_app préexistant la contourne.
+        row = conn.execute("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'falcon_app'").fetchone()
+        if row and (row[0] or row[1]):
+            raise RuntimeError("Le rôle falcon_app est superutilisateur ou BYPASSRLS : cloisonnement impossible")
+        owner = conn.execute("SELECT count(*) FROM pg_tables WHERE schemaname = 'public' "
+                             "AND tableowner = 'falcon_app'").fetchone()[0]
+        if owner:
+            raise RuntimeError("Le rôle falcon_app possède des tables : il échapperait à la RLS")
         if app_password:
             conn.execute(sql.SQL("ALTER ROLE falcon_app PASSWORD {}").format(sql.Literal(app_password)))
         for slug, name in tenants:

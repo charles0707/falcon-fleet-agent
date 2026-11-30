@@ -43,6 +43,9 @@ class Store(Protocol):
 # ------------------------------------------------------------------------------------------------
 # PostgreSQL
 
+CONNECT_TIMEOUT_S = 10  # une base injoignable doit échouer vite, pas bloquer le service
+
+
 class PostgresStore:
     def __init__(self, dsn: str):
         import psycopg
@@ -53,7 +56,7 @@ class PostgresStore:
 
     @contextmanager
     def _tx(self, tenant_id: UUID | None = None) -> Iterator:
-        with self._psycopg.connect(self._dsn, row_factory=self._dict_row) as conn:
+        with self._psycopg.connect(self._dsn, row_factory=self._dict_row, connect_timeout=CONNECT_TIMEOUT_S) as conn:
             conn.execute("SET client_encoding TO 'UTF8'")
             with conn.transaction():
                 if tenant_id is not None:

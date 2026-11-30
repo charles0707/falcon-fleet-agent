@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import time
 import sys
 from datetime import date
 
@@ -28,7 +29,8 @@ from .telegram import TelegramClient, parse_update
 def _client(slug: str) -> TelegramClient:
     token = config.telegram_token(slug)
     if not token:
-        sys.exit(f"Variable TELEGRAM_BOT_TOKEN__{config.env_key(slug)} absente")
+        # Exception et non sys.exit : appelée aussi depuis le service web, qui ne doit pas s'arrêter.
+        raise RuntimeError(f"Variable TELEGRAM_BOT_TOKEN__{config.env_key(slug)} absente")
     return TelegramClient(token)
 
 
@@ -125,8 +127,17 @@ def main(argv: list[str] | None = None) -> None:
         agent = _agent(store, args.slug, Extractor())
         offset = None
         logging.info("Écoute de @%s (Ctrl+C pour arrêter)", tg.get_me()["username"])
+        delay = 1
         while True:
-            for update in tg.get_updates(offset):
+            try:
+                updates = tg.get_updates(offset)
+                delay = 1
+            except Exception:
+                logging.exception("Lecture des messages Telegram en échec, nouvel essai dans %d s", delay)
+                time.sleep(delay)
+                delay = min(delay * 2, 60)
+                continue
+            for update in updates:
                 offset = update["update_id"] + 1
                 msg = parse_update(update)
                 if msg:

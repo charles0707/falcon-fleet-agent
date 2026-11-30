@@ -94,17 +94,30 @@ class Agent:
 
     def handle(self, tenant: Tenant, msg: IncomingMessage, today: date | None = None) -> None:
         today = today or date.today()
+        driver = self.store.find_driver_by_telegram(tenant.id, msg.user_id)
         first_time = self.store.record_message(
             tenant.id, channel=self.channel, direction="in", chat_id=msg.chat_id,
-            external_id=str(msg.message_id), body=msg.text)
+            external_id=str(msg.message_id), body=msg.text, driver_id=driver.id if driver else None)
         if first_time is None:
             return  # mise à jour déjà traitée (renvoi Telegram)
+        try:
+            self._dispatch(tenant, msg, driver, today)
+        except Exception:
+            # Le message est déjà marqué comme reçu : on demande au chauffeur de le renvoyer
+            # plutôt que de le perdre en silence. L'erreur reste journalisée par l'appelant.
+            self.store.audit(tenant.id, "agent", "traitement_echec", "message", first_time, None)
+            try:
+                self.reply(tenant, msg.chat_id, "Je n'ai pas pu traiter ce message à cause d'un problème "
+                                                "technique. Merci de le renvoyer dans quelques minutes.", driver)
+            except Exception:
+                pass
+            raise
 
+    def _dispatch(self, tenant: Tenant, msg: IncomingMessage, driver: Driver | None, today: date) -> None:
         text = (msg.text or "").strip()
         if text.startswith("/start"):
             return self._start(tenant, msg, text.removeprefix("/start").strip())
 
-        driver = self.store.find_driver_by_telegram(tenant.id, msg.user_id)
         if driver is None:
             return self.reply(tenant, msg.chat_id,
                               "Bonjour. Je ne vous reconnais pas encore : demandez votre lien "
@@ -187,8 +200,7 @@ class Agent:
         return "La photo est difficile à lire. Pouvez-vous en renvoyer une plus nette, à plat et bien éclairée ?"
 
     def _expense(self, tenant, driver, vehicle, msg, ex: Extraction, key, sure) -> None:
-        plate_mismatch = bool(vehicle and vehicle.plate and ex.plate_seen and
-                              _norm(ex.plate_seen) != _norm(vehicle.plate))
+        plate_mismatch = _plate_mismatch(vehicle, ex)
         status = "enregistre" if (sure and vehicle and not plate_mismatch) else "a_verifier"
         expense_id = self.store.add_expense(tenant.id, Expense(
             category=CATEGORY_BY_KIND[ex.kind], vehicle_id=vehicle.id if vehicle else None,
@@ -221,7 +233,19 @@ class Agent:
         self.reply(tenant, msg.chat_id, self._ask_back(ex), driver)
 
     def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure) -> None:
-        if vehicle and sure and ex.odometer_km:
+        if vehicle and sure and ex.odometer_km and _plate_mismatch(vehicle, ex):
+            text = (f"Ce tableau de bord semble être celui du véhicule {ex.plate_seen}, alors que vous êtes "
+                    f"affecté à {vehicle.label}. Je le transmets au référent pour vérification.")
+            self.notify_referents(tenant, f"Relevé de {num(ex.odometer_km)} km envoyé par {driver.full_name} "
+                                          f"pour {ex.plate_seen} (affecté à {vehicle.label}). Non enregistré, à vérifier.")
+        elif vehicle and sure and ex.odometer_km and vehicle.odometer_km and ex.odometer_km < float(vehicle.odometer_km):
+            # Un compteur ne recule pas : photo ancienne ou lecture erronée.
+            text = (f"Ce relevé ({num(ex.odometer_km)} km) est inférieur au dernier connu pour {vehicle.label} "
+                    f"({num(float(vehicle.odometer_km))} km). Je le transmets au référent pour vérification.")
+            self.notify_referents(tenant, f"{vehicle.label} : relevé de {num(ex.odometer_km)} km envoyé par "
+                                          f"{driver.full_name}, inférieur au dernier connu "
+                                          f"({num(float(vehicle.odometer_km))} km). Non enregistré, à vérifier.")
+        elif vehicle and sure and ex.odometer_km:
             self.store.update_odometer(tenant.id, vehicle.id, ex.odometer_km, "photo")
             self.store.audit(tenant.id, "agent", "releve_compteur", "vehicle", vehicle.id, {"km": ex.odometer_km})
             text = f"Kilométrage enregistré pour {vehicle.label} : {num(ex.odometer_km)} km."
@@ -243,11 +267,26 @@ class Agent:
             self.reply(tenant, msg.chat_id, "Document bien reçu. Je le transmets au référent pour vérification.", driver)
             self.notify_referents(tenant, f"Document envoyé par {driver.full_name} à vérifier : {ex.summary} (pièce {key}).")
             return
+        label = DOC_LABELS[ex.doc_type]
+        if _plate_mismatch(vehicle, ex):
+            self.reply(tenant, msg.chat_id, f"Ce document mentionne le véhicule {ex.plate_seen}, alors que vous êtes "
+                                            f"affecté à {vehicle.label}. Je le transmets au référent pour vérification.", driver)
+            self.notify_referents(tenant, f"{label.capitalize()} envoyée par {driver.full_name} au nom de "
+                                          f"{ex.plate_seen} (affecté à {vehicle.label}). Non enregistrée, pièce {key}.")
+            return
+        current = next((d for d in self.store.current_documents(tenant.id, vehicle.id)
+                        if d.doc_type == ex.doc_type), None)
+        if current and current.expires_on and ex.expires_on and ex.expires_on < current.expires_on:
+            self.reply(tenant, msg.chat_id, f"Cette {label} expire le {ex.expires_on:%d/%m/%Y}, avant celle déjà "
+                                            f"enregistrée (le {current.expires_on:%d/%m/%Y}). Je garde la plus récente "
+                                            "et je préviens le référent.", driver)
+            self.notify_referents(tenant, f"{vehicle.label} : {label} plus ancienne reçue de {driver.full_name} "
+                                          f"(expire le {ex.expires_on:%d/%m/%Y}). Non enregistrée, pièce {key}.")
+            return
         doc_id = self.store.add_document(tenant.id, vehicle.id, doc_type=ex.doc_type, number=ex.doc_number,
                                          expires_on=ex.expires_on, file_key=key)
         self.store.audit(tenant.id, "agent", "document_enregistre", "vehicle_document", doc_id,
                          {"doc_type": ex.doc_type, "expires_on": ex.expires_on})
-        label = DOC_LABELS[ex.doc_type]
         self.reply(tenant, msg.chat_id, f"Nouvelle {label} enregistrée pour {vehicle.label}, "
                                         f"valable jusqu'au {ex.expires_on:%d/%m/%Y}. Merci.", driver)
         self.notify_referents(tenant, f"{vehicle.label} : nouvelle {label} reçue, valable jusqu'au "
@@ -268,6 +307,10 @@ class Agent:
             return
         self.reply(tenant, msg.chat_id, "Message bien reçu, je le transmets au référent.", driver)
         self.notify_referents(tenant, f"Message de {driver.full_name} ({veh}) : {text}")
+
+
+def _plate_mismatch(vehicle, ex: Extraction) -> bool:
+    return bool(vehicle and vehicle.plate and ex.plate_seen and _norm(ex.plate_seen) != _norm(vehicle.plate))
 
 
 def _norm(plate: str) -> str:
