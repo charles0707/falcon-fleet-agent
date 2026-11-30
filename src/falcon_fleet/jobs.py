@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from .controls import advance_balance, advance_reminder_stage, check_consumption, usage
 from .deadlines import document_alert_text, next_document_alert
@@ -44,17 +44,20 @@ def workdays_between(start: date, end: date) -> int:
     return n
 
 
-def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date,
+def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date | None = None,
                      telemetry: dict | None = None) -> list[SentAlert]:
     """Envoie les alertes du jour pour chaque client disposant d'un canal configuré.
 
+    Sans date imposée, chaque client est traité à sa date locale (son fuseau horaire).
     Une alerte ou un client en échec est journalisé et n'empêche pas les suivants.
     """
     report: list[SentAlert] = []
+    forced = today
     for tenant in store.list_tenants():
         sender = senders.get(tenant.slug)
         if sender is None:
             continue
+        today = forced or datetime.now(tenant.tz).date()
         try:
             report += _tenant_alerts(store, sender, tenant, today)
         except Exception:

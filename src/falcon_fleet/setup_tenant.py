@@ -1,6 +1,7 @@
 """Paramétrage d'un client au démarrage, à partir de variables d'environnement (compte propriétaire).
 
-- REFERENT_TELEGRAM_IDS__<SLUG>="123,456" : identifiants Telegram des référents flotte ;
+- REFERENT_TELEGRAM_IDS__<SLUG>="123,456" : identifiants Telegram des référents flotte (valeur de
+  départ : ignorée dès que la liste a été enregistrée, par exemple depuis l'espace d'administration) ;
 - DIRECTION_TELEGRAM_IDS__<SLUG>="789"    : copie des alertes urgentes ;
 - TEST_DRIVER_CODE__<SLUG>="essai-xxxx"   : crée un véhicule et un chauffeur d'essai, activables
   par le lien t.me/<bot>?start=essai-xxxx. Pour tester avant l'import du registre réel.
@@ -37,9 +38,12 @@ def configure_tenants(admin_dsn: str) -> None:
             for env, setting in ((f"REFERENT_TELEGRAM_IDS__{key}", "referent_telegram_chat_ids"),
                                  (f"DIRECTION_TELEGRAM_IDS__{key}", "direction_telegram_chat_ids")):
                 ids = _ids(os.environ.get(env))
-                if ids is not None:
-                    conn.execute("UPDATE tenants SET settings = jsonb_set(settings, %s, %s::jsonb) WHERE id = %s",
-                                 ([setting], json.dumps(ids), tid))
+                # Valeur de départ seulement : une liste enregistrée depuis l'espace d'administration
+                # n'est jamais écrasée au redémarrage.
+                if ids is not None and conn.execute(
+                        """UPDATE tenants SET settings = jsonb_set(coalesce(settings, '{}'::jsonb), %s, %s::jsonb)
+                           WHERE id = %s AND NOT (coalesce(settings, '{}'::jsonb) ? %s)""",
+                        ([setting], json.dumps(ids), tid, setting)).rowcount:
                     log.info("%s : %d contact(s) %s", slug, len(ids), setting)
             code = (os.environ.get(f"TEST_DRIVER_CODE__{key}") or "").strip()
             if len(code) >= 6:  # un code trop court (« - », « non ») n'active pas le mode test

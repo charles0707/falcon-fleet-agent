@@ -1,0 +1,604 @@
+"""Espace d'administration FALCON : création et paramétrage des clients.
+
+Pages HTML rendues par le serveur, sous /admin. Accès par e-mail et mot de passe ; session dans un
+cookie signé (HttpOnly, SameSite=Strict) et jeton anti-CSRF sur chaque formulaire. Les jetons
+Telegram et Wialon saisis ici sont chiffrés avant d'être enregistrés et ne sont jamais réaffichés.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import secrets
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+import hashlib
+import hmac
+from typing import Callable
+from uuid import UUID
+from zoneinfo import available_timezones
+
+from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
+from jinja2 import DictLoader, Environment, select_autoescape
+
+from .admin_store import VEHICLE_FIELDS, AdminStore
+from .runtime import ENV, Runtime
+from .telegram import TelegramClient
+from .vault import Vault, check_password, hash_password
+
+log = logging.getLogger("falcon_fleet")
+
+COOKIE = "falcon_admin"
+SESSION_TTL_S = 8 * 3600
+MAX_FAILURES, LOCK_S = 5, 15 * 60
+
+MESSAGES = {
+    "client_cree": "Client créé. Complétez ses paramètres ci-dessous.",
+    "parametres": "Paramètres enregistrés.",
+    "telegram": "Bot Telegram enregistré et vérifié.",
+    "telegram_webhook": "Bot Telegram enregistré, vérifié et branché sur le service.",
+    "wialon": "Jeton Wialon enregistré.",
+    "vehicule": "Véhicule enregistré.",
+    "chauffeur": "Chauffeur ajouté : transmettez-lui son lien d'activation.",
+    "lien": "Nouveau lien d'activation créé. L'ancien téléphone est détaché.",
+    "mot_de_passe": "Mot de passe changé.",
+    "import": "Import Wialon terminé.",
+}
+ERRORS = {
+    "slug": "Identifiant invalide : lettres minuscules, chiffres et tirets (3 à 30 caractères).",
+    "slug_pris": "Cet identifiant est déjà utilisé.",
+    "telegram": "Jeton Telegram refusé par Telegram. Vérifiez-le auprès de @BotFather.",
+    "wialon": "Jeton Wialon refusé ou groupe introuvable.",
+    "wialon_absent": "Enregistrez d'abord le jeton Wialon du client.",
+    "champ": "Valeur invalide dans le formulaire.",
+    "mot_de_passe": "Mot de passe actuel incorrect, ou nouveau mot de passe trop court (12 caractères au moins).",
+    "fuseau": "Fuseau horaire inconnu (exemple : Africa/Abidjan).",
+    "telegram_pris": "Ce bot Telegram est déjà utilisé par un autre client : un bot ne peut servir qu'un client.",
+    "telegram_env": "Le jeton de ce bot est fixé dans l'hébergement (variable d'environnement) : retirez-la avant d'en saisir un ici.",
+    "webhook": "Telegram n'a pas accepté le branchement du bot. Rien n'a été modifié : réessayez dans un instant.",
+    "chauffeur_inactif": "Réactivez d'abord ce chauffeur : un lien d'activation ne fonctionne que pour un chauffeur actif.",
+    "chauffeur_existe": "Un chauffeur actif porte déjà ce nom.",
+    "formulaire": "Formulaire expiré : rechargez la page et recommencez.",
+}
+MAX_TRACKED_FAILURES = 10_000
+
+
+@dataclass
+class AdminDeps:
+    store: AdminStore
+    vault: Vault
+    runtime: Runtime
+    public_url: str | None = None
+    telegram_factory: Callable[[str], object] = TelegramClient
+    wialon_factory: Callable[[str], object] | None = None
+    secure_cookie: bool = True
+    failures: dict = field(default_factory=dict)
+
+
+# -- gabarits --------------------------------------------------------------------------------------
+
+BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Administration{% endblock %} · Falcon Fleet</title>
+<style>
+:root{--bg:#eef1f0;--surface:#fff;--ink:#18211f;--muted:#5b6764;--line:#d5dcda;--brand:#0f6b5c;--ok:#1d7a3e;--err:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#111716;--surface:#182120;--ink:#e5ecea;--muted:#9aa8a4;--line:#2b3735;--brand:#3fb9a1;--ok:#5cc983;--err:#f2867e}}
+*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--line)}
+header a{color:var(--ink);text-decoration:none}header .brand{font-weight:700}header .sp{flex:1}
+main{max-width:1240px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:22px;margin:4px 0 16px}h2{font-size:17px;margin:0 0 12px}
+section{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+th{font-size:12px;text-transform:uppercase;color:var(--muted);letter-spacing:.03em}
+.scroll{overflow-x:auto}
+input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-width:100%}
+input.s{width:64px}input.m{width:128px}td select{max-width:150px}
+.row>label{flex:1 1 200px;min-width:0}
+button{font:inherit;border:0;border-radius:8px;padding:7px 12px;background:var(--brand);color:#fff;cursor:pointer}
+button.ghost{background:transparent;color:var(--brand);border:1px solid var(--line)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
+label{display:block;font-size:13px;color:var(--muted)}label input,label select{display:block;width:100%;margin-top:4px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
+.flash{padding:10px 12px;border-radius:8px;margin-bottom:14px;border:1px solid var(--line)}
+.flash.ok{color:var(--ok)}.flash.err{color:var(--err)}
+.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.tag.ok{color:var(--ok);border-color:currentColor}.muted{color:var(--muted)}code{font-size:13px;word-break:break-all}
+</style></head><body>
+{% if admin %}<header><a class="brand" href="/admin">Falcon Fleet · Administration</a><span class="sp"></span>
+<a href="/admin/compte">{{ admin }}</a>
+<form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Se déconnecter</button></form></header>{% endif %}
+<main>{% if ok %}<div class="flash ok">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err">{{ err }}</div>{% endif %}
+{% block body %}{% endblock %}</main></body></html>"""
+
+LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block body %}
+<section style="max-width:380px;margin:60px auto"><h1>Administration</h1>
+<form method="post" action="/admin/login" class="grid" style="grid-template-columns:1fr">
+<input type="hidden" name="csrf" value="{{ login_csrf }}">
+<label>E-mail<input name="email" type="email" autocomplete="username" required></label>
+<label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>
+<button>Se connecter</button></form></section>{% endblock %}"""
+
+HOME = """{% extends "base" %}{% block body %}
+<h1>Clients</h1>
+<section class="scroll"><table><tr><th>Client</th><th>Bot Telegram</th><th>Wialon</th><th>Véhicules</th><th>Chauffeurs activés</th></tr>
+{% for o in clients %}<tr><td><a href="/admin/clients/{{ o.tenant.slug }}">{{ o.tenant.name }}</a> <span class="muted">{{ o.tenant.slug }}</span></td>
+<td>{% if o.bot_username %}<span class="tag ok">@{{ o.bot_username }}</span>{% elif o.env_bot %}<span class="tag ok">variable Render</span>{% else %}<span class="tag">à configurer</span>{% endif %}</td>
+<td>{% if 'wialon_token' in o.secrets or o.env_wialon %}<span class="tag ok">connecté</span>{% else %}<span class="tag">à configurer</span>{% endif %}</td>
+<td>{{ o.vehicles }}</td><td>{{ o.drivers_linked }} / {{ o.drivers }}</td></tr>{% endfor %}</table></section>
+<section><h2>Nouveau client</h2><form method="post" action="/admin/clients" class="row">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Nom<input name="name" required placeholder="Transports Kouassi"></label>
+<label>Identifiant<input name="slug" required pattern="[a-z0-9-]{3,30}" placeholder="kouassi"></label>
+<button>Créer</button></form>
+<p class="muted">L'identifiant apparaît dans l'adresse du bot et ne peut plus être changé.</p></section>{% endblock %}"""
+
+CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% block body %}
+<h1>{{ t.name }} <span class="muted">· {{ t.slug }}</span></h1>
+
+<section><h2>Bot Telegram</h2>
+{% if env_bot %}<p><span class="tag ok">défini par variable Render</span> Le jeton saisi ici ne sera utilisé que si la variable est vidée.</p>{% endif %}
+{% if bot %}<p>Bot actuel : <strong>@{{ bot }}</strong></p>{% endif %}
+<form method="post" action="/admin/clients/{{ t.slug }}/telegram" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label style="flex:1">Jeton donné par @BotFather<input name="token" type="password" autocomplete="off" required placeholder="{{ 'Remplacer le jeton enregistré' if has_bot else '123456:ABC…' }}"></label>
+<button>Vérifier et enregistrer</button></form></section>
+
+<section><h2>Wialon</h2>
+{% if env_wialon %}<p><span class="tag ok">défini par variable Render</span></p>{% elif has_wialon %}<p><span class="tag ok">jeton enregistré</span></p>{% endif %}
+<form method="post" action="/admin/clients/{{ t.slug }}/wialon" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label style="flex:1">Jeton en lecture seule<input name="token" type="password" autocomplete="off" required></label>
+<button>Enregistrer</button></form>
+<form method="post" action="/admin/clients/{{ t.slug }}/wialon/import" class="row" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label style="flex:1">Importer les véhicules d'un groupe Wialon<input name="group" required placeholder="Nom exact du groupe, ex. FALCON"></label>
+<button class="ghost">Importer</button></form></section>
+
+<section><h2>Paramètres</h2><form method="post" action="/admin/clients/{{ t.slug }}/parametres"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="grid">
+<label>Nom<input name="name" value="{{ t.name }}" required></label>
+<label>Fuseau horaire<input name="timezone" value="{{ t.timezone }}" required></label>
+<label>Référents (identifiants Telegram)<input name="referents" value="{{ referents }}" placeholder="123456789, 987654321"></label>
+<label>Direction (identifiants Telegram)<input name="direction" value="{{ direction }}"></label>
+<label>Prix du super, {{ month }} (FCFA/L)<input name="price_super" inputmode="numeric" value="{{ price_super }}"></label>
+<label>Prix du gasoil, {{ month }} (FCFA/L)<input name="price_gasoil" inputmode="numeric" value="{{ price_gasoil }}"></label>
+<label>Alertes documents (jours avant échéance)<input name="document_alert_days" value="{{ doc_days }}"></label>
+<label>Écart de consommation toléré (%)<input name="fuel_gap" inputmode="decimal" value="{{ fuel_gap }}"></label>
+<label>Écart de prix au litre toléré (%)<input name="price_tolerance" inputmode="decimal" value="{{ price_tol }}"></label>
+<label>Délai de justification d'une avance (jours)<input name="advance_days" inputmode="numeric" value="{{ advance_days }}"></label>
+</div><p class="muted">Un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button>Enregistrer</button></form></section>
+
+<section id="vehicules"><h2>Véhicules</h2><div class="scroll"><table>
+<tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>L/100 km</th><th>L/h ralenti</th><th>Contrôle</th><th>Unité Wialon</th><th>Actif</th><th></th></tr>
+{% for v in vehicles %}{% set f = 'v-' ~ v.id %}<tr>
+<td><input form="{{ f }}" name="label" value="{{ v.label }}" class="m"></td>
+<td><input form="{{ f }}" name="plate" value="{{ v.plate or '' }}" class="m"></td>
+<td><select form="{{ f }}" name="fuel_type"><option value=""></option>{% for ft in ['super','gasoil'] %}<option {{ 'selected' if v.fuel_type == ft }}>{{ ft }}</option>{% endfor %}</select></td>
+<td><input form="{{ f }}" name="tank_capacity_l" value="{{ fmt(v.tank_capacity_l) }}" class="s"></td>
+<td><input form="{{ f }}" name="fuel_reference_l_100km" value="{{ fmt(v.fuel_reference_l_100km) }}" class="s"></td>
+<td><input form="{{ f }}" name="fuel_reference_l_h" value="{{ fmt(v.fuel_reference_l_h) }}" class="s"></td>
+<td><select form="{{ f }}" name="fuel_control">{% for k, l in controls %}<option value="{{ k }}" {{ 'selected' if v.fuel_control == k }}>{{ l }}</option>{% endfor %}</select></td>
+<td><input form="{{ f }}" name="wialon_unit_id" value="{{ v.wialon_unit_id or '' }}" class="m"></td>
+<td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if v.active }}></td>
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/vehicules/{{ v.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Enregistrer</button></form></td></tr>{% endfor %}</table></div>
+<form method="post" action="/admin/clients/{{ t.slug }}/vehicules" class="row" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Ajouter un véhicule<input name="label" required placeholder="2183 LP 01 · L200"></label><button class="ghost">Ajouter</button></form></section>
+
+<section id="chauffeurs"><h2>Chauffeurs</h2><div class="scroll"><table>
+<tr><th>Nom</th><th>Véhicule</th><th>Telegram</th><th>Actif</th><th></th></tr>
+{% for d in drivers %}{% set f = 'd-' ~ d.id %}<tr>
+<td>{{ d.full_name }}</td>
+<td><select form="{{ f }}" name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == d.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select></td>
+<td>{% if d.telegram_user_id %}<span class="tag ok">activé</span>{% elif d.link_code %}{% if bot %}<code>https://t.me/{{ bot }}?start={{ d.link_code }}</code>{% else %}code <code>{{ d.link_code }}</code>{% endif %}{% endif %}</td>
+<td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if d.active }}></td>
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/chauffeurs/{{ d.id }}" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Enregistrer</button>
+<button class="ghost" formaction="/admin/clients/{{ t.slug }}/chauffeurs/{{ d.id }}/lien">Nouveau lien</button></form></td></tr>{% endfor %}</table></div>
+<form method="post" action="/admin/clients/{{ t.slug }}/chauffeurs" class="row" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Nom du chauffeur<input name="full_name" required></label>
+<label>Véhicule<select name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
+<button class="ghost">Ajouter</button></form></section>{% endblock %}"""
+
+ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block body %}
+<h1>Mon compte</h1><section style="max-width:420px"><h2>Changer de mot de passe</h2>
+<form method="post" action="/admin/compte" class="grid" style="grid-template-columns:1fr"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Mot de passe actuel<input name="current" type="password" autocomplete="current-password" required></label>
+<label>Nouveau mot de passe (12 caractères au moins)<input name="new" type="password" autocomplete="new-password" minlength="12" required></label>
+<button>Changer</button></form></section>{% endblock %}"""
+
+ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "home": HOME, "client": CLIENT,
+                                             "account": ACCOUNT}),
+                          autoescape=select_autoescape(default=True, default_for_string=True))
+CONTROLS = [("km", "par km"), ("km_heure", "km + ralenti"), ("heure", "par heure (engin)")]
+SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,28}[a-z0-9]")
+
+
+def _fmt(x) -> str:
+    if x is None:
+        return ""
+    return f"{float(x):g}"
+
+
+def _ids(raw: str) -> list[int]:
+    return [int(x) for x in re.split(r"[,;\s]+", raw or "") if x.lstrip("-").isdigit()]
+
+
+def _num(raw: str | None, kind=float):
+    raw = (raw or "").replace(" ", "").replace(",", ".")
+    if raw == "":
+        return None
+    value = kind(float(raw))
+    if value < 0:
+        raise ValueError(raw)
+    return value
+
+
+def build_router(deps: AdminDeps) -> APIRouter:
+    r = APIRouter(prefix="/admin")
+    st = deps.store
+
+    # -- session -------------------------------------------------------------------------------------
+
+    def fingerprint(admin: dict) -> str:
+        # Change avec le mot de passe : une session ouverte avant un changement de mot de passe
+        # (ou un cookie copié) cesse d'être valable.
+        return hmac.new(deps.vault.csrf("session").encode(), admin["password_hash"].encode(),
+                        hashlib.sha256).hexdigest()[:24]
+
+    def new_session(admin: dict) -> str:
+        return deps.vault.sign({"aid": str(admin["id"]), "email": admin["email"], "pv": fingerprint(admin)},
+                               SESSION_TTL_S)
+
+    def set_session(resp, admin: dict) -> None:
+        resp.set_cookie(COOKIE, new_session(admin), max_age=SESSION_TTL_S, httponly=True,
+                        secure=deps.secure_cookie, samesite="strict", path="/admin")
+
+    def require(request: Request) -> dict:
+        token = request.cookies.get(COOKIE)
+        data = deps.vault.unsign(token)
+        admin = st.find_admin(data["email"]) if data and data.get("email") else None
+        if admin is None or str(admin["id"]) != data.get("aid") or not hmac.compare_digest(
+                fingerprint(admin), str(data.get("pv", ""))):
+            raise HTTPException(status_code=303, headers={"Location": "/admin/login"})
+        return {**data, "token": token}
+
+    def failure_state(key) -> tuple[int, float]:
+        now = time.time()
+        if len(deps.failures) > MAX_TRACKED_FAILURES:
+            for k, (_, since) in list(deps.failures.items()):
+                if now - since >= LOCK_S:
+                    deps.failures.pop(k, None)
+            while len(deps.failures) > MAX_TRACKED_FAILURES:
+                deps.failures.pop(next(iter(deps.failures)))
+        count, since = deps.failures.get(key, (0, now))
+        if now - since >= LOCK_S:  # fenêtre écoulée : on repart de zéro, à partir de maintenant
+            deps.failures.pop(key, None)
+            return 0, now
+        return count, since
+
+    def check_csrf(s: dict, token: str) -> None:
+        if not secrets.compare_digest(deps.vault.csrf(s["token"]), token or ""):
+            raise HTTPException(status_code=403, detail="Formulaire expiré : rechargez la page.")
+
+    def page(name: str, request: Request, s: dict | None, **ctx) -> HTMLResponse:
+        ok = MESSAGES.get(request.query_params.get("ok", ""))
+        err = ERRORS.get(request.query_params.get("err", ""))
+        html = ENVIRONMENT.get_template(name).render(
+            admin=s and s["email"], csrf=s and deps.vault.csrf(s["token"]), ok=ok, err=err, fmt=_fmt, **ctx)
+        return HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
+                                           "Referrer-Policy": "no-referrer"})
+
+    def back(slug: str, *, ok: str | None = None, err: str | None = None, anchor: str = "") -> RedirectResponse:
+        q = f"?ok={ok}" if ok else (f"?err={err}" if err else "")
+        return RedirectResponse(f"/admin/clients/{slug}{q}{anchor}", status_code=303)
+
+    def tenant_or_404(slug: str):
+        row = st.tenant_row(slug)
+        if row is None:
+            raise HTTPException(status_code=404)
+        return st._tenant(row), row
+
+    # -- connexion ----------------------------------------------------------------------------------
+
+    @r.get("/login", response_class=HTMLResponse)
+    def login_form(request: Request):
+        return page("login", request, None, login_csrf=deps.vault.sign({"login": 1}, 3600))
+
+    @r.post("/login")
+    def login(request: Request, email: str = Form(...), password: str = Form(...), csrf: str = Form("")):
+        if not (deps.vault.unsign(csrf) or {}).get("login"):
+            return RedirectResponse("/admin/login?err=formulaire", status_code=303)
+        key = (request.client.host if request.client else "?", email.strip().lower())
+        count, since = failure_state(key)
+        if count >= MAX_FAILURES:
+            return RedirectResponse("/admin/login?err=champ", status_code=303)
+        admin = st.find_admin(email)
+        if not admin or not check_password(password, admin["password_hash"]):
+            deps.failures[key] = (count + 1, since)
+            log.warning("Échec de connexion à l'espace admin pour %s", key[1])
+            return RedirectResponse("/admin/login?err=champ", status_code=303)
+        deps.failures.pop(key, None)
+        st.touch_login(admin["id"])
+        resp = RedirectResponse("/admin", status_code=303)
+        set_session(resp, admin)
+        return resp
+
+    @r.post("/logout")
+    def logout(request: Request, csrf: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        resp = RedirectResponse("/admin/login", status_code=303)
+        resp.delete_cookie(COOKIE, path="/admin")
+        return resp
+
+    @r.get("/compte", response_class=HTMLResponse)
+    def account(request: Request):
+        return page("account", request, require(request))
+
+    @r.post("/compte")
+    def change_password(request: Request, csrf: str = Form(""), current: str = Form(...), new: str = Form(...)):
+        s = require(request)
+        check_csrf(s, csrf)
+        admin = st.find_admin(s["email"])
+        if not admin or not check_password(current, admin["password_hash"]) or len(new) < 12:
+            return RedirectResponse("/admin/compte?err=mot_de_passe", status_code=303)
+        new_hash = hash_password(new)
+        st.set_password(admin["id"], new_hash)
+        # Les autres sessions sont invalidées ; celle-ci reçoit un cookie à jour.
+        resp = RedirectResponse("/admin/compte?ok=mot_de_passe", status_code=303)
+        set_session(resp, {**admin, "password_hash": new_hash})
+        return resp
+
+    # -- clients -------------------------------------------------------------------------------------
+
+    @r.get("", response_class=HTMLResponse)
+    def home(request: Request):
+        s = require(request)
+        clients = st.overview()
+        for o in clients:
+            o.env_bot = bool(ENV["telegram_bot_token"](o.tenant.slug))
+            o.env_wialon = bool(ENV["wialon_token"](o.tenant.slug))
+        return page("home", request, s, clients=clients)
+
+    @r.post("/clients")
+    def create_client(request: Request, csrf: str = Form(""), slug: str = Form(...), name: str = Form(...)):
+        s = require(request)
+        check_csrf(s, csrf)
+        slug = slug.strip().lower()
+        if not SLUG.fullmatch(slug) or not name.strip():
+            return RedirectResponse("/admin?err=slug", status_code=303)
+        if st.tenant_row(slug):
+            return RedirectResponse("/admin?err=slug_pris", status_code=303)
+        try:
+            t = st.create_tenant(slug, name.strip())
+        except Exception as e:  # création simultanée du même identifiant
+            if type(e).__name__ != "UniqueViolation":
+                raise
+            return RedirectResponse("/admin?err=slug_pris", status_code=303)
+        st.audit(t.id, f"admin:{s['email']}", "client_cree", "tenant", t.id, None)
+        return back(slug, ok="client_cree")
+
+    @r.get("/clients/{slug}", response_class=HTMLResponse)
+    def client(request: Request, slug: str):
+        s = require(request)
+        t, row = tenant_or_404(slug)
+        month = f"{datetime.now(t.tz):%Y-%m}"
+        prices = (t.settings.get("fuel_prices") or {})
+        prices = prices.get(month, {}) if isinstance(prices.get(month), dict) else prices
+        rules = t.rules
+        kinds = {k for k in ("telegram_bot_token", "wialon_token") if st.get_secret(t.id, k)}
+        return page("client", request, s, t=t, bot=row["telegram_bot_username"], month=month,
+                    has_bot="telegram_bot_token" in kinds, has_wialon="wialon_token" in kinds,
+                    env_bot=bool(ENV["telegram_bot_token"](slug)), env_wialon=bool(ENV["wialon_token"](slug)),
+                    referents=", ".join(map(str, t.referent_chat_ids)),
+                    direction=", ".join(map(str, t.direction_chat_ids)),
+                    price_super=_fmt(prices.get("super")), price_gasoil=_fmt(prices.get("gasoil")),
+                    doc_days=", ".join(map(str, rules.document_alert_days)),
+                    fuel_gap=_fmt(round(rules.fuel_gap_ratio * 100, 1)),
+                    price_tol=_fmt(round(rules.fuel_price_tolerance_ratio * 100, 1)),
+                    advance_days=rules.advance_justify_days, controls=CONTROLS,
+                    vehicles=st.vehicle_rows(t.id), drivers=st.driver_rows(t.id))
+
+    @r.post("/clients/{slug}/parametres")
+    def save_settings(request: Request, slug: str, csrf: str = Form(""), name: str = Form(...),
+                      timezone: str = Form(...), referents: str = Form(""), direction: str = Form(""),
+                      price_super: str = Form(""), price_gasoil: str = Form(""),
+                      document_alert_days: str = Form(""), fuel_gap: str = Form(""),
+                      price_tolerance: str = Form(""), advance_days: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        if timezone.strip() not in available_timezones():
+            return back(slug, err="fuseau")
+        settings = json.loads(json.dumps(t.settings))
+        settings["referent_telegram_chat_ids"] = _ids(referents)
+        settings["direction_telegram_chat_ids"] = _ids(direction)
+        try:
+            month = f"{datetime.now(t.tz):%Y-%m}"
+            prices = settings.get("fuel_prices") if isinstance(settings.get("fuel_prices"), dict) else {}
+            if prices and not any(re.fullmatch(r"\d{4}-\d{2}", k) for k in prices):
+                prices = {}  # ancien barème unique : remplacé par un barème mensuel
+            current = {k: v for k, v in (("super", _num(price_super, int)), ("gasoil", _num(price_gasoil, int)))
+                       if v}
+            prices[month] = current
+            settings["fuel_prices"] = prices
+            rules = dict(settings.get("rules") or {})
+            days = sorted({int(d) for d in re.findall(r"\d+", document_alert_days)}, reverse=True)
+            # Un champ vidé retire le réglage du client : la valeur par défaut s'applique de nouveau.
+            if days:
+                rules["document_alert_days"] = days
+            else:
+                rules.pop("document_alert_days", None)
+            for key, raw in (("fuel_gap_ratio", fuel_gap), ("fuel_price_tolerance_ratio", price_tolerance)):
+                v = _num(raw)
+                if v is not None:
+                    rules[key] = v / 100
+                else:
+                    rules.pop(key, None)
+            v = _num(advance_days, int)
+            if v:
+                rules["advance_justify_days"] = v
+            else:
+                rules.pop("advance_justify_days", None)
+            settings["rules"] = rules
+        except ValueError:
+            return back(slug, err="champ")
+        st.update_tenant(t.id, name=name.strip() or t.name, timezone=timezone.strip(), settings=settings)
+        st.audit(t.id, f"admin:{s['email']}", "parametres", "tenant", t.id, None)
+        return back(slug, ok="parametres")
+
+    # -- jetons ------------------------------------------------------------------------------------------
+
+    @r.post("/clients/{slug}/telegram")
+    def save_telegram(request: Request, slug: str, csrf: str = Form(""), token: str = Form(...)):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        if ENV["telegram_bot_token"](slug) or ENV["telegram_webhook_secret"](slug):
+            return back(slug, err="telegram_env")
+        token = token.strip()
+        try:
+            client = deps.telegram_factory(token)
+            me = client.get_me()
+        except Exception:
+            return back(slug, err="telegram")
+        username = me.get("username")
+        if st.bot_owner(username, exclude=t.id):
+            return back(slug, err="telegram_pris")
+        webhook_secret = secrets.token_urlsafe(32)
+        if deps.public_url:
+            # Le webhook est branché avant l'enregistrement : en cas d'échec, rien n'est modifié.
+            try:
+                client.set_webhook(f"{deps.public_url.rstrip('/')}/telegram/{slug}/webhook", webhook_secret)
+            except Exception as e:
+                # Jamais l'exception complète : l'URL d'appel de Telegram contient le jeton.
+                log.warning("Webhook Telegram non enregistré pour %s (%s)", slug, type(e).__name__)
+                return back(slug, err="webhook")
+        st.save_bot(t.id, username, deps.vault.encrypt(token), deps.vault.encrypt(webhook_secret))
+        st.audit(t.id, f"admin:{s['email']}", "jeton_telegram", "tenant", t.id, {"bot": username})
+        return back(slug, ok="telegram_webhook" if deps.public_url else "telegram")
+
+    @r.post("/clients/{slug}/wialon")
+    def save_wialon(request: Request, slug: str, csrf: str = Form(""), token: str = Form(...)):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        if not token.strip():
+            return back(slug, err="champ")
+        st.set_secret(t.id, "wialon_token", deps.vault.encrypt(token.strip()))
+        st.audit(t.id, f"admin:{s['email']}", "jeton_wialon", "tenant", t.id, None)
+        return back(slug, ok="wialon")
+
+    @r.post("/clients/{slug}/wialon/import")
+    def import_wialon(request: Request, slug: str, csrf: str = Form(""), group: str = Form(...)):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        token = deps.runtime.secret(t, "wialon_token")
+        if not token:
+            return back(slug, err="wialon_absent")
+        try:
+            factory = deps.wialon_factory
+            if factory is None:
+                from . import config
+                from .wialon import WialonClient
+                factory = lambda tok: WialonClient(tok, config.wialon_host())  # noqa: E731
+            units = factory(token).group_units(group.strip())
+        except Exception as e:
+            log.warning("Import Wialon impossible pour %s (%s: %s)", slug, type(e).__name__,
+                        e if type(e).__name__ == "WialonError" else "détail masqué")
+            return back(slug, err="wialon")
+        added = sum(st.import_vehicle(t.id, name, uid) for uid, name in units)
+        st.audit(t.id, f"admin:{s['email']}", "import_wialon", "tenant", t.id,
+                 {"groupe": group, "unites": len(units), "ajoutes": added})
+        return back(slug, ok="import", anchor="#vehicules")
+
+    # -- véhicules -----------------------------------------------------------------------------------------
+
+    @r.post("/clients/{slug}/vehicules")
+    def add_vehicle(request: Request, slug: str, csrf: str = Form(""), label: str = Form(...)):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        if not label.strip():
+            return back(slug, err="champ")
+        try:
+            st.add_vehicle(t.id, label.strip())
+        except Exception:
+            return back(slug, err="champ")
+        return back(slug, ok="vehicule", anchor="#vehicules")
+
+    @r.post("/clients/{slug}/vehicules/{vehicle_id}")
+    async def update_vehicle(request: Request, slug: str, vehicle_id: UUID):
+        s = require(request)
+        form = await request.form()
+        check_csrf(s, form.get("csrf", ""))
+        t, _ = tenant_or_404(slug)
+        values: dict = {"active": form.get("active") == "1"}
+        try:
+            for key, kind in VEHICLE_FIELDS.items():
+                if key not in form or kind is bool:
+                    continue
+                raw = str(form[key]).strip()
+                if kind is str:
+                    values[key] = raw or None
+                else:
+                    values[key] = _num(raw, kind)
+            if values.get("fuel_control") not in (None, "km", "km_heure", "heure"):
+                raise ValueError("contrôle")
+            if values.get("fuel_type") not in (None, "super", "gasoil"):
+                raise ValueError("carburant")
+            if not values.get("label"):
+                values.pop("label", None)
+            if values.get("fuel_control") is None:
+                values.pop("fuel_control", None)
+        except ValueError:
+            return back(slug, err="champ", anchor="#vehicules")
+        try:
+            st.update_vehicle(t.id, vehicle_id, values)
+        except Exception:
+            log.exception("Véhicule non enregistré (%s)", slug)
+            return back(slug, err="champ", anchor="#vehicules")
+        return back(slug, ok="vehicule", anchor="#vehicules")
+
+    # -- chauffeurs ---------------------------------------------------------------------------------------
+
+    def _vehicle(raw: str) -> UUID | None:
+        try:
+            return UUID(raw) if raw else None
+        except ValueError:
+            return None
+
+    @r.post("/clients/{slug}/chauffeurs")
+    def add_driver(request: Request, slug: str, csrf: str = Form(""), full_name: str = Form(...),
+                   vehicle_id: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        if not full_name.strip():
+            return back(slug, err="champ")
+        if st.active_driver_named(t.id, full_name.strip()):  # double envoi du formulaire, homonyme
+            return back(slug, err="chauffeur_existe", anchor="#chauffeurs")
+        st.add_driver(t.id, full_name.strip(), _vehicle(vehicle_id))
+        return back(slug, ok="chauffeur", anchor="#chauffeurs")
+
+    @r.post("/clients/{slug}/chauffeurs/{driver_id}")
+    def update_driver(request: Request, slug: str, driver_id: UUID, csrf: str = Form(""),
+                      vehicle_id: str = Form(""), active: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        st.update_driver(t.id, driver_id, vehicle_id=_vehicle(vehicle_id), active=active == "1")
+        return back(slug, ok="chauffeur", anchor="#chauffeurs")
+
+    @r.post("/clients/{slug}/chauffeurs/{driver_id}/lien")
+    def new_link(request: Request, slug: str, driver_id: UUID, csrf: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        if not st.new_driver_code(t.id, driver_id):
+            return back(slug, err="chauffeur_inactif", anchor="#chauffeurs")
+        st.audit(t.id, f"admin:{s['email']}", "nouveau_lien", "driver", driver_id, None)
+        return back(slug, ok="lien", anchor="#chauffeurs")
+
+    return r

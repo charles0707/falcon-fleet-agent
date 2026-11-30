@@ -21,8 +21,14 @@ log = logging.getLogger("falcon_fleet")
 
 def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
                senders: Callable[[], dict[str, Sender]] | None = None,
-               telemetry: Callable[[], dict] | None = None) -> FastAPI:
+               telemetry: Callable[[], dict] | None = None,
+               webhook_secret: Callable[[Tenant], str | None] | None = None,
+               admin=None) -> FastAPI:
     app = FastAPI(title="Falcon Fleet Agent", docs_url=None, redoc_url=None)
+    secret_for = webhook_secret or (lambda t: config.telegram_webhook_secret(t.slug))
+    if admin is not None:
+        from .admin import build_router
+        app.include_router(build_router(admin))
 
     @app.get("/health")
     def health() -> dict:
@@ -35,14 +41,13 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
         background: BackgroundTasks,
         x_telegram_bot_api_secret_token: str | None = Header(default=None),
     ) -> dict:
-        expected = config.telegram_webhook_secret(slug)
+        tenant = store.get_tenant(slug)
+        expected = secret_for(tenant) if tenant else None
+        # Client inconnu et secret faux donnent la même réponse : rien n'est révélé.
         if not expected or not x_telegram_bot_api_secret_token or not hmac.compare_digest(
             expected, x_telegram_bot_api_secret_token
         ):
             raise HTTPException(status_code=403)
-        tenant = store.get_tenant(slug)
-        if tenant is None:
-            raise HTTPException(status_code=404)
         msg = parse_update(await request.json())
         if msg is not None:
             # Réponse immédiate à Telegram ; la lecture de la photo peut prendre quelques secondes.
@@ -56,13 +61,13 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
         given = (authorization or "").removeprefix("Bearer ").strip()
         if senders is None or not expected or not given or not hmac.compare_digest(expected, given):
             raise HTTPException(status_code=403)
-        background.add_task(_safe_daily, store, senders, date.today(), telemetry)
+        background.add_task(_safe_daily, store, senders, None, telemetry)
         return {"ok": True}
 
     return app
 
 
-def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: date,
+def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: date | None,
                 telemetry: Callable[[], dict] | None = None) -> None:
     try:
         for a in run_daily_alerts(store, senders(), today, telemetry() if telemetry else None):

@@ -30,10 +30,19 @@ services:
         sync: false
       - key: WIALON_TOKEN__FALCON
         sync: false
+      # Premier compte de l'espace d'administration (/admin). Changer le mot de passe à la 1re connexion.
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_INITIAL_PASSWORD
+        sync: false
       # Générés par Render, à ne pas saisir
       - key: FALCON_APP_PASSWORD
         generateValue: true
       - key: TELEGRAM_WEBHOOK_SECRET__FALCON
         generateValue: true
       - key: JOBS_SECRET
+        generateValue: true
+      # Clé maîtresse qui chiffre les jetons des clients en base. Ne jamais la régénérer :
+      # les jetons déjà enregistrés deviendraient illisibles.
+      - key: SECRETS_KEY
         generateValue: true

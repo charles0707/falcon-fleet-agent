@@ -121,8 +121,34 @@ l'environnement (coffre de l'hébergeur ou fichier `.env` local, ignoré par git
 | `TELEGRAM_WEBHOOK_SECRET__<SLUG>` | Secret aléatoire vérifié à chaque appel du webhook |
 | `FILES_ROOT` | Dossier des pièces si `FILES_BACKEND=disk` (défaut `./data/pieces`) |
 | `WIALON_TOKEN__<SLUG>` | Facultatif : jeton Wialon **en lecture seule** du client (contrôles GPS, sonde, heures moteur) |
+| `SECRETS_KEY` | Clé maîtresse qui chiffre les jetons saisis dans l'espace d'administration. Ne jamais la changer |
+| `ADMIN_EMAIL`, `ADMIN_INITIAL_PASSWORD` | Premier administrateur, créé par `migrate` s'il n'existe pas |
 
 Voir `.env.example`.
+
+Les jetons des clients peuvent aussi être saisis dans l'espace d'administration : ils sont alors
+chiffrés en base avec `SECRETS_KEY` et ne sont plus jamais réaffichés. Une variable
+d'environnement, si elle existe, reste prioritaire sur le jeton enregistré.
+
+## Espace d'administration
+
+Adresse : `https://<service>/admin`. Il permet à l'équipe FALCON de brancher et paramétrer chaque
+client sans toucher à l'hébergement :
+
+1. **Nouveau client** : identifiant court (`kouassi`) et raison sociale.
+2. **Bot Telegram** : coller le jeton donné par @BotFather. Il est vérifié, chiffré, et le webhook
+   `https://<service>/telegram/<client>/webhook` est branché avec un secret généré.
+3. **Paramètres** : fuseau horaire, référents et direction (identifiants Telegram), prix officiels
+   du mois, échéances des documents, seuils d'écart de consommation, de prix et de délai des avances.
+4. **Wialon** : jeton en lecture seule, puis import des véhicules d'un groupe Wialon.
+5. **Véhicules** : carburant, réservoir, consommation de référence (L/100 km et L/h), mode de
+   contrôle (`km`, `heure`, `km_heure`).
+6. **Chauffeurs** : chaque chauffeur reçoit un lien d'activation `t.me/<bot>?start=<code>` à usage
+   unique. Un nouveau lien détache l'ancien téléphone.
+
+Sécurité : mots de passe hachés (scrypt), session signée valable 8 h et fermée par un changement de mot de passe, cookie HttpOnly et
+SameSite=Strict, jeton anti-falsification sur chaque formulaire, blocage de 15 minutes après
+5 échecs de connexion. Les données de chaque client restent cloisonnées par la Row Level Security.
 
 ## Installation
 
