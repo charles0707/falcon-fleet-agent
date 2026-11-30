@@ -23,7 +23,8 @@ TEST_PLATE = "ESSAI 0001"
 def _ids(raw: str | None) -> list[int] | None:
     if raw is None:
         return None
-    return [int(x) for x in raw.replace(";", ",").split(",") if x.strip()]
+    # Valeurs non numériques ignorées : Render impose parfois une valeur (« - », « aucun »).
+    return [int(x) for x in raw.replace(";", ",").replace(" ", "").split(",") if x.lstrip("-").isdigit()]
 
 
 def configure_tenants(admin_dsn: str) -> None:
@@ -41,7 +42,7 @@ def configure_tenants(admin_dsn: str) -> None:
                                  ([setting], json.dumps(ids), tid))
                     log.info("%s : %d contact(s) %s", slug, len(ids), setting)
             code = (os.environ.get(f"TEST_DRIVER_CODE__{key}") or "").strip()
-            if code:
+            if len(code) >= 6:  # un code trop court (« - », « non ») n'active pas le mode test
                 vid = conn.execute(
                     """INSERT INTO vehicles (tenant_id, label, plate, category, odometer_km, odometer_source)
                        VALUES (%s, %s, %s, 'VL', 100000, 'releve')
