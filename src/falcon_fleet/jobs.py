@@ -64,8 +64,11 @@ def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date,
         except Exception:
             log.exception("Relances des avances en échec pour le client %s", tenant.slug)
         source = (telemetry or {}).get(tenant.slug)
-        if source is not None and today.weekday() == 0:
-            report += _consumption_review(store, sender, tenant, today, source)
+        if source is not None:
+            try:
+                report += _consumption_review(store, sender, tenant, today, source)
+            except Exception:
+                log.exception("Bilan de consommation en échec pour le client %s", tenant.slug)
     return report
 
 
@@ -162,7 +165,7 @@ def _advance_reminders(store: Store, sender: Sender, tenant: Tenant, today: date
     """Relance chauffeur et référent quand une avance n'est pas justifiée par des reçus à temps."""
     report: list[SentAlert] = []
     rules = tenant.rules
-    for driver in store.list_drivers(tenant.id):
+    for driver in store.list_drivers(tenant.id, with_inactive=True):
         advances = store.advances(tenant.id, driver.id)
         counted = [a for a in advances if a.status in ("en_attente", "confirmee")]
         if not counted:
@@ -175,13 +178,15 @@ def _advance_reminders(store: Store, sender: Sender, tenant: Tenant, today: date
                 continue
             days = (today - advance.given_on).days
             recipients = list(tenant.referent_chat_ids)
-            if driver.telegram_chat_id:
-                _send(store, sender, tenant, driver.telegram_chat_id,
+            to_driver = driver.telegram_chat_id if driver.active else None
+            if not recipients and not to_driver:
+                continue  # non marquée : elle partira dès qu'un contact sera configuré
+            recipients_driver = 0
+            if to_driver:
+                _send(store, sender, tenant, to_driver,
                       f"Rappel : sur l'avance carburant du {advance.given_on:%d/%m/%Y}, {_fcfa(left)} ne sont "
                       "pas encore justifiés. Envoyez-moi les photos des reçus correspondants.")
                 recipients_driver = 1
-            else:
-                recipients_driver = 0
             for chat_id in recipients:
                 _send(store, sender, tenant, chat_id,
                       f"💰 {driver.full_name} : {_fcfa(left)} non justifiés sur l'avance du "
@@ -193,35 +198,41 @@ def _advance_reminders(store: Store, sender: Sender, tenant: Tenant, today: date
 
 
 def _consumption_review(store: Store, sender: Sender, tenant: Tenant, today: date, source) -> list[SentAlert]:
-    """Bilan du lundi : carburant déclaré contre carburant attendu d'après les km et les heures
-    moteur relevés par Wialon, véhicule par véhicule."""
+    """Bilan hebdomadaire : carburant déclaré contre carburant attendu d'après les km et les heures
+    moteur relevés par Wialon, véhicule par véhicule. Il porte sur les jours précédant le lundi de
+    la semaine ; s'il échoue (Wialon indisponible), il est retenté les jours suivants."""
     from datetime import datetime, time
-    from zoneinfo import ZoneInfo
     report: list[SentAlert] = []
     rules = tenant.rules
-    start_day = today - timedelta(days=rules.consumption_window_days)
-    tz = ZoneInfo(tenant.timezone)
-    start, end = datetime.combine(start_day, time(0), tz), datetime.combine(today, time(0), tz)
+    monday = today - timedelta(days=today.weekday())
+    start_day = monday - timedelta(days=rules.consumption_window_days)
+    tz = tenant.tz
+    start, end = datetime.combine(start_day, time(0), tz), datetime.combine(monday, time(0), tz)
     for v in store.list_vehicles(tenant.id):
         if not v.wialon_unit_id:
             continue
         try:
-            stage = f"conso:{today.isoformat()}"
-            if stage in store.alerts_sent(tenant.id, "carburant", v.id):
+            done = f"bilan:{monday.isoformat()}"
+            stage = f"conso:{monday.isoformat()}"
+            if done in store.alerts_sent(tenant.id, "carburant", v.id):
                 continue
-            declared = store.declared_fuel_liters(tenant.id, v.id, start_day, today - timedelta(days=1))
+            declared = store.declared_fuel_liters(tenant.id, v.id, start_day, monday - timedelta(days=1))
             u = usage(source.samples(v.wialon_unit_id, start, end))
             result = check_consumption(u, declared, mode=v.fuel_control, l_100km=v.fuel_reference_l_100km,
                                        l_h=v.fuel_reference_l_h, rules=rules)
-            if result is None or not tenant.referent_chat_ids:
+            if result is not None and not tenant.referent_chat_ids:
+                continue  # non marqué : partira dès qu'un référent sera configuré
+            if result is None:
+                store.mark_alert_sent(tenant.id, "carburant", v.id, done)
                 continue
-            text = (f"⛽ {v.label}, du {start_day:%d/%m} au {today - timedelta(days=1):%d/%m} : "
+            text = (f"⛽ {v.label}, du {start_day:%d/%m} au {monday - timedelta(days=1):%d/%m} : "
                     f"{result.used_l:.0f} L consommés pour {result.expected_l:.0f} L attendus "
                     f"({result.basis}), soit {result.ratio:.0%} de plus. Merci de vérifier les reçus "
                     "de la période.").replace("%", " %")
             for chat_id in tenant.referent_chat_ids:
                 _send(store, sender, tenant, chat_id, text)
             store.mark_alert_sent(tenant.id, "carburant", v.id, stage)
+            store.mark_alert_sent(tenant.id, "carburant", v.id, done)
             report.append(SentAlert(tenant.slug, "carburant", v.label, stage, len(tenant.referent_chat_ids)))
         except Exception:
             log.exception("Bilan de consommation en échec (%s, %s)", tenant.slug, v.label)

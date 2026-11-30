@@ -16,6 +16,15 @@ class Tenant:
     timezone: str = "Africa/Abidjan"
 
     @property
+    def tz(self):
+        """Fuseau du client ; une valeur invalide retombe sur Abidjan au lieu de bloquer."""
+        from zoneinfo import ZoneInfo
+        try:
+            return ZoneInfo(self.timezone)
+        except Exception:
+            return ZoneInfo("Africa/Abidjan")
+
+    @property
     def rules(self) -> Rules:
         return Rules.from_settings(self.settings)
 
@@ -53,6 +62,7 @@ class Driver:
     telegram_user_id: int | None = None
     telegram_chat_id: int | None = None
     link_code: str | None = None
+    active: bool = True
 
 
 @dataclass

@@ -180,8 +180,13 @@ def test_avances_et_controles_carburant(pg):
     from datetime import time
     store = PostgresStore(app_dsn)
     with psycopg.connect(admin_dsn) as c:
-        tid, vid = c.execute("SELECT tenant_id, id FROM vehicles WHERE label = 'VL falcon'").fetchone()
-        other = c.execute("SELECT id FROM tenants WHERE slug = 'autre-client'").fetchone()[0]
+        # Données propres au test : il ne dépend pas de l'ordre d'exécution des autres.
+        c.execute("INSERT INTO tenants (slug, name) VALUES ('avances-a', 'A'), ('avances-b', 'B') "
+                  "ON CONFLICT (slug) DO NOTHING")
+        tid = c.execute("SELECT id FROM tenants WHERE slug = 'avances-a'").fetchone()[0]
+        other = c.execute("SELECT id FROM tenants WHERE slug = 'avances-b'").fetchone()[0]
+        vid = c.execute("INSERT INTO vehicles (tenant_id, label) VALUES (%s, 'VL avances') RETURNING id",
+                        (tid,)).fetchone()[0]
         did = c.execute("INSERT INTO drivers (tenant_id, full_name, vehicle_id) VALUES (%s, 'Avance', %s) "
                         "RETURNING id", (tid, vid)).fetchone()[0]
         c.execute("UPDATE vehicles SET fuel_type = 'gasoil', tank_capacity_l = 60, wialon_unit_id = 1, "
@@ -205,7 +210,8 @@ def test_avances_et_controles_carburant(pg):
     found = store.find_expense(tid, str(eid)[:6])
     assert found and found[0] == eid and found[1].anomalies[0]["code"] == "sonde"
     assert store.find_expense(other, str(eid)[:6]) is None
-    store.set_expense_status(tid, eid, "valide")
+    assert store.set_expense_status(tid, eid, "valide") is True
+    assert store.set_expense_status(tid, eid, "rejete") is False  # déjà tranché
     assert store.justified_fuel_fcfa(tid, did, date(2026, 11, 27)) == 28_600
     assert store.declared_fuel_liters(tid, vid, date(2026, 11, 1), date(2026, 11, 30)) == 40
     assert store.find_duplicate_expense(tid, file_sha256="abc", receipt_number=None, vendor=None,
@@ -215,3 +221,13 @@ def test_avances_et_controles_carburant(pg):
     store.mark_alert_sent(tid, "avance", aid, "rappel:0")
     assert store.alerts_sent(tid, "avance", aid) == {"rappel:0"}
     assert store.get_tenant("falcon").timezone == "Africa/Abidjan"
+    # Deux envois simultanés de la même photo : la base refuse la seconde empreinte.
+    from falcon_fleet.store import DuplicateReceipt
+    with pytest.raises(DuplicateReceipt):
+        store.add_expense(tid, Expense(category="carburant", vehicle_id=vid, driver_id=did, spent_on=None,
+                                       amount_fcfa=1, file_sha256="abc"))
+    # Un chauffeur désactivé garde son avance dans les soldes.
+    with psycopg.connect(admin_dsn) as c:
+        c.execute("UPDATE drivers SET active = false WHERE id = %s", (did,))
+    assert did not in [d.id for d in store.list_drivers(tid)]
+    assert did in [d.id for d in store.list_drivers(tid, with_inactive=True)]

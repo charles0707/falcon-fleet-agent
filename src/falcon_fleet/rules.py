@@ -64,6 +64,13 @@ class Rules:
                 raw = tuple(sorted({int(d) for d in raw}, reverse=True))
             elif key in ("driver_contact_start", "driver_contact_end") and isinstance(raw, str):
                 raw = time.fromisoformat(raw)
+            elif isinstance(getattr(cls, key, None), (int, float)) and not isinstance(getattr(cls, key), bool):
+                # Une valeur saisie en texte (« 0.05 ») est convertie ; une valeur invalide est ignorée
+                # plutôt que de bloquer le traitement des reçus.
+                try:
+                    raw = type(getattr(cls, key))(float(raw))
+                except (TypeError, ValueError):
+                    continue
             values[key] = raw
         unknown = {k: v for k, v in overrides.items() if k not in known}
         return replace(cls(), **values, extra=unknown)

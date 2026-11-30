@@ -18,7 +18,6 @@ ALTER TABLE expenses
     ADD COLUMN file_sha256     text,
     ADD COLUMN anomalies       jsonb NOT NULL DEFAULT '[]'::jsonb,
     ADD COLUMN reviewed_at     timestamptz;
-CREATE INDEX expenses_file_sha256 ON expenses (tenant_id, file_sha256) WHERE file_sha256 IS NOT NULL;
 
 -- Avances de carburant remises aux chauffeurs.
 CREATE TABLE fuel_advances (
@@ -48,3 +47,8 @@ GRANT SELECT, INSERT, UPDATE ON fuel_advances TO falcon_app;
 ALTER TABLE alerts_sent DROP CONSTRAINT alerts_sent_kind_check;
 ALTER TABLE alerts_sent ADD CONSTRAINT alerts_sent_kind_check
     CHECK (kind IN ('document', 'maintenance', 'carburant', 'justificatif', 'avance'));
+
+-- Une même photo ne peut être comptée qu'une fois, même si deux envois arrivent en même temps :
+-- le second est enregistré sans empreinte, comme doublon à vérifier.
+CREATE UNIQUE INDEX expenses_file_sha256 ON expenses (tenant_id, file_sha256)
+    WHERE file_sha256 IS NOT NULL AND status <> 'rejete';

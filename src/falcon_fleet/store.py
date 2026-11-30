@@ -41,11 +41,11 @@ class Store(Protocol):
               entity_id: UUID | None, details: dict | None = None) -> None: ...
     # Contrôle du carburant
     def list_vehicles(self, tenant_id: UUID) -> list[Vehicle]: ...
-    def list_drivers(self, tenant_id: UUID) -> list[Driver]: ...
+    def list_drivers(self, tenant_id: UUID, with_inactive: bool = False) -> list[Driver]: ...
     def find_duplicate_expense(self, tenant_id: UUID, *, file_sha256: str | None, receipt_number: str | None,
                                vendor: str | None, spent_on: date | None) -> date | None: ...
     def find_expense(self, tenant_id: UUID, ref: str) -> tuple[UUID, Expense] | None: ...
-    def set_expense_status(self, tenant_id: UUID, expense_id: UUID, status: str) -> None: ...
+    def set_expense_status(self, tenant_id: UUID, expense_id: UUID, status: str) -> bool: ...
     def add_advance(self, tenant_id: UUID, driver_id: UUID, amount_fcfa: float, given_on: date,
                     method: str, given_by: int | None) -> UUID: ...
     def advances(self, tenant_id: UUID, driver_id: UUID | None = None) -> list[Advance]: ...
@@ -59,7 +59,11 @@ COUNTED_EXPENSES = ("enregistre", "valide")
 
 def expense_ref(expense_id: UUID) -> str:
     """Référence courte d'une dépense, à taper dans /valider ou /rejeter."""
-    return str(expense_id)[:6]
+    return str(expense_id)[:8]
+
+
+class DuplicateReceipt(Exception):
+    """La même photo vient d'être enregistrée par un traitement concurrent."""
 
 
 # ------------------------------------------------------------------------------------------------
@@ -93,7 +97,7 @@ class PostgresStore:
     @staticmethod
     def _driver(row) -> Driver:
         return Driver(row["id"], row["tenant_id"], row["full_name"], row["vehicle_id"],
-                      row["telegram_user_id"], row["telegram_chat_id"], row["link_code"])
+                      row["telegram_user_id"], row["telegram_chat_id"], row["link_code"], row["active"])
 
     def list_tenants(self) -> list[Tenant]:
         with self._tx() as c:
@@ -150,6 +154,12 @@ class PostgresStore:
                 (str(chat_id), today)).fetchone()["n"]
 
     def add_expense(self, tenant_id, e: Expense):
+        try:
+            return self._insert_expense(tenant_id, e)
+        except self._psycopg.errors.UniqueViolation as err:
+            raise DuplicateReceipt from err
+
+    def _insert_expense(self, tenant_id, e: Expense):
         with self._tx(tenant_id) as c:
             return c.execute(
                 """INSERT INTO expenses (tenant_id, vehicle_id, driver_id, category, spent_on,
@@ -232,9 +242,10 @@ class PostgresStore:
         with self._tx(tenant_id) as c:
             return [self._vehicle(r) for r in c.execute("SELECT * FROM vehicles WHERE active ORDER BY label")]
 
-    def list_drivers(self, tenant_id):
+    def list_drivers(self, tenant_id, with_inactive=False):
         with self._tx(tenant_id) as c:
-            return [self._driver(r) for r in c.execute("SELECT * FROM drivers WHERE active ORDER BY full_name")]
+            return [self._driver(r) for r in c.execute(
+                "SELECT * FROM drivers WHERE active OR %s ORDER BY full_name", (with_inactive,))]
 
     def find_duplicate_expense(self, tenant_id, *, file_sha256, receipt_number, vendor, spent_on):
         with self._tx(tenant_id) as c:
@@ -264,8 +275,11 @@ class PostgresStore:
                                     anomalies=r["anomalies"] or [])
 
     def set_expense_status(self, tenant_id, expense_id, status):
+        """Décision du référent : seul un reçu encore « à vérifier » peut être tranché."""
         with self._tx(tenant_id) as c:
-            c.execute("UPDATE expenses SET status = %s, reviewed_at = now() WHERE id = %s", (status, expense_id))
+            return c.execute("""UPDATE expenses SET status = %s, reviewed_at = now()
+                                WHERE id = %s AND status = 'a_verifier' RETURNING id""",
+                             (status, expense_id)).fetchone() is not None
 
     def add_advance(self, tenant_id, driver_id, amount_fcfa, given_on, method, given_by):
         with self._tx(tenant_id) as c:
@@ -429,8 +443,9 @@ class MemoryStore:
     def list_vehicles(self, tenant_id):
         return sorted((v for v in self.vehicles.values() if v.tenant_id == tenant_id), key=lambda v: v.label)
 
-    def list_drivers(self, tenant_id):
-        return sorted((d for d in self.drivers.values() if d.tenant_id == tenant_id), key=lambda d: d.full_name)
+    def list_drivers(self, tenant_id, with_inactive=False):
+        return sorted((d for d in self.drivers.values() if d.tenant_id == tenant_id and (d.active or with_inactive)),
+                      key=lambda d: d.full_name)
 
     def _expenses(self, tenant_id):
         return [(eid, e) for t, eid, e in self.expenses if t == tenant_id]
@@ -454,8 +469,10 @@ class MemoryStore:
 
     def set_expense_status(self, tenant_id, expense_id, status):
         for eid, e in self._expenses(tenant_id):
-            if eid == expense_id:
+            if eid == expense_id and e.status == "a_verifier":
                 e.status = status
+                return True
+        return False
 
     def add_advance(self, tenant_id, driver_id, amount_fcfa, given_on, method, given_by):
         a = Advance(uuid.uuid4(), driver_id, float(amount_fcfa), given_on, method)

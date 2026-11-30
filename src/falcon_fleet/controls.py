@@ -196,7 +196,11 @@ def expected_consumption(u: Usage, *, mode: str, l_100km: float | None, l_h: flo
     if not l_100km:
         return None
     expected = l_100km * u.distance_km / 100
-    if mode == "km_heure" and l_h and u.idle_hours is not None:
+    if mode == "km_heure":
+        if not l_h or u.idle_hours is None:
+            # Sans capteur de contact ou sans référence au ralenti, le ralenti n'est pas mesurable :
+            # le bilan est fait sur les km seuls et le dit, pour que le référent en tienne compte.
+            return expected, f"{km_part}, ralenti non mesuré"
         return (expected + l_h * u.idle_hours,
                 f"{km_part} et {u.idle_hours:.1f} h de ralenti".replace(".", ","))
     return expected, km_part

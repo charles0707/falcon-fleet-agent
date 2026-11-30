@@ -14,14 +14,13 @@ import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
-from zoneinfo import ZoneInfo
 
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry
 from .deadlines import DOC_LABELS, document_status
 from .extraction import Extraction, ExtractionRefused
 from .files import FileStore, media_type_for
 from .models import Driver, Expense, Incident, Tenant
-from .store import Store, expense_ref
+from .store import DuplicateReceipt, Store, expense_ref
 from .telegram import IncomingMessage
 from .wialon import Telemetry
 
@@ -157,10 +156,19 @@ class Agent:
             return self._deadlines(tenant, driver, msg.chat_id, today)
         if command == "/solde":
             return self._driver_balance(tenant, driver, msg.chat_id)
-        if text.lower().strip(" .!") in ("oui", "non"):
+        answer = re.fullmatch(r"(oui|non)\W*(\d[\d .]*)?\W*", text.lower())
+        if answer:
             pending = [a for a in self.store.advances(tenant.id, driver.id) if a.status == "en_attente"]
-            if pending:
-                return self._confirm_advance(tenant, driver, msg.chat_id, pending[-1], text.lower().startswith("oui"))
+            if answer[2]:
+                amount = int(re.sub(r"\D", "", answer[2]))
+                pending = [a for a in pending if a.amount_fcfa == amount]
+            if len(pending) == 1:
+                return self._confirm_advance(tenant, driver, msg.chat_id, pending[0], answer[1] == "oui")
+            if len(pending) > 1:
+                listed = ", ".join(f"{fcfa(a.amount_fcfa)} du {a.given_on:%d/%m}" for a in pending)
+                return self.reply(tenant, msg.chat_id, f"Plusieurs avances attendent votre réponse ({listed}). "
+                                                       "Répondez avec le montant, par exemple « OUI "
+                                                       f"{pending[0].amount_fcfa:.0f} ».", driver)
         if msg.photo_file_id or msg.document_file_id:
             return self._document(tenant, driver, msg)
         return self._text(tenant, driver, msg, text)
@@ -237,14 +245,23 @@ class Agent:
         plate_mismatch = _plate_mismatch(vehicle, ex)
         category = CATEGORY_BY_KIND[ex.kind]
         anomalies = self._receipt_anomalies(tenant, vehicle, ex, category, sha256)
-        status = "enregistre" if (sure and vehicle and not plate_mismatch and not anomalies) else "a_verifier"
-        expense_id = self.store.add_expense(tenant.id, Expense(
-            category=category, vehicle_id=vehicle.id if vehicle else None,
-            driver_id=driver.id, spent_on=ex.date, amount_fcfa=ex.amount_fcfa, liters=ex.liters,
-            odometer_km=ex.odometer_km, vendor=ex.vendor, receipt_file_key=key,
-            extraction_confidence=ex.confidence, status=status, receipt_number=ex.receipt_number,
-            receipt_time=ex.receipt_time, file_sha256=sha256,
-            anomalies=[{"code": a.code, "texte": a.text} for a in anomalies]))
+        def save(anomalies):
+            status = "enregistre" if (sure and vehicle and not plate_mismatch and not anomalies) else "a_verifier"
+            duplicate = any(a.code == "doublon" for a in anomalies)
+            return status, self.store.add_expense(tenant.id, Expense(
+                category=category, vehicle_id=vehicle.id if vehicle else None,
+                driver_id=driver.id, spent_on=ex.date, amount_fcfa=ex.amount_fcfa, liters=ex.liters,
+                odometer_km=ex.odometer_km, vendor=ex.vendor, receipt_file_key=key,
+                extraction_confidence=ex.confidence, status=status, receipt_number=ex.receipt_number,
+                receipt_time=ex.receipt_time, file_sha256=None if duplicate else sha256,
+                anomalies=[{"code": a.code, "texte": a.text} for a in anomalies]))
+        try:
+            status, expense_id = save(anomalies)
+        except DuplicateReceipt:  # même photo enregistrée à l'instant par un envoi simultané
+            anomalies = [Anomaly("doublon", "reçu envoyé deux fois en même temps"), *anomalies]
+            status, expense_id = save(anomalies)
+        ref = expense_ref(expense_id)
+        review = f"Pour trancher : /valider {ref} ou /rejeter {ref}"
         self.store.audit(tenant.id, "agent", "depense_creee", "expense", expense_id,
                          {"status": status, "anomalies": [a.code for a in anomalies]})
 
@@ -265,13 +282,15 @@ class Agent:
             self.reply(tenant, msg.chat_id,
                        f"Ce reçu mentionne le véhicule {ex.plate_seen}, alors que vous êtes affecté à "
                        f"{vehicle.label}. Je le transmets au référent pour vérification.", driver)
+            extra = "".join(f"\n• {ANOMALY_TITLES.get(a.code, a.code)} : {a.text}" for a in anomalies)
             self.notify_referents(tenant, f"Reçu de {driver.full_name} au nom de {ex.plate_seen} "
-                                          f"(affecté à {vehicle.label}). À vérifier, pièce {key}.")
+                                          f"(affecté à {vehicle.label}). À vérifier, pièce {key}.{extra}\n{review}")
             return
         if vehicle is None:
             self.reply(tenant, msg.chat_id, "Reçu bien reçu. Aucun véhicule ne vous étant affecté, "
                                             "le référent va le rattacher.", driver)
-            self.notify_referents(tenant, f"Reçu de {driver.full_name}, sans véhicule affecté : {ex.summary} (pièce {key}).")
+            self.notify_referents(tenant, f"Reçu de {driver.full_name}, sans véhicule affecté : {ex.summary} "
+                                          f"(pièce {key}).\n{review}")
             return
         if anomalies:
             # Le chauffeur n'est pas mis en cause : le référent tranche.
@@ -281,8 +300,7 @@ class Agent:
             lines = [f"⚠️ {KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : {summary}{when}.",
                      "À vérifier :"]
             lines += [f"• {ANOMALY_TITLES.get(a.code, a.code)} : {a.text}" for a in anomalies]
-            ref = expense_ref(expense_id)
-            lines.append(f"Pièce {key}. Pour trancher : /valider {ref} ou /rejeter {ref}")
+            lines.append(f"Pièce {key}. {review}")
             self.notify_referents(tenant, "\n".join(lines))
             return
         self.reply(tenant, msg.chat_id, self._ask_back(ex), driver)
@@ -299,7 +317,7 @@ class Agent:
                                   fuel_type=vehicle.fuel_type if vehicle else None,
                                   settings=tenant.settings, rules=rules, duplicate_of=duplicate_of)
         if self.telemetry and vehicle and vehicle.wialon_unit_id and ex.date and ex.receipt_time:
-            at = datetime.combine(ex.date, ex.receipt_time, ZoneInfo(tenant.timezone))
+            at = datetime.combine(ex.date, ex.receipt_time, tenant.tz)
             window = timedelta(minutes=rules.receipt_window_minutes)
             try:
                 samples = self.telemetry.samples(vehicle.wialon_unit_id, at - window, at + window)
@@ -376,17 +394,23 @@ class Agent:
         how = METHOD_LABELS.get(method, "")
         text = f"Avance de {fcfa(amount)} {how} enregistrée pour {driver.full_name}.".replace("  ", " ")
         if driver.telegram_chat_id:
-            self.reply(tenant, driver.telegram_chat_id,
-                       f"Le référent a enregistré une avance carburant de {fcfa(amount)} {how} le "
-                       f"{today:%d/%m/%Y}. L'avez-vous bien reçue ? Répondez OUI ou NON.".replace("  ", " "), driver)
-            text += " Je lui demande de confirmer la réception."
+            try:
+                self.reply(tenant, driver.telegram_chat_id,
+                           f"Le référent a enregistré une avance carburant de {fcfa(amount)} {how} le "
+                           f"{today:%d/%m/%Y}. L'avez-vous bien reçue ? Répondez OUI ou NON.".replace("  ", " "), driver)
+                text += " Je lui demande de confirmer la réception."
+            except Exception:
+                # L'avance est enregistrée : ne pas inviter le référent à la ressaisir.
+                log.exception("Demande de confirmation d'avance non envoyée")
+                text += (" Je n'ai pas pu prévenir le chauffeur (problème technique) : l'avance est bien "
+                         "enregistrée, ne la ressaisissez pas.")
         else:
             text += " Ce chauffeur n'a pas encore activé l'assistant : il ne peut pas confirmer."
         self.reply(tenant, chat_id, text)
 
     def _all_balances(self, tenant, chat_id) -> None:
         lines = []
-        for d in self.store.list_drivers(tenant.id):
+        for d in self.store.list_drivers(tenant.id, with_inactive=True):
             b = self._balance(tenant, d.id)
             if b is None:
                 continue
@@ -402,10 +426,12 @@ class Agent:
         found = self.store.find_expense(tenant.id, ref)
         if found is None:
             return self.reply(tenant, chat_id, f"Je ne trouve pas le reçu « {ref} ». Recopiez la référence "
-                                               "indiquée dans l'alerte (6 caractères).")
+                                               "indiquée dans l'alerte (8 caractères).")
         expense_id, e = found
         status = "valide" if accept else "rejete"
-        self.store.set_expense_status(tenant.id, expense_id, status)
+        if not self.store.set_expense_status(tenant.id, expense_id, status):
+            current = {"valide": "déjà validé", "rejete": "déjà rejeté"}.get(e.status, "pas à vérifier")
+            return self.reply(tenant, chat_id, f"Ce reçu est {current} : rien n'a été changé.")
         self.store.audit(tenant.id, "referent", f"depense_{status}", "expense", expense_id, None)
         what = f"{fcfa(e.amount_fcfa) if e.amount_fcfa else 'montant inconnu'}" + (
             f" du {e.spent_on:%d/%m/%Y}" if e.spent_on else "")

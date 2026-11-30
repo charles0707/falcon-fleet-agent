@@ -257,7 +257,7 @@ def test_reçu_contredit_par_la_sonde_mis_a_verifier_puis_valide(world):
     # Tant qu'il n'est pas validé, le reçu ne justifie pas l'avance.
     agent.handle(tenant, m(3, "/solde"))
     assert "50 000 FCFA restant à justifier" in tg.texts(DRIVER)[-1]
-    ref = str(expense_id)[:6]
+    ref = str(expense_id)[:8]
     agent.handle(tenant, m(4, f"/valider {ref}", chat=REFERENT))
     assert e.status == "valide"
     agent.handle(tenant, m(5, "/solde"))
@@ -279,7 +279,7 @@ def test_rejet_previent_le_chauffeur(world):
     agent.handle(tenant, m(1, photo="p1"))
     _, expense_id, e = store.expenses[0]
     assert e.status == "a_verifier"
-    agent.handle(tenant, m(2, f"/rejeter {str(expense_id)[:6]}", chat=REFERENT))
+    agent.handle(tenant, m(2, f"/rejeter {str(expense_id)[:8]}", chat=REFERENT))
     assert e.status == "rejete" and "n'a pas été accepté" in tg.texts(DRIVER)[-1]
 
 
@@ -344,3 +344,93 @@ def test_client_wialon_lit_position_sonde_et_contact():
     out = client.samples(601341078, datetime(2026, 11, 22, tzinfo=UTC), datetime(2026, 11, 23, tzinfo=UTC))
     assert [(s.fuel_l, s.engine_on, s.speed_kmh) for s in out] == [(12.0, True, 0), (None, False, 0)]
     assert out[0].lat == 5.30 and calls[0] == "token/login"
+
+
+# -- suites de la revue ---------------------------------------------------------------------------
+
+def test_plusieurs_avances_en_attente_demandent_le_montant(world):
+    store, tenant, *_ = world
+    agent, tg = agent_for(store)
+    agent.handle(tenant, m(1, "/avance BRUNO 20000", chat=REFERENT), today=date(2026, 11, 26))
+    agent.handle(tenant, m(2, "/avance BRUNO 30000", chat=REFERENT), today=date(2026, 11, 27))
+    agent.handle(tenant, m(3, "oui"))
+    assert "Plusieurs avances attendent votre réponse" in tg.texts(DRIVER)[-1]
+    assert {a.status for a in store.advances(tenant.id)} == {"en_attente"}
+    agent.handle(tenant, m(4, "OUI 20 000"))
+    assert [(a.amount_fcfa, a.status) for a in store.advances(tenant.id)] == [
+        (20_000, "confirmee"), (30_000, "en_attente")]
+
+
+def test_un_reçu_deja_tranche_ne_change_plus(world):
+    store, tenant, *_ = world
+    agent, tg = agent_for(store, FakeReader(amount_fcfa=50_000))
+    agent.handle(tenant, m(1, photo="p1"))
+    _, expense_id, e = store.expenses[0]
+    ref = str(expense_id)[:8]
+    agent.handle(tenant, m(2, f"/valider {ref}", chat=REFERENT))
+    agent.handle(tenant, m(3, f"/rejeter {ref}", chat=REFERENT))
+    assert e.status == "valide" and "déjà validé" in tg.texts(REFERENT)[-1]
+
+
+def test_plaque_differente_et_anomalie_donnent_une_reference(world):
+    store, tenant, *_ = world
+    agent, tg = agent_for(store, FakeReader(plate_seen="0000 AA 01", amount_fcfa=50_000))
+    agent.handle(tenant, m(1, photo="p1"))
+    alert = tg.texts(REFERENT)[-1]
+    assert "au nom de 0000 AA 01" in alert and "Prix au litre" in alert and "/valider" in alert
+
+
+def test_avance_enregistree_meme_si_le_chauffeur_n_est_pas_joignable(world):
+    store, tenant, *_ = world
+    agent, tg = agent_for(store)
+    real = tg.send_message
+
+    def flaky(chat_id, text):
+        if chat_id == DRIVER:
+            raise httpx.ConnectError("Telegram hors ligne")
+        return real(chat_id, text)
+    tg.send_message = flaky
+    agent.handle(tenant, m(1, "/avance BRUNO 20000", chat=REFERENT))
+    assert len(store.advances(tenant.id)) == 1
+    assert "ne la ressaisissez pas" in tg.texts(REFERENT)[-1]
+
+
+def test_regles_saisies_en_texte_et_fuseau_invalide():
+    rules = Rules.from_settings({"rules": {"tank_tolerance_ratio": "0.10", "advance_justify_days": "5",
+                                           "sensor_gap_min_l": "beaucoup"}})
+    assert rules.tank_tolerance_ratio == 0.10 and rules.advance_justify_days == 5
+    assert rules.sensor_gap_min_l == Rules().sensor_gap_min_l
+    from falcon_fleet.models import Tenant
+    assert str(Tenant("x", "x", "x", timezone="Abidjan/Inconnu").tz) == "Africa/Abidjan"
+
+
+def test_relance_non_marquee_sans_destinataire(world):
+    store, tenant, vehicle, driver = world
+    tenant.settings["referent_telegram_chat_ids"] = []
+    driver.telegram_chat_id = None
+    store.add_advance(tenant.id, driver.id, 10_000, date(2026, 11, 20), "especes", None)
+    tg = FakeTelegram()
+    assert run_daily_alerts(store, {"falcon": tg}, date(2026, 11, 30)) == []
+    tenant.settings["referent_telegram_chat_ids"] = [REFERENT]
+    assert [a.kind for a in run_daily_alerts(store, {"falcon": tg}, date(2026, 11, 30))] == ["avance"]
+
+
+def test_bilan_retente_le_lendemain_si_wialon_tombe_le_lundi(world):
+    store, tenant, vehicle, driver = world
+
+    class Down:
+        def samples(self, *a):
+            raise httpx.ConnectError("hors ligne")
+    tg = FakeTelegram()
+    assert run_daily_alerts(store, {"falcon": tg}, date(2026, 11, 30), telemetry={"falcon": Down()}) == []
+    ok = FakeTelemetry([])
+    run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 1), telemetry={"falcon": ok})
+    assert len(ok.calls) == 1 and ok.calls[0][2] == datetime(2026, 11, 30, tzinfo=UTC)
+    run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 2), telemetry={"falcon": ok})
+    assert len(ok.calls) == 1  # bilan de la semaine fait une seule fois
+
+
+def test_mode_mixte_sans_capteur_de_contact_le_signale():
+    u = Usage(1000, None, None, None, None)
+    r = check_consumption(u, 100, mode="km_heure", l_100km=8, l_h=1.2, rules=R)
+    assert r and r.basis == "1 000 km, ralenti non mesuré"
