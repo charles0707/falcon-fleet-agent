@@ -52,6 +52,20 @@ Francfort). Les alertes de 8 h sont déclenchées par GitHub Actions. Tout est d
 4. **GitHub** (*Settings > Secrets and variables > Actions*) : secret `JOBS_SECRET` (copié depuis
    Render) et variable `SERVICE_URL` (`https://<service>.onrender.com`).
 
+### Tester soi-même
+
+1. Ouvrir le bot dans Telegram et écrire « bonjour » : il répond qu'il ne vous connaît pas et
+   donne votre **identifiant Telegram**.
+2. Dans Render (*Environment*), renseigner `REFERENT_TELEGRAM_IDS__FALCON` avec cet identifiant et
+   `TEST_DRIVER_CODE__FALCON` avec un code de votre choix (ex. `essai-7k2q`), puis enregistrer :
+   le service redémarre et crée un véhicule « ESSAI · véhicule de test » et un chauffeur d'essai.
+3. Ouvrir `https://t.me/falcon_flotte_bot?start=essai-7k2q` : vous êtes inscrit comme chauffeur
+   d'essai, et vous recevez aussi les messages du référent.
+4. Envoyer une photo de reçu de carburant, une photo du tableau de bord, un message « panne de
+   batterie », puis `/echeances`.
+
+Une fois les tests finis, vider `TEST_DRIVER_CODE__FALCON`.
+
 Limites de l'offre gratuite : le service s'endort après 15 minutes sans activité (premier
 message après une pause : environ 30 à 60 secondes de délai, sans perte) ; 0,5 Go de base
 chez Neon, ce qui suffit pour plusieurs milliers de photos de reçus.

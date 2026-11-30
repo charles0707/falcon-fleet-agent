@@ -54,6 +54,8 @@ def _migrate() -> None:
     if not admin:
         sys.exit("Variable ADMIN_DATABASE_URL absente")
     apply_migrations(admin, config.app_password(), config.tenants_to_seed())
+    from .setup_tenant import configure_tenants
+    configure_tenants(admin)
 
 
 def _register_webhooks(store) -> None:

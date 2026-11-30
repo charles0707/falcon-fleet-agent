@@ -159,3 +159,17 @@ def test_role_applicatif_dangereux_refuse(pg):
     finally:
         with psycopg.connect(admin_dsn, autocommit=True) as c:
             c.execute("ALTER ROLE falcon_app NOBYPASSRLS")
+
+
+def test_parametrage_par_variables(pg, monkeypatch):
+    from falcon_fleet.setup_tenant import configure_tenants
+    admin_dsn, app_dsn = pg
+    monkeypatch.setenv("REFERENT_TELEGRAM_IDS__FALCON", "111, 222")
+    monkeypatch.setenv("TEST_DRIVER_CODE__FALCON", "essai-42")
+    configure_tenants(admin_dsn)
+    configure_tenants(admin_dsn)  # idempotent
+    store = PostgresStore(app_dsn)
+    tenant = store.get_tenant("falcon")
+    assert tenant.referent_chat_ids == [111, 222]
+    driver = store.link_driver(tenant.id, "essai-42", user_id=5, chat_id=5)
+    assert driver is not None and driver.full_name == "Chauffeur d'essai"

@@ -121,7 +121,8 @@ class Agent:
         if driver is None:
             return self.reply(tenant, msg.chat_id,
                               "Bonjour. Je ne vous reconnais pas encore : demandez votre lien "
-                              "d'activation au référent flotte, puis ouvrez-le.")
+                              "d'activation au référent flotte, puis ouvrez-le.\n\n"
+                              f"Votre identifiant Telegram : {msg.user_id}")
 
         if text.lower() in ("/aide", "/help", "aide"):
             return self.reply(tenant, msg.chat_id, HELP, driver)

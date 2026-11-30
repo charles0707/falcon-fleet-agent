@@ -23,6 +23,11 @@ services:
         sync: false
       - key: TELEGRAM_BOT_TOKEN__FALCON
         sync: false
+      # Identifiants Telegram des référents (séparés par des virgules) et code du chauffeur d'essai
+      - key: REFERENT_TELEGRAM_IDS__FALCON
+        sync: false
+      - key: TEST_DRIVER_CODE__FALCON
+        sync: false
       # Générés par Render, à ne pas saisir
       - key: FALCON_APP_PASSWORD
         generateValue: true
