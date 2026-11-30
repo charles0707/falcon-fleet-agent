@@ -14,6 +14,7 @@ from datetime import date, datetime, timezone
 from typing import Iterator, Protocol
 from uuid import UUID
 
+from .controls import Advance
 from .models import Driver, Expense, Incident, MaintenancePlan, Tenant, Vehicle, VehicleDocument
 
 
@@ -38,6 +39,31 @@ class Store(Protocol):
     def mark_alert_sent(self, tenant_id: UUID, kind: str, ref_id: UUID, stage: str) -> None: ...
     def audit(self, tenant_id: UUID, actor: str, action: str, entity: str,
               entity_id: UUID | None, details: dict | None = None) -> None: ...
+    # Contrôle du carburant
+    def list_vehicles(self, tenant_id: UUID) -> list[Vehicle]: ...
+    def list_drivers(self, tenant_id: UUID, with_inactive: bool = False) -> list[Driver]: ...
+    def find_duplicate_expense(self, tenant_id: UUID, *, file_sha256: str | None, receipt_number: str | None,
+                               vendor: str | None, spent_on: date | None) -> date | None: ...
+    def find_expense(self, tenant_id: UUID, ref: str) -> tuple[UUID, Expense] | None: ...
+    def set_expense_status(self, tenant_id: UUID, expense_id: UUID, status: str) -> bool: ...
+    def add_advance(self, tenant_id: UUID, driver_id: UUID, amount_fcfa: float, given_on: date,
+                    method: str, given_by: int | None) -> UUID: ...
+    def advances(self, tenant_id: UUID, driver_id: UUID | None = None) -> list[Advance]: ...
+    def set_advance_status(self, tenant_id: UUID, advance_id: UUID, status: str) -> None: ...
+    def justified_fuel_fcfa(self, tenant_id: UUID, driver_id: UUID, since: date) -> float: ...
+    def declared_fuel_liters(self, tenant_id: UUID, vehicle_id: UUID, start: date, end: date) -> float: ...
+
+
+COUNTED_EXPENSES = ("enregistre", "valide")
+
+
+def expense_ref(expense_id: UUID) -> str:
+    """Référence courte d'une dépense, à taper dans /valider ou /rejeter."""
+    return str(expense_id)[:8]
+
+
+class DuplicateReceipt(Exception):
+    """La même photo vient d'être enregistrée par un traitement concurrent."""
 
 
 # ------------------------------------------------------------------------------------------------
@@ -65,12 +91,13 @@ class PostgresStore:
 
     @staticmethod
     def _tenant(row) -> Tenant:
-        return Tenant(row["id"], row["slug"], row["name"], row["settings"] or {})
+        return Tenant(row["id"], row["slug"], row["name"], row["settings"] or {},
+                      row.get("timezone") or "Africa/Abidjan")
 
     @staticmethod
     def _driver(row) -> Driver:
         return Driver(row["id"], row["tenant_id"], row["full_name"], row["vehicle_id"],
-                      row["telegram_user_id"], row["telegram_chat_id"], row["link_code"])
+                      row["telegram_user_id"], row["telegram_chat_id"], row["link_code"], row["active"])
 
     def list_tenants(self) -> list[Tenant]:
         with self._tx() as c:
@@ -98,11 +125,14 @@ class PostgresStore:
     def get_vehicle(self, tenant_id, vehicle_id):
         with self._tx(tenant_id) as c:
             r = c.execute("SELECT * FROM vehicles WHERE id = %s", (vehicle_id,)).fetchone()
-            if not r:
-                return None
-            return Vehicle(r["id"], r["tenant_id"], r["label"], r["category"], r["plate"],
-                           float(r["odometer_km"]) if r["odometer_km"] is not None else None,
-                           float(r["fuel_reference_l_100km"]) if r["fuel_reference_l_100km"] else None)
+            return self._vehicle(r) if r else None
+
+    @staticmethod
+    def _vehicle(r) -> Vehicle:
+        f = lambda x: float(x) if x is not None else None  # noqa: E731
+        return Vehicle(r["id"], r["tenant_id"], r["label"], r["category"], r["plate"],
+                       f(r["odometer_km"]), f(r["fuel_reference_l_100km"]), f(r["fuel_reference_l_h"]),
+                       r["fuel_control"], r["fuel_type"], f(r["tank_capacity_l"]), r["wialon_unit_id"])
 
     def record_message(self, tenant_id, *, channel, direction, chat_id, external_id, body,
                        driver_id=None, media_file_key=None):
@@ -124,15 +154,23 @@ class PostgresStore:
                 (str(chat_id), today)).fetchone()["n"]
 
     def add_expense(self, tenant_id, e: Expense):
+        try:
+            return self._insert_expense(tenant_id, e)
+        except self._psycopg.errors.UniqueViolation as err:
+            raise DuplicateReceipt from err
+
+    def _insert_expense(self, tenant_id, e: Expense):
         with self._tx(tenant_id) as c:
             return c.execute(
                 """INSERT INTO expenses (tenant_id, vehicle_id, driver_id, category, spent_on,
                        amount_fcfa, liters, odometer_km, vendor, receipt_file_key,
-                       extraction_confidence, status, source_message_id)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                       extraction_confidence, status, source_message_id, receipt_number,
+                       receipt_time, file_sha256, anomalies)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.amount_fcfa,
                  e.liters, e.odometer_km, e.vendor, e.receipt_file_key, e.extraction_confidence,
-                 e.status, e.source_message_id)).fetchone()["id"]
+                 e.status, e.source_message_id, e.receipt_number, e.receipt_time, e.file_sha256,
+                 json.dumps(e.anomalies))).fetchone()["id"]
 
     def update_odometer(self, tenant_id, vehicle_id, km, source):
         with self._tx(tenant_id) as c:
@@ -198,6 +236,86 @@ class PostgresStore:
                          VALUES (%s,%s,%s,%s,%s,%s)""",
                       (tenant_id, actor, action, entity, entity_id, json.dumps(details or {}, default=str)))
 
+    # -- contrôle du carburant -------------------------------------------------------------------
+
+    def list_vehicles(self, tenant_id):
+        with self._tx(tenant_id) as c:
+            return [self._vehicle(r) for r in c.execute("SELECT * FROM vehicles WHERE active ORDER BY label")]
+
+    def list_drivers(self, tenant_id, with_inactive=False):
+        with self._tx(tenant_id) as c:
+            return [self._driver(r) for r in c.execute(
+                "SELECT * FROM drivers WHERE active OR %s ORDER BY full_name", (with_inactive,))]
+
+    def find_duplicate_expense(self, tenant_id, *, file_sha256, receipt_number, vendor, spent_on):
+        with self._tx(tenant_id) as c:
+            row = c.execute(
+                """SELECT coalesce(spent_on, created_at::date) AS d FROM expenses
+                   WHERE status <> 'rejete' AND (
+                         (%(sha)s::text IS NOT NULL AND file_sha256 = %(sha)s)
+                      OR (%(num)s::text IS NOT NULL AND receipt_number = %(num)s
+                          AND spent_on IS NOT DISTINCT FROM %(on)s::date
+                          AND coalesce(vendor, '') = coalesce(%(vendor)s::text, '')))
+                   ORDER BY created_at LIMIT 1""",
+                {"sha": file_sha256, "num": receipt_number, "on": spent_on, "vendor": vendor}).fetchone()
+            return row["d"] if row else None
+
+    def find_expense(self, tenant_id, ref):
+        ref = (ref or "").strip().lower()
+        if len(ref) < 6 or not all(ch in "0123456789abcdef-" for ch in ref):
+            return None
+        with self._tx(tenant_id) as c:
+            rows = c.execute("SELECT * FROM expenses WHERE id::text LIKE %s LIMIT 2", (ref + "%",)).fetchall()
+            if len(rows) != 1:
+                return None
+            r = rows[0]
+            f = lambda x: float(x) if x is not None else None  # noqa: E731
+            return r["id"], Expense(r["category"], r["vehicle_id"], r["driver_id"], r["spent_on"],
+                                    f(r["amount_fcfa"]), f(r["liters"]), status=r["status"],
+                                    anomalies=r["anomalies"] or [])
+
+    def set_expense_status(self, tenant_id, expense_id, status):
+        """Décision du référent : seul un reçu encore « à vérifier » peut être tranché."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""UPDATE expenses SET status = %s, reviewed_at = now()
+                                WHERE id = %s AND status = 'a_verifier' RETURNING id""",
+                             (status, expense_id)).fetchone() is not None
+
+    def add_advance(self, tenant_id, driver_id, amount_fcfa, given_on, method, given_by):
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """INSERT INTO fuel_advances (tenant_id, driver_id, amount_fcfa, given_on, method, given_by)
+                   VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (tenant_id, driver_id, amount_fcfa, given_on, method, given_by)).fetchone()["id"]
+
+    def advances(self, tenant_id, driver_id=None):
+        with self._tx(tenant_id) as c:
+            rows = c.execute("""SELECT * FROM fuel_advances WHERE (%s::uuid IS NULL OR driver_id = %s::uuid)
+                                ORDER BY given_on, created_at""", (driver_id, driver_id)).fetchall()
+            return [Advance(r["id"], r["driver_id"], float(r["amount_fcfa"]), r["given_on"], r["method"],
+                            r["status"]) for r in rows]
+
+    def set_advance_status(self, tenant_id, advance_id, status):
+        with self._tx(tenant_id) as c:
+            c.execute("""UPDATE fuel_advances SET status = %s,
+                         confirmed_at = CASE WHEN %s = 'confirmee' THEN now() ELSE confirmed_at END
+                         WHERE id = %s""", (status, status, advance_id))
+
+    def justified_fuel_fcfa(self, tenant_id, driver_id, since):
+        with self._tx(tenant_id) as c:
+            return float(c.execute(
+                """SELECT coalesce(sum(amount_fcfa), 0) AS s FROM expenses
+                   WHERE driver_id = %s AND category = 'carburant' AND status = ANY(%s)
+                   AND coalesce(spent_on, created_at::date) >= %s""",
+                (driver_id, list(COUNTED_EXPENSES), since)).fetchone()["s"])
+
+    def declared_fuel_liters(self, tenant_id, vehicle_id, start, end):
+        with self._tx(tenant_id) as c:
+            return float(c.execute(
+                """SELECT coalesce(sum(liters), 0) AS s FROM expenses
+                   WHERE vehicle_id = %s AND category = 'carburant' AND status <> 'rejete'
+                   AND spent_on BETWEEN %s AND %s""", (vehicle_id, start, end)).fetchone()["s"])
+
 
 # ------------------------------------------------------------------------------------------------
 # Mémoire (tests et démonstrations)
@@ -214,6 +332,7 @@ class MemoryStore:
         self.plans: list[tuple[UUID, MaintenancePlan]] = []
         self.sent: set[tuple] = set()
         self.audit_log: list[dict] = []
+        self.fuel_advances: list[tuple[UUID, Advance]] = []
 
     # Aides de construction pour les tests
     def add_tenant(self, slug: str, name: str, settings: dict | None = None) -> Tenant:
@@ -318,3 +437,63 @@ class MemoryStore:
     def audit(self, tenant_id, actor, action, entity, entity_id, details=None):
         self.audit_log.append({"tenant_id": tenant_id, "actor": actor, "action": action,
                                "entity": entity, "entity_id": entity_id, "details": details or {}})
+
+    # -- contrôle du carburant -------------------------------------------------------------------
+
+    def list_vehicles(self, tenant_id):
+        return sorted((v for v in self.vehicles.values() if v.tenant_id == tenant_id), key=lambda v: v.label)
+
+    def list_drivers(self, tenant_id, with_inactive=False):
+        return sorted((d for d in self.drivers.values() if d.tenant_id == tenant_id and (d.active or with_inactive)),
+                      key=lambda d: d.full_name)
+
+    def _expenses(self, tenant_id):
+        return [(eid, e) for t, eid, e in self.expenses if t == tenant_id]
+
+    def find_duplicate_expense(self, tenant_id, *, file_sha256, receipt_number, vendor, spent_on):
+        for _, e in self._expenses(tenant_id):
+            if e.status == "rejete":
+                continue
+            if (file_sha256 and e.file_sha256 == file_sha256) or (
+                    receipt_number and e.receipt_number == receipt_number and e.spent_on == spent_on
+                    and (e.vendor or "") == (vendor or "")):
+                return e.spent_on or date.today()
+        return None
+
+    def find_expense(self, tenant_id, ref):
+        ref = (ref or "").strip().lower()
+        if len(ref) < 6:
+            return None
+        found = [(eid, e) for eid, e in self._expenses(tenant_id) if str(eid).startswith(ref)]
+        return found[0] if len(found) == 1 else None
+
+    def set_expense_status(self, tenant_id, expense_id, status):
+        for eid, e in self._expenses(tenant_id):
+            if eid == expense_id and e.status == "a_verifier":
+                e.status = status
+                return True
+        return False
+
+    def add_advance(self, tenant_id, driver_id, amount_fcfa, given_on, method, given_by):
+        a = Advance(uuid.uuid4(), driver_id, float(amount_fcfa), given_on, method)
+        self.fuel_advances.append((tenant_id, a))
+        return a.id
+
+    def advances(self, tenant_id, driver_id=None):
+        return sorted((a for t, a in self.fuel_advances if t == tenant_id
+                       and (driver_id is None or a.driver_id == driver_id)), key=lambda a: a.given_on)
+
+    def set_advance_status(self, tenant_id, advance_id, status):
+        from dataclasses import replace
+        self.fuel_advances = [(t, replace(a, status=status) if (t, a.id) == (tenant_id, advance_id) else a)
+                              for t, a in self.fuel_advances]
+
+    def justified_fuel_fcfa(self, tenant_id, driver_id, since):
+        return float(sum(e.amount_fcfa or 0 for _, e in self._expenses(tenant_id)
+                         if e.driver_id == driver_id and e.category == "carburant"
+                         and e.status in COUNTED_EXPENSES and (e.spent_on or date.today()) >= since))
+
+    def declared_fuel_liters(self, tenant_id, vehicle_id, start, end):
+        return float(sum(e.liters or 0 for _, e in self._expenses(tenant_id)
+                         if e.vehicle_id == vehicle_id and e.category == "carburant"
+                         and e.status != "rejete" and e.spent_on and start <= e.spent_on <= end))

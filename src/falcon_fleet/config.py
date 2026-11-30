@@ -27,6 +27,15 @@ def telegram_webhook_secret(slug: str) -> str | None:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def wialon_token(slug: str) -> str | None:
+    """Jeton Wialon en lecture seule du client (facultatif : sans lui, contrôles GPS et sonde sautés)."""
+    return os.environ.get(f"WIALON_TOKEN__{env_key(slug)}") or None
+
+
+def wialon_host() -> str:
+    return os.environ.get("WIALON_HOST", "https://hst-api.wialon.com")
+
+
 def admin_database_url() -> str | None:
     return os.environ.get("ADMIN_DATABASE_URL")
 

@@ -173,3 +173,61 @@ def test_parametrage_par_variables(pg, monkeypatch):
     assert tenant.referent_chat_ids == [111, 222]
     driver = store.link_driver(tenant.id, "essai-42", user_id=5, chat_id=5)
     assert driver is not None and driver.full_name == "Chauffeur d'essai"
+
+
+def test_avances_et_controles_carburant(pg):
+    admin_dsn, app_dsn = pg
+    from datetime import time
+    store = PostgresStore(app_dsn)
+    with psycopg.connect(admin_dsn) as c:
+        # Données propres au test : il ne dépend pas de l'ordre d'exécution des autres.
+        c.execute("INSERT INTO tenants (slug, name) VALUES ('avances-a', 'A'), ('avances-b', 'B') "
+                  "ON CONFLICT (slug) DO NOTHING")
+        tid = c.execute("SELECT id FROM tenants WHERE slug = 'avances-a'").fetchone()[0]
+        other = c.execute("SELECT id FROM tenants WHERE slug = 'avances-b'").fetchone()[0]
+        vid = c.execute("INSERT INTO vehicles (tenant_id, label) VALUES (%s, 'VL avances') RETURNING id",
+                        (tid,)).fetchone()[0]
+        did = c.execute("INSERT INTO drivers (tenant_id, full_name, vehicle_id) VALUES (%s, 'Avance', %s) "
+                        "RETURNING id", (tid, vid)).fetchone()[0]
+        c.execute("UPDATE vehicles SET fuel_type = 'gasoil', tank_capacity_l = 60, wialon_unit_id = 1, "
+                  "fuel_control = 'km_heure', fuel_reference_l_h = 1.2 WHERE id = %s", (vid,))
+    v = store.get_vehicle(tid, vid)
+    assert (v.fuel_type, v.tank_capacity_l, v.wialon_unit_id, v.fuel_control) == ("gasoil", 60.0, 1, "km_heure")
+
+    aid = store.add_advance(tid, did, 50_000, date(2026, 11, 27), "mobile_money", 900)
+    store.set_advance_status(tid, aid, "confirmee")
+    assert [(a.amount_fcfa, a.status) for a in store.advances(tid, did)] == [(50_000, "confirmee")]
+    assert store.advances(other) == []
+    # Une avance ne peut pas viser le chauffeur d'un autre client.
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        store.add_advance(other, did, 1_000, date(2026, 11, 27), "especes", None)
+
+    eid = store.add_expense(tid, Expense(category="carburant", vehicle_id=vid, driver_id=did,
+                                         spent_on=date(2026, 11, 28), amount_fcfa=28_600, liters=40,
+                                         status="a_verifier", receipt_number="T-9", receipt_time=time(14, 12),
+                                         file_sha256="abc", anomalies=[{"code": "sonde", "texte": "x"}]))
+    assert store.justified_fuel_fcfa(tid, did, date(2026, 11, 27)) == 0
+    found = store.find_expense(tid, str(eid)[:6])
+    assert found and found[0] == eid and found[1].anomalies[0]["code"] == "sonde"
+    assert store.find_expense(other, str(eid)[:6]) is None
+    assert store.set_expense_status(tid, eid, "valide") is True
+    assert store.set_expense_status(tid, eid, "rejete") is False  # déjà tranché
+    assert store.justified_fuel_fcfa(tid, did, date(2026, 11, 27)) == 28_600
+    assert store.declared_fuel_liters(tid, vid, date(2026, 11, 1), date(2026, 11, 30)) == 40
+    assert store.find_duplicate_expense(tid, file_sha256="abc", receipt_number=None, vendor=None,
+                                        spent_on=None) == date(2026, 11, 28)
+    assert store.find_duplicate_expense(other, file_sha256="abc", receipt_number=None, vendor=None,
+                                        spent_on=None) is None
+    store.mark_alert_sent(tid, "avance", aid, "rappel:0")
+    assert store.alerts_sent(tid, "avance", aid) == {"rappel:0"}
+    assert store.get_tenant("falcon").timezone == "Africa/Abidjan"
+    # Deux envois simultanés de la même photo : la base refuse la seconde empreinte.
+    from falcon_fleet.store import DuplicateReceipt
+    with pytest.raises(DuplicateReceipt):
+        store.add_expense(tid, Expense(category="carburant", vehicle_id=vid, driver_id=did, spent_on=None,
+                                       amount_fcfa=1, file_sha256="abc"))
+    # Un chauffeur désactivé garde son avance dans les soldes.
+    with psycopg.connect(admin_dsn) as c:
+        c.execute("UPDATE drivers SET active = false WHERE id = %s", (did,))
+    assert did not in [d.id for d in store.list_drivers(tid)]
+    assert did in [d.id for d in store.list_drivers(tid, with_inactive=True)]

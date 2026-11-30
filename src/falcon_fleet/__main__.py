@@ -40,8 +40,21 @@ def _files():
     return LocalFileStore(config.files_root())
 
 
+def _telemetry(slug: str):
+    token = config.wialon_token(slug)
+    if not token:
+        return None
+    from .wialon import WialonClient
+    return WialonClient(token, config.wialon_host())
+
+
+def _telemetries(store) -> dict:
+    return {t.slug: c for t in store.list_tenants() if (c := _telemetry(t.slug)) is not None}
+
+
 def _agent(store, slug: str, extractor: Extractor) -> Agent:
-    return Agent(store=store, messenger=_client(slug), reader=extractor, files=_files())
+    return Agent(store=store, messenger=_client(slug), reader=extractor, files=_files(),
+                 telemetry=_telemetry(slug))
 
 
 def _senders(store) -> dict:
@@ -116,7 +129,7 @@ def main(argv: list[str] | None = None) -> None:
     store = PostgresStore(config.database_url())
 
     if args.cmd == "daily":
-        for a in run_daily_alerts(store, _senders(store), date.today()):
+        for a in run_daily_alerts(store, _senders(store), date.today(), _telemetries(store)):
             logging.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
         return
 
@@ -153,7 +166,7 @@ def main(argv: list[str] | None = None) -> None:
         from .app import create_app
         extractor = Extractor()
         app = create_app(store, lambda tenant: _agent(store, tenant.slug, extractor),
-                         senders=lambda: _senders(store))
+                         senders=lambda: _senders(store), telemetry=lambda: _telemetries(store))
         _register_webhooks(store)
         uvicorn.run(app, host=args.host, port=args.port)
 

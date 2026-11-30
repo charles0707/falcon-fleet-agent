@@ -26,6 +26,19 @@ class Rules:
 
     # Écart toléré entre la consommation constatée et la référence du véhicule.
     fuel_gap_ratio: float = 0.15
+    # Contrôles des reçus de carburant (controls.py).
+    fuel_price_tolerance_ratio: float = 0.03
+    tank_tolerance_ratio: float = 0.05
+    receipt_window_minutes: int = 45
+    sensor_gap_min_l: float = 5.0
+    sensor_gap_ratio: float = 0.15
+    # Bilan de consommation par km et par heure moteur, le lundi, sur les N derniers jours.
+    consumption_window_days: int = 14
+    consumption_min_l: float = 20.0
+    # Avances de carburant : justification attendue sous N jours, puis relance tous les M jours.
+    advance_justify_days: int = 7
+    advance_reminder_every_days: int = 3
+
     missing_receipt_driver_hours: int = 24
     missing_receipt_referent_hours: int = 72
 
@@ -51,6 +64,13 @@ class Rules:
                 raw = tuple(sorted({int(d) for d in raw}, reverse=True))
             elif key in ("driver_contact_start", "driver_contact_end") and isinstance(raw, str):
                 raw = time.fromisoformat(raw)
+            elif isinstance(getattr(cls, key, None), (int, float)) and not isinstance(getattr(cls, key), bool):
+                # Une valeur saisie en texte (« 0.05 ») est convertie ; une valeur invalide est ignorée
+                # plutôt que de bloquer le traitement des reçus.
+                try:
+                    raw = type(getattr(cls, key))(float(raw))
+                except (TypeError, ValueError):
+                    continue
             values[key] = raw
         unknown = {k: v for k, v in overrides.items() if k not in known}
         return replace(cls(), **values, extra=unknown)

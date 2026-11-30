@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, time
 from uuid import UUID
 
 from .rules import Rules
@@ -13,6 +13,16 @@ class Tenant:
     slug: str
     name: str
     settings: dict = field(default_factory=dict)
+    timezone: str = "Africa/Abidjan"
+
+    @property
+    def tz(self):
+        """Fuseau du client ; une valeur invalide retombe sur Abidjan au lieu de bloquer."""
+        from zoneinfo import ZoneInfo
+        try:
+            return ZoneInfo(self.timezone)
+        except Exception:
+            return ZoneInfo("Africa/Abidjan")
 
     @property
     def rules(self) -> Rules:
@@ -36,6 +46,11 @@ class Vehicle:
     plate: str | None = None
     odometer_km: float | None = None
     fuel_reference_l_100km: float | None = None
+    fuel_reference_l_h: float | None = None
+    fuel_control: str = "km"
+    fuel_type: str | None = None
+    tank_capacity_l: float | None = None
+    wialon_unit_id: int | None = None
 
 
 @dataclass
@@ -47,6 +62,7 @@ class Driver:
     telegram_user_id: int | None = None
     telegram_chat_id: int | None = None
     link_code: str | None = None
+    active: bool = True
 
 
 @dataclass
@@ -63,6 +79,10 @@ class Expense:
     extraction_confidence: float | None = None
     status: str = "enregistre"
     source_message_id: UUID | None = None
+    receipt_number: str | None = None
+    receipt_time: time | None = None
+    file_sha256: str | None = None
+    anomalies: list[dict] = field(default_factory=list)
 
 
 @dataclass

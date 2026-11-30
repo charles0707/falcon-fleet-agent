@@ -1,0 +1,113 @@
+"""Lecture seule des données Wialon (position, vitesse, niveau de carburant, contact, compteur).
+
+Utilise l'API distante Wialon Hosting avec un jeton en lecture seule propre à chaque client
+(variable WIALON_TOKEN__<SLUG>). Rien n'est jamais écrit dans Wialon.
+
+Les capteurs sont repérés par leur type tel que configuré dans Wialon : « fuel level »,
+« engine operation », « mileage ». Un capteur absent ou muet donne des valeurs None, et les
+contrôles correspondants sont simplement sautés.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from typing import Protocol
+
+import httpx
+
+from .controls import Sample
+
+log = logging.getLogger("falcon_fleet")
+
+DEFAULT_HOST = "https://hst-api.wialon.com"
+
+
+class Telemetry(Protocol):
+    def samples(self, unit_id: int, start: datetime, end: datetime) -> list[Sample]: ...
+
+
+class WialonError(RuntimeError):
+    pass
+
+
+class WialonClient:
+    def __init__(self, token: str, host: str = DEFAULT_HOST, http: httpx.Client | None = None):
+        self._token = token
+        self._url = host.rstrip("/") + "/wialon/ajax.html"
+        self._http = http or httpx.Client(timeout=30)
+        self._sid: str | None = None
+        self._sensors: dict[int, dict[str, int]] = {}
+
+    def _call(self, svc: str, params: dict, *, login: bool = False) -> dict | list:
+        data = {"svc": svc, "params": json.dumps(params)}
+        if not login:
+            data["sid"] = self._session()
+        r = self._http.post(self._url, data=data)
+        r.raise_for_status()
+        body = r.json()
+        if isinstance(body, dict) and "error" in body and body["error"]:
+            if body["error"] == 1 and not login:  # session expirée : une seule reconnexion
+                self._sid = None
+                data["sid"] = self._session()
+                body = self._http.post(self._url, data=data).json()
+                if not (isinstance(body, dict) and body.get("error")):
+                    return body
+            raise WialonError(f"Wialon {svc} : erreur {body['error']}")
+        return body
+
+    def _session(self) -> str:
+        if self._sid is None:
+            self._sid = self._call("token/login", {"token": self._token}, login=True)["eid"]
+        return self._sid
+
+    def _sensor_ids(self, unit_id: int) -> dict[str, list[int]]:
+        """Identifiants des capteurs utiles de l'unité, par type, dans l'ordre de Wialon."""
+        if unit_id not in self._sensors:
+            item = self._call("core/search_item", {"id": unit_id, "flags": 0x1 | 0x1000})["item"]
+            by_type: dict[str, list[int]] = {}
+            for sid, s in sorted((item.get("sens") or {}).items(), key=lambda kv: int(kv[0])):
+                by_type.setdefault(s.get("t", ""), []).append(int(sid))
+            self._sensors[unit_id] = by_type
+        return self._sensors[unit_id]
+
+    def samples(self, unit_id: int, start: datetime, end: datetime) -> list[Sample]:
+        loaded = self._call("messages/load_interval", {
+            "itemId": unit_id, "timeFrom": int(start.timestamp()), "timeTo": int(end.timestamp()),
+            "flags": 0, "flagsMask": 0xFF00, "loadCount": 0xFFFFFFFF})
+        messages = loaded.get("messages") or []
+        if not messages:
+            return []
+        sensors = self._sensor_ids(unit_id)
+        values: list[dict] = []
+        if any(sensors.get(t) for t in ("fuel level", "engine operation", "mileage")):
+            values = self._call("unit/calc_sensors", {"source": "", "indexFrom": 0,
+                                                      "indexTo": len(messages) - 1,
+                                                      "unitId": unit_id, "sensorId": 0}) or []
+        out = []
+        for i, m in enumerate(messages):
+            pos = m.get("pos") or {}
+            v = values[i] if i < len(values) and isinstance(values[i], dict) else {}
+            out.append(Sample(
+                at=datetime.fromtimestamp(m["t"], tz=timezone.utc),
+                lat=pos.get("y"), lon=pos.get("x"), speed_kmh=pos.get("s"),
+                fuel_l=_first(v, sensors.get("fuel level")),
+                engine_on=_bool(_first(v, sensors.get("engine operation"))),
+                mileage_km=_first(v, sensors.get("mileage")),
+            ))
+        return out
+
+
+def _first(values: dict, ids: list[int] | None) -> float | None:
+    """Valeur du premier capteur de ce type qui en donne une (Wialon renvoie -348201.3876 pour
+    « pas de valeur »)."""
+    for sid in ids or []:
+        x = values.get(str(sid))
+        if isinstance(x, (int, float)) and x > -348000:
+            return float(x)
+    return None
+
+
+def _bool(x: float | None) -> bool | None:
+    return None if x is None else x > 0

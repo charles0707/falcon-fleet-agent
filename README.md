@@ -35,6 +35,36 @@ prévenu.
   pointer vers le véhicule ou le chauffeur d'un autre.
 - `tests/test_postgres_rls.py` vérifie ces garanties sur une vraie base PostgreSQL.
 
+## Contrôle du carburant
+
+**Avances.** Le référent saisit chaque avance dans le bot : `/avance KOUAKOU 50000 wave`
+(mode `especes` par défaut, ou `mobile`, `wave`, `om`…). Le chauffeur confirme par OUI ou NON.
+Les reçus de carburant validés justifient les avances, la plus ancienne d'abord. `/solde` donne
+le reste à justifier (par chauffeur pour le référent, le sien pour un chauffeur). Une avance non
+justifiée au bout de 7 jours est relancée, puis tous les 3 jours.
+
+**Contrôles de chaque reçu.** Un reçu qui échoue à un contrôle est mis « à vérifier » : il ne
+justifie rien tant que le référent ne l'a pas validé (`/valider RÉF` ou `/rejeter RÉF`, la
+référence figure dans l'alerte). Le chauffeur n'est pas mis en cause dans ses messages.
+
+| Contrôle | Données nécessaires |
+|---|---|
+| Doublon (même photo, ou même numéro de ticket, station et date) | aucune |
+| Litres supérieurs au réservoir | `vehicles.tank_capacity_l` |
+| Prix au litre différent du prix officiel (± 3 %) | `vehicles.fuel_type` et `settings.fuel_prices` du client |
+| Véhicule sans arrêt autour de l'heure du reçu | `vehicles.wialon_unit_id`, jeton Wialon, heure lisible sur le reçu |
+| Litres du reçu supérieurs au plein mesuré par la sonde | idem, et une sonde de niveau dans Wialon |
+
+**Bilan du lundi.** Pour chaque véhicule suivi dans Wialon, carburant déclaré sur 14 jours
+contre carburant attendu, selon `vehicles.fuel_control` : `km` (litres aux 100 km), `heure`
+(litres par heure moteur, pour les engins et groupes) ou `km_heure` (km + heures de ralenti,
+pour la circulation urbaine). La variation du niveau mesurée par la sonde est déduite.
+Les heures moteur exigent un vrai capteur de contact dans Wialon.
+
+Prix officiels, par exemple : `{"fuel_prices": {"2026-12": {"super": 875, "gasoil": 715}}}`
+dans `tenants.settings` (valeurs à saisir chaque mois ; sans barème, ce contrôle est sauté).
+Tous les seuils sont réglables par client dans `settings.rules` (voir `rules.py`).
+
 ## Mise en ligne (pilote, offres gratuites)
 
 Hébergement : **Render** (service web, région Francfort) et **Neon** (PostgreSQL, région
@@ -90,6 +120,7 @@ l'environnement (coffre de l'hébergeur ou fichier `.env` local, ignoré par git
 | `TELEGRAM_BOT_TOKEN__<SLUG>` | Jeton du bot du client (ex. `TELEGRAM_BOT_TOKEN__FALCON`) |
 | `TELEGRAM_WEBHOOK_SECRET__<SLUG>` | Secret aléatoire vérifié à chaque appel du webhook |
 | `FILES_ROOT` | Dossier des pièces si `FILES_BACKEND=disk` (défaut `./data/pieces`) |
+| `WIALON_TOKEN__<SLUG>` | Facultatif : jeton Wialon **en lecture seule** du client (contrôles GPS, sonde, heures moteur) |
 
 Voir `.env.example`.
 
