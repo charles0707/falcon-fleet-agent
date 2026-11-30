@@ -1,0 +1,123 @@
+"""Test d'intégration : cloisonnement des clients par PostgreSQL (Row Level Security).
+
+Démarre une instance PostgreSQL jetable si les binaires sont présents (initdb, pg_ctl),
+sinon le test est ignoré. Aucune donnée réelle n'est utilisée.
+"""
+
+from __future__ import annotations
+
+import glob
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import uuid
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+psycopg = pytest.importorskip("psycopg")
+
+from falcon_fleet.models import Expense  # noqa: E402
+from falcon_fleet.store import PostgresStore  # noqa: E402
+
+MIGRATION = Path(__file__).resolve().parents[1] / "db" / "migrations" / "001_schema.sql"
+
+
+def _pg_bin() -> str | None:
+    if shutil.which("initdb"):
+        return str(Path(shutil.which("initdb")).parent)
+    found = sorted(glob.glob("/usr/lib/postgresql/*/bin/initdb"))
+    return str(Path(found[-1]).parent) if found else None
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def pg():
+    bindir = _pg_bin()
+    if bindir is None:
+        pytest.skip("PostgreSQL non installé")
+    # Dossier hors de l'arborescence pytest (souvent en 0700) pour rester lisible par postgres.
+    data = Path(tempfile.mkdtemp(prefix="falcon-pg-"))
+    port = _free_port()
+    prefix: list[str] = []
+    if os.geteuid() == 0:  # initdb refuse root : on passe par le compte système postgres s'il existe
+        try:
+            import pwd
+            pw = pwd.getpwnam("postgres")
+        except KeyError:
+            pytest.skip("initdb refuse de tourner en root et aucun compte postgres n'existe")
+        os.chown(data, pw.pw_uid, pw.pw_gid)
+        prefix = ["runuser", "-u", "postgres", "--"]
+    subprocess.run(prefix + [f"{bindir}/initdb", "-D", str(data), "-U", "postgres", "-A", "trust"],
+                   check=True, capture_output=True)
+    subprocess.run(prefix + [f"{bindir}/pg_ctl", "-D", str(data), "-l", str(data / "log"), "-o",
+                    f"-p {port} -k {data} -c listen_addresses=127.0.0.1", "-w", "start"],
+                   check=True, capture_output=True)
+    try:
+        admin = f"postgresql://postgres@127.0.0.1:{port}/postgres"
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(MIGRATION.read_text())
+        yield admin, f"postgresql://falcon_app@127.0.0.1:{port}/postgres"
+    finally:
+        subprocess.run(prefix + [f"{bindir}/pg_ctl", "-D", str(data), "-m", "fast", "stop"], capture_output=True)
+        shutil.rmtree(data, ignore_errors=True)
+
+
+def _seed(admin_dsn):
+    ids = {}
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        for slug in ("falcon", "autre-client"):
+            tid = c.execute("INSERT INTO tenants (slug, name) VALUES (%s, %s) RETURNING id",
+                            (slug, slug.title())).fetchone()[0]
+            vid = c.execute("INSERT INTO vehicles (tenant_id, label) VALUES (%s, %s) RETURNING id",
+                            (tid, f"VL {slug}")).fetchone()[0]
+            c.execute("INSERT INTO drivers (tenant_id, full_name, link_code) VALUES (%s, %s, 'CODE1')",
+                      (tid, f"Chauffeur {slug}"))
+            ids[slug] = (tid, vid)
+    return ids
+
+
+def test_rls_isole_les_clients(pg):
+    admin_dsn, app_dsn = pg
+    ids = _seed(admin_dsn)
+    store = PostgresStore(app_dsn)
+    falcon, autre = ids["falcon"], ids["autre-client"]
+
+    # Un client ne voit pas les véhicules d'un autre, même en connaissant l'identifiant.
+    assert store.get_vehicle(falcon[0], falcon[1]) is not None
+    assert store.get_vehicle(falcon[0], autre[1]) is None
+
+    # Le même code d'activation existe chez les deux clients : seul celui du client courant est lié.
+    d = store.link_driver(falcon[0], "CODE1", user_id=111, chat_id=111)
+    assert d is not None and d.full_name == "Chauffeur falcon"
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT telegram_user_id FROM drivers WHERE tenant_id = %s",
+                         (autre[0],)).fetchone()[0] is None
+
+    # Rattacher une dépense au véhicule d'un autre client est refusé par la base.
+    with pytest.raises(psycopg.errors.ForeignKeyViolation):
+        store.add_expense(falcon[0], Expense(category="carburant", vehicle_id=autre[1], driver_id=None,
+                                             spent_on=date(2026, 11, 28), amount_fcfa=1000))
+    # Sans client courant, aucune donnée métier n'est visible.
+    with psycopg.connect(app_dsn) as c:
+        assert c.execute("SELECT count(*) FROM vehicles").fetchone()[0] == 0
+
+
+def test_rls_alertes_par_client(pg):
+    admin_dsn, app_dsn = pg
+    store = PostgresStore(app_dsn)
+    with psycopg.connect(admin_dsn) as c:
+        tid = c.execute("SELECT id FROM tenants WHERE slug = 'falcon'").fetchone()[0]
+        other = c.execute("SELECT id FROM tenants WHERE slug = 'autre-client'").fetchone()[0]
+    ref = uuid.uuid4()
+    store.mark_alert_sent(tid, "document", ref, "J-30")
+    assert store.alerts_sent(tid, "document", ref) == {"J-30"}
+    assert store.alerts_sent(other, "document", ref) == set()

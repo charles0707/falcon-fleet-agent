@@ -1,0 +1,59 @@
+"""Règles métier d'un client.
+
+Les valeurs par défaut sont celles proposées au cadrage (tâche T08). Chaque client peut les
+surcharger dans tenants.settings["rules"] sans modifier le code.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field, fields, replace
+from datetime import time
+
+
+@dataclass(frozen=True)
+class Rules:
+    # Paliers d'alerte documentaire, en jours avant l'échéance (puis alerte quotidienne après).
+    document_alert_days: tuple[int, ...] = (30, 15, 7)
+    # À partir de ce palier, l'alerte part aussi au chauffeur et à la Direction.
+    document_escalation_days: int = 7
+
+    oil_change_km_light: int = 10_000
+    oil_change_km_heavy: int = 15_000
+    oil_change_months: int = 6
+    maintenance_alert_km: int = 1_000
+    maintenance_alert_days: int = 30
+    maintenance_reminder_every_workdays: int = 2
+
+    # Écart toléré entre la consommation constatée et la référence du véhicule.
+    fuel_gap_ratio: float = 0.15
+    missing_receipt_driver_hours: int = 24
+    missing_receipt_referent_hours: int = 72
+
+    max_driver_messages_per_day: int = 3
+    driver_contact_start: time = time(7, 0)
+    driver_contact_end: time = time(19, 0)
+
+    # En dessous de ce niveau de confiance, l'agent pose une question au lieu d'enregistrer.
+    min_extraction_confidence: float = 0.90
+
+    extra: dict = field(default_factory=dict)
+
+    @classmethod
+    def from_settings(cls, settings: dict | None) -> "Rules":
+        """Construit les règles d'un client à partir de tenants.settings["rules"]."""
+        overrides = dict((settings or {}).get("rules", {}))
+        known = {f.name for f in fields(cls)} - {"extra"}
+        values: dict = {}
+        for key, raw in overrides.items():
+            if key not in known:
+                continue
+            if key == "document_alert_days":
+                raw = tuple(sorted({int(d) for d in raw}, reverse=True))
+            elif key in ("driver_contact_start", "driver_contact_end") and isinstance(raw, str):
+                raw = time.fromisoformat(raw)
+            values[key] = raw
+        unknown = {k: v for k, v in overrides.items() if k not in known}
+        return replace(cls(), **values, extra=unknown)
+
+    def oil_change_km(self, category: str) -> int:
+        return self.oil_change_km_heavy if category == "PL" else self.oil_change_km_light

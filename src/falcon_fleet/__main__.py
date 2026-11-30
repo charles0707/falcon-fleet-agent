@@ -1,0 +1,103 @@
+"""Commandes d'exploitation.
+
+    python -m falcon_fleet check-bot falcon            # vérifie le jeton du bot
+    python -m falcon_fleet poll falcon                 # mode développement, sans webhook
+    python -m falcon_fleet set-webhook falcon https://mon-domaine
+    python -m falcon_fleet serve                       # service web (webhooks)
+    python -m falcon_fleet daily                       # alertes du jour (à planifier à 8 h)
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import sys
+from datetime import date
+
+from . import config
+from .agent import Agent
+from .extraction import Extractor
+from .files import LocalFileStore
+from .jobs import run_daily_alerts
+from .store import PostgresStore
+from .telegram import TelegramClient, parse_update
+
+
+def _client(slug: str) -> TelegramClient:
+    token = config.telegram_token(slug)
+    if not token:
+        sys.exit(f"Variable TELEGRAM_BOT_TOKEN__{config.env_key(slug)} absente")
+    return TelegramClient(token)
+
+
+def _agent(store, slug: str, extractor: Extractor) -> Agent:
+    return Agent(store=store, messenger=_client(slug), reader=extractor,
+                 files=LocalFileStore(config.files_root()))
+
+
+def main(argv: list[str] | None = None) -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    p = argparse.ArgumentParser(prog="falcon_fleet")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("check-bot").add_argument("slug")
+    sub.add_parser("poll").add_argument("slug")
+    w = sub.add_parser("set-webhook")
+    w.add_argument("slug")
+    w.add_argument("base_url")
+    s = sub.add_parser("serve")
+    s.add_argument("--host", default="0.0.0.0")
+    s.add_argument("--port", type=int, default=8000)
+    sub.add_parser("daily")
+    args = p.parse_args(argv)
+
+    if args.cmd == "check-bot":
+        me = _client(args.slug).get_me()
+        print(f"Bot joignable : @{me['username']} ({me['first_name']})")
+        return
+
+    if args.cmd == "set-webhook":
+        secret = config.telegram_webhook_secret(args.slug)
+        if not secret:
+            sys.exit(f"Variable TELEGRAM_WEBHOOK_SECRET__{config.env_key(args.slug)} absente")
+        url = f"{args.base_url.rstrip('/')}/telegram/{args.slug}/webhook"
+        _client(args.slug).set_webhook(url, secret)
+        print(f"Webhook enregistré : {url}")
+        return
+
+    store = PostgresStore(config.database_url())
+
+    if args.cmd == "daily":
+        senders = {t.slug: _client(t.slug) for t in store.list_tenants() if config.telegram_token(t.slug)}
+        for a in run_daily_alerts(store, senders, date.today()):
+            logging.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
+        return
+
+    if args.cmd == "poll":
+        tenant = store.get_tenant(args.slug)
+        if tenant is None:
+            sys.exit(f"Client inconnu : {args.slug}")
+        tg = _client(args.slug)
+        tg.delete_webhook()
+        agent = _agent(store, args.slug, Extractor())
+        offset = None
+        logging.info("Écoute de @%s (Ctrl+C pour arrêter)", tg.get_me()["username"])
+        while True:
+            for update in tg.get_updates(offset):
+                offset = update["update_id"] + 1
+                msg = parse_update(update)
+                if msg:
+                    try:
+                        agent.handle(tenant, msg)
+                    except Exception:
+                        logging.exception("Échec du traitement du message %s", msg.message_id)
+
+    if args.cmd == "serve":
+        import uvicorn
+        from .app import create_app
+        extractor = Extractor()
+        app = create_app(store, lambda tenant: _agent(store, tenant.slug, extractor))
+        uvicorn.run(app, host=args.host, port=args.port)
+
+
+if __name__ == "__main__":
+    main()
