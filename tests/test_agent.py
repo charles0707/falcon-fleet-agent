@@ -151,7 +151,7 @@ def test_incident_keyword_opens_incident(world):
     agent, tg = activated(world)
     agent.handle(tenant, msg(text="Panne de batterie à Yopougon"))
     assert store.incidents[0][2].kind == "panne"
-    assert "Panne signalé" in tg.texts(REFERENT)[0] or "panne" in tg.texts(REFERENT)[0].lower()
+    assert tg.texts(REFERENT)[0].startswith("🚨 Panne signalée par KOUAKOU BRUNO")
 
 
 def test_duplicate_update_is_processed_once(world):
@@ -193,4 +193,4 @@ def test_maintenance_alert_goes_to_referent_only(world):
     report = run_daily_alerts(store, {"falcon": tg}, date(2026, 12, 1))
     assert [(a.kind, a.stage) for a in report] == [("maintenance", "a_planifier")]
     assert [c for c, _ in tg.sent] == [REFERENT]
-    assert "693 km restants" in tg.sent[0][1]
+    assert "Vidange à planifier (693 km restants" in tg.sent[0][1]

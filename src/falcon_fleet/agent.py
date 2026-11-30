@@ -49,6 +49,10 @@ HELP = (
     "Commandes : /echeances pour voir les échéances de votre véhicule, /aide pour ce message."
 )
 
+# Accord en genre : « panne signalée », « accident signalé ».
+INCIDENT_LABELS = {"panne": "Panne signalée", "accident": "Accident signalé",
+                   "amende": "Amende signalée", "autre": "Incident signalé"}
+
 
 class Messenger(Protocol):
     def send_message(self, chat_id: int, text: str) -> dict: ...
@@ -259,7 +263,8 @@ class Agent:
             self.store.audit(tenant.id, "agent", "incident_ouvert", "incident", incident_id, {"kind": kind})
             self.reply(tenant, msg.chat_id, f"Signalement enregistré ({kind}). Le référent est prévenu. "
                                             "Si ce n'est pas déjà fait, envoyez une photo et le lieu.", driver)
-            self.notify_referents(tenant, f"🚨 {kind.capitalize()} signalé par {driver.full_name} ({veh}) : {text}")
+            label = INCIDENT_LABELS.get(kind, "Incident signalé")
+            self.notify_referents(tenant, f"🚨 {label} par {driver.full_name} ({veh}) : {text}")
             return
         self.reply(tenant, msg.chat_id, "Message bien reçu, je le transmets au référent.", driver)
         self.notify_referents(tenant, f"Message de {driver.full_name} ({veh}) : {text}")

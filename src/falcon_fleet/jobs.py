@@ -77,8 +77,9 @@ def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date) -> l
                              + (" de dépassement" if due.km_left < 0 else " restants"))
             if due.due_on is not None:
                 where.append(f"échéance du {due.due_on:%d/%m/%Y}")
-            verb = "est en retard" if stage != "a_planifier" else "est à planifier"
-            text = f"🔧 {plan.vehicle_label} : {plan.operation.lower()} {verb} ({', '.join(where)}). Merci de prendre rendez-vous et de me confirmer la date."
+            state = "en retard" if stage != "a_planifier" else "à planifier"
+            text = (f"🔧 {plan.vehicle_label} : {plan.operation} {state} ({', '.join(where)}). "
+                    "Merci de prendre rendez-vous et de me confirmer la date.")
             for chat_id in tenant.referent_chat_ids:
                 _send(store, sender, tenant, chat_id, text)
             store.mark_alert_sent(tenant.id, "maintenance", plan.id, stage)
