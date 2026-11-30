@@ -35,6 +35,30 @@ prévenu.
   pointer vers le véhicule ou le chauffeur d'un autre.
 - `tests/test_postgres_rls.py` vérifie ces garanties sur une vraie base PostgreSQL.
 
+## Mise en ligne (pilote, offres gratuites)
+
+Hébergement : **Render** (service web, région Francfort) et **Neon** (PostgreSQL, région
+Francfort). Les alertes de 8 h sont déclenchées par GitHub Actions. Tout est décrit dans
+`render.yaml` et `.github/workflows/`.
+
+1. **Neon** : créer un compte, puis un projet en région *AWS Europe Central 1 (Frankfurt)*.
+   Copier la chaîne de connexion **directe** (décocher « Connection pooling »).
+2. **Render** : créer un compte avec GitHub, puis *New > Blueprint* et choisir ce dépôt.
+   Render lit `render.yaml` et demande trois valeurs :
+   `ADMIN_DATABASE_URL` (chaîne Neon), `ANTHROPIC_API_KEY`, `TELEGRAM_BOT_TOKEN__FALCON`.
+   Les autres secrets sont générés par Render.
+3. Au démarrage, le service crée les tables, le client FALCON et le rôle `falcon_app`, puis
+   rattache le bot Telegram à son adresse publique. Vérifier `https://<service>.onrender.com/health`.
+4. **GitHub** (*Settings > Secrets and variables > Actions*) : secret `JOBS_SECRET` (copié depuis
+   Render) et variable `SERVICE_URL` (`https://<service>.onrender.com`).
+
+Limites de l'offre gratuite : le service s'endort après 15 minutes sans activité (premier
+message après une pause : environ 30 à 60 secondes de délai, sans perte) ; 0,5 Go de base
+chez Neon, ce qui suffit pour plusieurs milliers de photos de reçus.
+
+Passage en payant : changer d'offre dans les tableaux de bord Render et Neon. Aucune
+modification du code ni des données.
+
 ## Secrets
 
 Aucun secret dans le dépôt, dans la base ou dans les échanges du projet. Ils sont fournis par
@@ -42,11 +66,16 @@ l'environnement (coffre de l'hébergeur ou fichier `.env` local, ignoré par git
 
 | Variable | Contenu |
 |---|---|
-| `DATABASE_URL` | Connexion PostgreSQL avec le rôle `falcon_app` |
+| `ADMIN_DATABASE_URL` | Connexion du propriétaire de la base, pour les migrations |
+| `FALCON_APP_PASSWORD` | Mot de passe du rôle `falcon_app` (l'URL applicative en est dérivée) |
+| `DATABASE_URL` | Facultatif : connexion explicite avec le rôle `falcon_app` |
+| `JOBS_SECRET` | Protège le déclenchement des alertes du jour (`POST /jobs/daily`) |
+| `SEED_TENANTS` | Clients créés au démarrage, ex. `falcon:FALCON` |
+| `FILES_BACKEND` | `postgres` (hébergement sans disque) ou `disk` avec `FILES_ROOT` |
 | `ANTHROPIC_API_KEY` | Clé de l'API Claude |
 | `TELEGRAM_BOT_TOKEN__<SLUG>` | Jeton du bot du client (ex. `TELEGRAM_BOT_TOKEN__FALCON`) |
 | `TELEGRAM_WEBHOOK_SECRET__<SLUG>` | Secret aléatoire vérifié à chaque appel du webhook |
-| `FILES_ROOT` | Dossier des pièces reçues (défaut `./data/pieces`) |
+| `FILES_ROOT` | Dossier des pièces si `FILES_BACKEND=disk` (défaut `./data/pieces`) |
 
 Voir `.env.example`.
 
@@ -55,9 +84,8 @@ Voir `.env.example`.
 ```bash
 python -m venv .venv && . .venv/bin/activate
 pip install -e . pytest
-psql "$ADMIN_DATABASE_URL" -f db/migrations/001_schema.sql
-psql "$ADMIN_DATABASE_URL" -c "ALTER ROLE falcon_app PASSWORD '…'"
-psql "$ADMIN_DATABASE_URL" -c "INSERT INTO tenants (slug, name) VALUES ('falcon', 'FALCON')"
+export ADMIN_DATABASE_URL=… FALCON_APP_PASSWORD=… SEED_TENANTS=falcon:FALCON
+python -m falcon_fleet migrate   # tables, rôle falcon_app, client FALCON (idempotent)
 ```
 
 ## Commandes
@@ -66,7 +94,7 @@ psql "$ADMIN_DATABASE_URL" -c "INSERT INTO tenants (slug, name) VALUES ('falcon'
 python -m falcon_fleet check-bot falcon                   # vérifie le jeton du bot
 python -m falcon_fleet poll falcon                        # développement, sans webhook
 python -m falcon_fleet set-webhook falcon https://domaine # enregistre le webhook
-python -m falcon_fleet serve --port 8000                  # service web
+python -m falcon_fleet serve --migrate                    # service web (+ migrations)
 python -m falcon_fleet daily                              # alertes du jour (planifier à 8 h)
 ```
 

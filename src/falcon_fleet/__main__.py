@@ -3,6 +3,7 @@
     python -m falcon_fleet check-bot falcon            # vérifie le jeton du bot
     python -m falcon_fleet poll falcon                 # mode développement, sans webhook
     python -m falcon_fleet set-webhook falcon https://mon-domaine
+    python -m falcon_fleet migrate                     # applique les migrations (ADMIN_DATABASE_URL)
     python -m falcon_fleet serve                       # service web (webhooks)
     python -m falcon_fleet daily                       # alertes du jour (à planifier à 8 h)
 """
@@ -11,13 +12,14 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 from datetime import date
 
 from . import config
 from .agent import Agent
 from .extraction import Extractor
-from .files import LocalFileStore
+from .files import LocalFileStore, PostgresFileStore
 from .jobs import run_daily_alerts
 from .store import PostgresStore
 from .telegram import TelegramClient, parse_update
@@ -30,9 +32,43 @@ def _client(slug: str) -> TelegramClient:
     return TelegramClient(token)
 
 
+def _files():
+    if config.files_backend() == "postgres":
+        return PostgresFileStore(config.database_url())
+    return LocalFileStore(config.files_root())
+
+
 def _agent(store, slug: str, extractor: Extractor) -> Agent:
-    return Agent(store=store, messenger=_client(slug), reader=extractor,
-                 files=LocalFileStore(config.files_root()))
+    return Agent(store=store, messenger=_client(slug), reader=extractor, files=_files())
+
+
+def _senders(store) -> dict:
+    return {t.slug: _client(t.slug) for t in store.list_tenants() if config.telegram_token(t.slug)}
+
+
+def _migrate() -> None:
+    from .migrate import apply_migrations
+    admin = config.admin_database_url()
+    if not admin:
+        sys.exit("Variable ADMIN_DATABASE_URL absente")
+    apply_migrations(admin, config.app_password(), config.tenants_to_seed())
+
+
+def _register_webhooks(store) -> None:
+    """Au démarrage, rattache chaque bot configuré à l'adresse publique du service."""
+    base = config.public_url()
+    if not base:
+        return
+    for t in store.list_tenants():
+        secret = config.telegram_webhook_secret(t.slug)
+        if not (config.telegram_token(t.slug) and secret):
+            continue
+        url = f"{base.rstrip('/')}/telegram/{t.slug}/webhook"
+        try:
+            _client(t.slug).set_webhook(url, secret)
+            logging.info("Webhook enregistré pour %s : %s", t.slug, url)
+        except Exception:
+            logging.exception("Webhook non enregistré pour %s", t.slug)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -46,8 +82,10 @@ def main(argv: list[str] | None = None) -> None:
     w.add_argument("base_url")
     s = sub.add_parser("serve")
     s.add_argument("--host", default="0.0.0.0")
-    s.add_argument("--port", type=int, default=8000)
+    s.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8000)))
+    s.add_argument("--migrate", action="store_true", help="appliquer les migrations avant de démarrer")
     sub.add_parser("daily")
+    sub.add_parser("migrate")
     args = p.parse_args(argv)
 
     if args.cmd == "check-bot":
@@ -64,11 +102,17 @@ def main(argv: list[str] | None = None) -> None:
         print(f"Webhook enregistré : {url}")
         return
 
+    if args.cmd == "migrate":
+        _migrate()
+        return
+
+    if args.cmd == "serve" and args.migrate:
+        _migrate()
+
     store = PostgresStore(config.database_url())
 
     if args.cmd == "daily":
-        senders = {t.slug: _client(t.slug) for t in store.list_tenants() if config.telegram_token(t.slug)}
-        for a in run_daily_alerts(store, senders, date.today()):
+        for a in run_daily_alerts(store, _senders(store), date.today()):
             logging.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
         return
 
@@ -95,7 +139,9 @@ def main(argv: list[str] | None = None) -> None:
         import uvicorn
         from .app import create_app
         extractor = Extractor()
-        app = create_app(store, lambda tenant: _agent(store, tenant.slug, extractor))
+        app = create_app(store, lambda tenant: _agent(store, tenant.slug, extractor),
+                         senders=lambda: _senders(store))
+        _register_webhooks(store)
         uvicorn.run(app, host=args.host, port=args.port)
 
 

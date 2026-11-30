@@ -1,0 +1,32 @@
+# Déploiement Render (offre gratuite, région Francfort). Les secrets marqués sync: false sont
+# saisis par l'administrateur dans le tableau de bord Render, jamais dans ce fichier.
+services:
+  - type: web
+    name: falcon-fleet-agent
+    runtime: python
+    plan: free
+    region: frankfurt
+    buildCommand: pip install .
+    startCommand: python -m falcon_fleet serve --migrate
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: SEED_TENANTS
+        value: "falcon:FALCON"
+      - key: FILES_BACKEND
+        value: postgres
+      # Chaîne de connexion Neon (compte propriétaire, connexion directe non poolée)
+      - key: ADMIN_DATABASE_URL
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN__FALCON
+        sync: false
+      # Générés par Render, à ne pas saisir
+      - key: FALCON_APP_PASSWORD
+        generateValue: true
+      - key: TELEGRAM_WEBHOOK_SECRET__FALCON
+        generateValue: true
+      - key: JOBS_SECRET
+        generateValue: true

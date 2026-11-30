@@ -1,0 +1,21 @@
+# Déclenche les alertes du jour à 8 h (heure d'Abidjan = UTC). Le service gratuit peut être en
+# veille : les nouvelles tentatives laissent le temps au réveil.
+name: Alertes quotidiennes
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Déclencher les alertes
+        env:
+          SERVICE_URL: ${{ vars.SERVICE_URL }}
+          JOBS_SECRET: ${{ secrets.JOBS_SECRET }}
+        run: |
+          test -n "$SERVICE_URL" && test -n "$JOBS_SECRET" || { echo "SERVICE_URL ou JOBS_SECRET non configuré"; exit 1; }
+          curl -fsS --retry 6 --retry-delay 20 --retry-all-errors --max-time 90 \
+               -X POST -H "Authorization: Bearer $JOBS_SECRET" "$SERVICE_URL/jobs/daily"

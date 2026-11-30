@@ -54,6 +54,7 @@ class PostgresStore:
     @contextmanager
     def _tx(self, tenant_id: UUID | None = None) -> Iterator:
         with self._psycopg.connect(self._dsn, row_factory=self._dict_row) as conn:
+            conn.execute("SET client_encoding TO 'UTF8'")
             with conn.transaction():
                 if tenant_id is not None:
                     conn.execute("SELECT set_config('app.tenant_id', %s, true)", (str(tenant_id),))

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hmac
 import logging
+from datetime import date
 from typing import Callable
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
 
 from . import config
 from .agent import Agent
+from .jobs import Sender, run_daily_alerts
 from .models import Tenant
 from .store import Store
 from .telegram import parse_update
@@ -17,7 +19,8 @@ from .telegram import parse_update
 log = logging.getLogger("falcon_fleet")
 
 
-def create_app(store: Store, agent_for: Callable[[Tenant], Agent]) -> FastAPI:
+def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
+               senders: Callable[[], dict[str, Sender]] | None = None) -> FastAPI:
     app = FastAPI(title="Falcon Fleet Agent", docs_url=None, redoc_url=None)
 
     @app.get("/health")
@@ -45,7 +48,25 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent]) -> FastAPI:
             background.add_task(_safe_handle, agent_for(tenant), tenant, msg)
         return {"ok": True}
 
+    @app.post("/jobs/daily")
+    def daily_alerts(background: BackgroundTasks, authorization: str | None = Header(default=None)) -> dict:
+        """Alertes du jour, déclenchées chaque matin par un planificateur externe."""
+        expected = config.jobs_secret()
+        given = (authorization or "").removeprefix("Bearer ").strip()
+        if senders is None or not expected or not given or not hmac.compare_digest(expected, given):
+            raise HTTPException(status_code=403)
+        background.add_task(_safe_daily, store, senders, date.today())
+        return {"ok": True}
+
     return app
+
+
+def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: date) -> None:
+    try:
+        for a in run_daily_alerts(store, senders(), today):
+            log.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
+    except Exception:
+        log.exception("Échec des alertes du jour")
 
 
 def _safe_handle(agent: Agent, tenant: Tenant, msg) -> None:

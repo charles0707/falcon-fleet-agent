@@ -20,10 +20,12 @@ import pytest
 
 psycopg = pytest.importorskip("psycopg")
 
+from falcon_fleet.files import PostgresFileStore  # noqa: E402
+from falcon_fleet.migrate import apply_migrations  # noqa: E402
 from falcon_fleet.models import Expense  # noqa: E402
 from falcon_fleet.store import PostgresStore  # noqa: E402
 
-MIGRATION = Path(__file__).resolve().parents[1] / "db" / "migrations" / "001_schema.sql"
+MIGRATIONS = Path(__file__).resolve().parents[1] / "db" / "migrations"
 
 
 def _pg_bin() -> str | None:
@@ -63,8 +65,11 @@ def pg():
                    check=True, capture_output=True)
     try:
         admin = f"postgresql://postgres@127.0.0.1:{port}/postgres"
-        with psycopg.connect(admin, autocommit=True) as c:
-            c.execute(MIGRATION.read_text())
+        applied = apply_migrations(admin, app_password="secret-test", tenants=[("falcon", "Falcon")],
+                                   directory=MIGRATIONS)
+        assert applied == sorted(p.name for p in MIGRATIONS.glob("*.sql"))
+        # Un second démarrage n'applique rien de nouveau.
+        assert apply_migrations(admin, app_password="secret-test", directory=MIGRATIONS) == []
         yield admin, f"postgresql://falcon_app@127.0.0.1:{port}/postgres"
     finally:
         subprocess.run(prefix + [f"{bindir}/pg_ctl", "-D", str(data), "-m", "fast", "stop"], capture_output=True)
@@ -75,8 +80,9 @@ def _seed(admin_dsn):
     ids = {}
     with psycopg.connect(admin_dsn, autocommit=True) as c:
         for slug in ("falcon", "autre-client"):
-            tid = c.execute("INSERT INTO tenants (slug, name) VALUES (%s, %s) RETURNING id",
-                            (slug, slug.title())).fetchone()[0]
+            c.execute("INSERT INTO tenants (slug, name) VALUES (%s, %s) ON CONFLICT (slug) DO NOTHING",
+                      (slug, slug.title()))
+            tid = c.execute("SELECT id FROM tenants WHERE slug = %s", (slug,)).fetchone()[0]
             vid = c.execute("INSERT INTO vehicles (tenant_id, label) VALUES (%s, %s) RETURNING id",
                             (tid, f"VL {slug}")).fetchone()[0]
             c.execute("INSERT INTO drivers (tenant_id, full_name, link_code) VALUES (%s, %s, 'CODE1')",
@@ -121,3 +127,14 @@ def test_rls_alertes_par_client(pg):
     store.mark_alert_sent(tid, "document", ref, "J-30")
     assert store.alerts_sent(tid, "document", ref) == {"J-30"}
     assert store.alerts_sent(other, "document", ref) == set()
+
+
+def test_pieces_stockees_par_client(pg):
+    admin_dsn, app_dsn = pg
+    files = PostgresFileStore(app_dsn)
+    key = files.save("falcon", b"\xff\xd8photo", "image/jpeg")
+    assert key.startswith("falcon/") and key.endswith((".jpg", ".jpeg"))
+    with psycopg.connect(app_dsn) as c:  # sans client courant : rien de visible
+        assert c.execute("SELECT count(*) FROM stored_files").fetchone()[0] == 0
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT content FROM stored_files WHERE key = %s", (key,)).fetchone()[0] == b"\xff\xd8photo"
