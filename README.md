@@ -74,27 +74,30 @@ Francfort). Les alertes de 8 h sont déclenchées par GitHub Actions. Tout est d
 1. **Neon** : créer un compte, puis un projet en région *AWS Europe Central 1 (Frankfurt)*.
    Copier la chaîne de connexion **directe** (décocher « Connection pooling »).
 2. **Render** : créer un compte avec GitHub, puis *New > Blueprint* et choisir ce dépôt.
-   Render lit `render.yaml` et demande trois valeurs :
-   `ADMIN_DATABASE_URL` (chaîne Neon), `ANTHROPIC_API_KEY`, `TELEGRAM_BOT_TOKEN__FALCON`.
-   Les autres secrets sont générés par Render.
-3. Au démarrage, le service crée les tables, le client FALCON et le rôle `falcon_app`, puis
-   rattache le bot Telegram à son adresse publique. Vérifier `https://<service>.onrender.com/health`.
-4. **GitHub** (*Settings > Secrets and variables > Actions*) : secret `JOBS_SECRET` (copié depuis
+   Render lit `render.yaml` et demande quatre valeurs : `ADMIN_DATABASE_URL` (chaîne Neon),
+   `ANTHROPIC_API_KEY`, `ADMIN_EMAIL` et `ADMIN_INITIAL_PASSWORD` (12 caractères au moins).
+   Les autres secrets, dont la clé de chiffrement `SECRETS_KEY`, sont générés par Render.
+3. Au démarrage, le service crée les tables, le rôle `falcon_app`, le client FALCON et le premier
+   administrateur. Vérifier `https://<service>.onrender.com/health`.
+4. **Administration** : ouvrir `https://<service>.onrender.com/admin`, se connecter, changer le mot
+   de passe (*Compte*), puis dans la fiche FALCON coller le jeton du bot Telegram (il est vérifié,
+   chiffré et le bot est branché), le jeton Wialon, et importer le groupe Wialon « FALCON ».
+5. **GitHub** (*Settings > Secrets and variables > Actions*) : secret `JOBS_SECRET` (copié depuis
    Render) et variable `SERVICE_URL` (`https://<service>.onrender.com`).
 
 ### Tester soi-même
 
 1. Ouvrir le bot dans Telegram et écrire « bonjour » : il répond qu'il ne vous connaît pas et
    donne votre **identifiant Telegram**.
-2. Dans Render (*Environment*), renseigner `REFERENT_TELEGRAM_IDS__FALCON` avec cet identifiant et
-   `TEST_DRIVER_CODE__FALCON` avec un code de votre choix (ex. `essai-7k2q`), puis enregistrer :
-   le service redémarre et crée un véhicule « ESSAI · véhicule de test » et un chauffeur d'essai.
-3. Ouvrir `https://t.me/falcon_flotte_bot?start=essai-7k2q` : vous êtes inscrit comme chauffeur
-   d'essai, et vous recevez aussi les messages du référent.
+2. Dans l'espace d'administration, fiche FALCON : coller cet identifiant dans *Référents*, puis
+   ajouter un chauffeur d'essai rattaché à un véhicule. Sa ligne affiche un lien d'activation
+   `https://t.me/<bot>?start=<code>`.
+3. Ouvrir ce lien : vous êtes inscrit comme chauffeur d'essai, et vous recevez aussi les messages
+   du référent.
 4. Envoyer une photo de reçu de carburant, une photo du tableau de bord, un message « panne de
    batterie », puis `/echeances`.
 
-Une fois les tests finis, vider `TEST_DRIVER_CODE__FALCON`.
+Une fois les tests finis, désactiver le chauffeur d'essai dans l'administration.
 
 Limites de l'offre gratuite : le service s'endort après 15 minutes sans activité (premier
 message après une pause : environ 30 à 60 secondes de délai, sans perte) ; 0,5 Go de base
@@ -117,7 +120,7 @@ l'environnement (coffre de l'hébergeur ou fichier `.env` local, ignoré par git
 | `SEED_TENANTS` | Clients créés au démarrage, ex. `falcon:FALCON` |
 | `FILES_BACKEND` | `postgres` (hébergement sans disque) ou `disk` avec `FILES_ROOT` |
 | `ANTHROPIC_API_KEY` | Clé de l'API Claude |
-| `TELEGRAM_BOT_TOKEN__<SLUG>` | Jeton du bot du client (ex. `TELEGRAM_BOT_TOKEN__FALCON`) |
+| `TELEGRAM_BOT_TOKEN__<SLUG>` | Facultatif, à la place de l'espace d'administration : jeton du bot du client |
 | `TELEGRAM_WEBHOOK_SECRET__<SLUG>` | Secret aléatoire vérifié à chaque appel du webhook |
 | `FILES_ROOT` | Dossier des pièces si `FILES_BACKEND=disk` (défaut `./data/pieces`) |
 | `WIALON_TOKEN__<SLUG>` | Facultatif : jeton Wialon **en lecture seule** du client (contrôles GPS, sonde, heures moteur) |

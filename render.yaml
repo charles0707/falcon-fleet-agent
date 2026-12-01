@@ -1,5 +1,7 @@
 # Déploiement Render (offre gratuite, région Francfort). Les secrets marqués sync: false sont
 # saisis par l'administrateur dans le tableau de bord Render, jamais dans ce fichier.
+# Les jetons Telegram et Wialon de chaque client, FALCON compris, se saisissent dans l'espace
+# d'administration (/admin), où ils sont chiffrés en base.
 services:
   - type: web
     name: falcon-fleet-agent
@@ -21,15 +23,6 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
-      - key: TELEGRAM_BOT_TOKEN__FALCON
-        sync: false
-      # Identifiants Telegram des référents (séparés par des virgules) et code du chauffeur d'essai
-      - key: REFERENT_TELEGRAM_IDS__FALCON
-        sync: false
-      - key: TEST_DRIVER_CODE__FALCON
-        sync: false
-      - key: WIALON_TOKEN__FALCON
-        sync: false
       # Premier compte de l'espace d'administration (/admin). Changer le mot de passe à la 1re connexion.
       - key: ADMIN_EMAIL
         sync: false
@@ -37,8 +30,6 @@ services:
         sync: false
       # Générés par Render, à ne pas saisir
       - key: FALCON_APP_PASSWORD
-        generateValue: true
-      - key: TELEGRAM_WEBHOOK_SECRET__FALCON
         generateValue: true
       - key: JOBS_SECRET
         generateValue: true
