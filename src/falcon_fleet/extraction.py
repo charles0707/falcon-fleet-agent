@@ -8,10 +8,14 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 from dataclasses import dataclass, field
 from datetime import date, time
 
 MODEL = "claude-opus-5-5"
+# La réflexion du modèle compte dans ce plafond : une écriture manuscrite peut demander plusieurs
+# milliers de jetons de réflexion avant la réponse JSON.
+MAX_TOKENS = 16000
 
 KINDS = [
     "recu_carburant", "recu_peage", "facture_reparation", "amende",
@@ -57,8 +61,16 @@ reçus de carburant ou de péage, factures de garage, amendes, photos du tableau
 du véhicule (carte grise, assurance, visite technique, vignette, patente) ou photos du véhicule.
 
 Règles :
-- Les montants sont en francs CFA (FCFA). Rends-les en nombre, sans séparateur.
-- Les dates sont au format ivoirien JJ/MM/AAAA sur les documents ; rends-les en AAAA-MM-JJ.
+- Beaucoup de reçus sont remplis à la main par le pompiste (prix au litre, quantité, montant, date,
+  immatriculation) sur un carnet imprimé. Lis l'écriture manuscrite comme le texte imprimé : un reçu
+  manuscrit lisible mérite la même confiance qu'un ticket de caisse.
+- Les montants sont en francs CFA (FCFA). Rends-les en nombre, sans séparateur. « 10,000 »,
+  « 10.000 » et « 10 000 » valent dix mille ; « F CFA/L » est le prix au litre, pas le montant.
+- Les litres ont souvent une virgule décimale : « 11,05 » vaut 11.05.
+- Les dates sont au format ivoirien JJ/MM/AAAA ou JJ/MM/AA (« 29/11/26 » = 2026-11-29) ;
+  rends-les en AAAA-MM-JJ.
+- Vérifie la cohérence litres x prix au litre ≈ montant (le pompiste arrondit) : si elle tient,
+  c'est un bon indice que ta lecture est juste.
 - Ne devine jamais un chiffre illisible : mets le champ à null et cite-le dans unreadable_fields.
 - confidence reflète ta certitude sur les champs que tu as remplis ; baisse-la si la photo est
   floue, coupée, ou si un montant ne correspond pas au produit litres x prix unitaire.
@@ -90,8 +102,18 @@ class Extraction:
     @classmethod
     def from_json(cls, data: dict) -> "Extraction":
         def as_date(v):
+            if not v:
+                return None
             try:
-                return date.fromisoformat(v) if v else None
+                return date.fromisoformat(v)
+            except ValueError:
+                pass
+            m = re.fullmatch(r"\s*(\d{1,2})[/.-](\d{1,2})[/.-](\d{2}|\d{4})\s*", str(v))
+            if not m:
+                return None
+            day, month, year = (int(g) for g in m.groups())
+            try:
+                return date(year + 2000 if year < 100 else year, month, day)
             except ValueError:
                 return None
         def as_time(v):
@@ -153,7 +175,7 @@ class Extractor:
             prompt += f"\nContexte : {context}"
         response = self._client.beta.messages.create(
             model=self._model,
-            max_tokens=4000,
+            max_tokens=MAX_TOKENS,
             system=SYSTEM,
             betas=["server-side-fallback-2026-07-01"],
             fallbacks="default",
@@ -162,6 +184,8 @@ class Extractor:
         )
         if response.stop_reason == "refusal":
             raise ExtractionRefused("Lecture refusée par le modèle")
+        if response.stop_reason == "max_tokens":
+            raise ExtractionRefused(f"Réponse tronquée (max_tokens={MAX_TOKENS})")
         text = next((b.text for b in response.content if b.type == "text"), None)
         if text is None:
             raise ExtractionRefused(f"Réponse sans texte (stop_reason={response.stop_reason})")

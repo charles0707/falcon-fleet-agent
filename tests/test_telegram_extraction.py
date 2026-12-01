@@ -1,4 +1,5 @@
 import json
+from datetime import date
 from types import SimpleNamespace
 
 import httpx
@@ -84,7 +85,23 @@ def test_extractor_handles_pdf_and_refusal():
         Extractor(client=FakeAnthropic(None, stop_reason="refusal")).extract(b"x", "image/jpeg")
 
 
+def test_reflexion_longue_ne_tronque_pas_la_reponse():
+    # Opus 5.5 réfléchit toujours ; un reçu manuscrit épuisait l'ancien plafond de 4 000 jetons.
+    fake = FakeAnthropic(RECEIPT)
+    Extractor(client=fake).extract(b"x", "image/jpeg")
+    assert fake.calls[0]["max_tokens"] >= 16000
+    assert "manuscrit" in fake.calls[0]["system"]
+    with pytest.raises(ExtractionRefused, match="tronquée"):
+        Extractor(client=FakeAnthropic(None, stop_reason="max_tokens")).extract(b"x", "image/jpeg")
+
+
+def test_dates_ivoiriennes_ecrites_a_la_main():
+    assert Extraction.from_json({**RECEIPT, "date": "29/11/26"}).date == date(2026, 11, 29)
+    assert Extraction.from_json({**RECEIPT, "date": "29/11/2026"}).date == date(2026, 11, 29)
+    assert Extraction.from_json({**RECEIPT, "date": "31/02/26"}).date is None
+
+
 def test_extraction_is_defensive():
-    ex = Extraction.from_json({**RECEIPT, "kind": "inconnu", "date": "28/11/2026", "confidence": 3})
+    ex = Extraction.from_json({**RECEIPT, "kind": "inconnu", "date": "le 28 novembre", "confidence": 3})
     assert ex.kind == "autre" and ex.date is None and ex.confidence == 1.0
     assert Extraction.from_json({**RECEIPT, "liters": None}).missing_required() == ["liters"]
