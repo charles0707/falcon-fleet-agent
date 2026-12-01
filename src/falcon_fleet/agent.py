@@ -222,6 +222,7 @@ class Agent:
         try:
             ex = self.reader.extract(content, media_type, context)
         except (ExtractionRefused, ValueError, KeyError) as err:
+            log.warning("Lecture de photo impossible (%s, pièce %s) : %s", tenant.slug, key, err)
             self.store.audit(tenant.id, "agent", "lecture_echec", "file", None, {"key": key, "err": str(err)})
             self.reply(tenant, msg.chat_id, "Je n'ai pas réussi à lire cette photo. Je la transmets au référent.", driver)
             self.notify_referents(tenant, f"Photo illisible envoyée par {driver.full_name} (pièce {key}).")
@@ -309,7 +310,18 @@ class Agent:
             lines.append(f"Pièce {key}. {review}")
             self.notify_referents(tenant, "\n".join(lines))
             return
-        self.reply(tenant, msg.chat_id, self._ask_back(ex), driver)
+        # Lecture incertaine : le reçu est enregistré « à vérifier » ; le référent doit le savoir.
+        doubt = f"lecture incertaine (confiance {round(ex.confidence * 100)} %)"
+        if ex.missing_required():
+            self.reply(tenant, msg.chat_id, self._ask_back(ex), driver)
+            self.notify_referents(tenant, f"{KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : "
+                                          f"{summary or ex.summary}, {doubt}. Le chauffeur doit renvoyer une "
+                                          f"photo plus nette. Pièce {key}. {review}")
+            return
+        self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Il est transmis au référent "
+                                        "pour vérification avant d'être comptabilisé.", driver)
+        self.notify_referents(tenant, f"🔎 {KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : "
+                                      f"{summary}, {doubt}. À confirmer sur la photo, pièce {key}.\n{review}")
 
     def _receipt_anomalies(self, tenant, vehicle, ex: Extraction, category: str, sha256: str | None) -> list[Anomaly]:
         rules = tenant.rules

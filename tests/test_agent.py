@@ -114,6 +114,20 @@ def test_doubtful_receipt_asks_for_better_photo(world):
     agent.handle(tenant, msg(photo="f1"))
     assert store.expenses[0][2].status == "a_verifier"
     assert "les litres" in tg.texts(DRIVER_CHAT)[0]
+    assert "lecture incertaine" in tg.texts(REFERENT)[0]
+
+
+def test_recu_complet_mais_incertain_part_au_referent(world):
+    # Reçu manuscrit bien lu mais sous le seuil de confiance : on ne redemande pas une photo
+    # qui ne sera pas meilleure, le référent tranche.
+    store, tenant, *_ = world
+    agent, tg = activated(world, FakeReader(confidence=0.8))
+    agent.handle(tenant, msg(photo="f1"))
+    assert store.expenses[0][2].status == "a_verifier"
+    assert "transmis au référent" in tg.texts(DRIVER_CHAT)[0]
+    assert "plus nette" not in tg.texts(DRIVER_CHAT)[0]
+    referent = tg.texts(REFERENT)[0]
+    assert "confiance 80 %" in referent and "/valider" in referent
 
 
 def test_receipt_for_another_vehicle_goes_to_referent(world):
