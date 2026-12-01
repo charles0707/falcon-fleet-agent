@@ -230,6 +230,8 @@ class Agent:
 
         self.store.audit(tenant.id, "agent", "lecture", "file", None,
                          {"key": key, "kind": ex.kind, "confidence": ex.confidence})
+        log.info("Photo lue (%s) : %s %s, confiance %.2f, manquants %s", tenant.slug, ex.kind,
+                 ex.doc_type or "", ex.confidence, ex.missing_required())
         rules = tenant.rules
         sure = ex.confidence >= rules.min_extraction_confidence and not ex.missing_required()
 
@@ -491,7 +493,7 @@ class Agent:
         self.reply(tenant, msg.chat_id, text, driver)
 
     def _vehicle_document(self, tenant, driver, vehicle, msg, ex: Extraction, key, sure) -> None:
-        if not (vehicle and sure):
+        if vehicle is None or ex.doc_type not in DOC_LABELS:
             self.reply(tenant, msg.chat_id, "Document bien reçu. Je le transmets au référent pour vérification.", driver)
             self.notify_referents(tenant, f"Document envoyé par {driver.full_name} à vérifier : {ex.summary} (pièce {key}).")
             return
@@ -501,6 +503,12 @@ class Agent:
                                             f"affecté à {vehicle.label}. Je le transmets au référent pour vérification.", driver)
             self.notify_referents(tenant, f"{label.capitalize()} envoyée par {driver.full_name} au nom de "
                                           f"{ex.plate_seen} (affecté à {vehicle.label}). Non enregistrée, pièce {key}.")
+            return
+        if ex.missing_required():
+            self.reply(tenant, msg.chat_id, f"J'ai reconnu la {label}, mais je n'arrive pas à lire sa date d'échéance. "
+                                            "Pouvez-vous renvoyer une photo plus nette, à plat, où la date est visible ?", driver)
+            self.notify_referents(tenant, f"{vehicle.label} : {label} envoyée par {driver.full_name}, date d'échéance "
+                                          f"illisible. Non enregistrée, pièce {key}.")
             return
         current = next((d for d in self.store.current_documents(tenant.id, vehicle.id)
                         if d.doc_type == ex.doc_type), None)
@@ -514,11 +522,20 @@ class Agent:
         doc_id = self.store.add_document(tenant.id, vehicle.id, doc_type=ex.doc_type, number=ex.doc_number,
                                          expires_on=ex.expires_on, file_key=key)
         self.store.audit(tenant.id, "agent", "document_enregistre", "vehicle_document", doc_id,
-                         {"doc_type": ex.doc_type, "expires_on": ex.expires_on})
-        self.reply(tenant, msg.chat_id, f"Nouvelle {label} enregistrée pour {vehicle.label}, "
-                                        f"valable jusqu'au {ex.expires_on:%d/%m/%Y}. Merci.", driver)
-        self.notify_referents(tenant, f"{vehicle.label} : nouvelle {label} reçue, valable jusqu'au "
-                                      f"{ex.expires_on:%d/%m/%Y}. Les relances sur l'ancienne s'arrêtent.")
+                         {"doc_type": ex.doc_type, "expires_on": ex.expires_on, "confidence": ex.confidence})
+        until = f"valable jusqu'au {ex.expires_on:%d/%m/%Y}" if ex.expires_on else "sans date d'échéance"
+        if sure:
+            self.reply(tenant, msg.chat_id, f"{label.capitalize()} enregistrée pour {vehicle.label}, {until}. Merci.", driver)
+            self.notify_referents(tenant, f"{vehicle.label} : nouvelle {label} reçue, {until}."
+                                          + (" Les relances sur l'ancienne s'arrêtent." if current else ""))
+            return
+        # Lecture incertaine : on enregistre quand même (une échéance non suivie est le pire cas)
+        # et le référent contrôle la date sur la photo.
+        self.reply(tenant, msg.chat_id, f"{label.capitalize()} enregistrée pour {vehicle.label}, {until}. "
+                                        "Le référent va vérifier la date.", driver)
+        self.notify_referents(tenant, f"🔎 {vehicle.label} : {label} envoyée par {driver.full_name}, {until}. "
+                                      f"Lecture incertaine (confiance {round(ex.confidence * 100)} %) : "
+                                      f"vérifiez la date sur la pièce {key}.")
 
     def _text(self, tenant: Tenant, driver: Driver, msg: IncomingMessage, text: str) -> None:
         lowered = f"{text.lower()} "

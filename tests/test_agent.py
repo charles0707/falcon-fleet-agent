@@ -160,6 +160,36 @@ def test_new_document_replaces_previous_one(world):
     assert "09/12/2027" in tg.texts(DRIVER_CHAT)[0]
 
 
+def test_document_incertain_est_enregistre_et_verifie(world):
+    store, tenant, *_ = world
+    agent, tg = activated(world, FakeReader(kind="document_vehicule", doc_type="visite_technique", confidence=0.7,
+                                            expires_on=date(2027, 5, 3), amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    [current] = store.current_documents(tenant.id)
+    assert current.doc_type == "visite_technique" and current.expires_on == date(2027, 5, 3)
+    assert "Le référent va vérifier" in tg.texts(DRIVER_CHAT)[0]
+    assert "confiance 70 %" in tg.texts(REFERENT)[0]
+
+
+def test_carte_grise_sans_echeance_est_enregistree(world):
+    store, tenant, *_ = world
+    agent, tg = activated(world, FakeReader(kind="document_vehicule", doc_type="carte_grise",
+                                            amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    [current] = store.current_documents(tenant.id)
+    assert current.doc_type == "carte_grise" and current.expires_on is None
+    assert "sans date d'échéance" in tg.texts(DRIVER_CHAT)[0]
+
+
+def test_document_sans_date_lisible_est_redemande(world):
+    store, tenant, *_ = world
+    agent, tg = activated(world, FakeReader(kind="document_vehicule", doc_type="assurance",
+                                            amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    assert store.current_documents(tenant.id) == []
+    assert "date d'échéance" in tg.texts(DRIVER_CHAT)[0] and "illisible" in tg.texts(REFERENT)[0]
+
+
 def test_incident_keyword_opens_incident(world):
     store, tenant, *_ = world
     agent, tg = activated(world)
