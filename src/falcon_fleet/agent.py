@@ -144,6 +144,12 @@ class Agent:
         if msg.chat_id in tenant.referent_chat_ids and command in ("/avance", "/solde", "/valider", "/rejeter", "/referent"):
             return self._referent_command(tenant, msg, command, text, today)
 
+        if driver is None and msg.chat_id in tenant.referent_chat_ids:
+            # Référent sans compte chauffeur : il est reconnu, on lui rappelle ses commandes.
+            return self.reply(tenant, msg.chat_id,
+                              f"Bonjour. Vous êtes enregistré comme référent flotte de {tenant.name} : "
+                              "vous recevez les alertes et les reçus à vérifier.\n\n" + REFERENT_HELP)
+
         if driver is None:
             return self.reply(tenant, msg.chat_id,
                               "Bonjour. Je ne vous reconnais pas encore : demandez votre lien "

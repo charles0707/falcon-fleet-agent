@@ -434,3 +434,11 @@ def test_mode_mixte_sans_capteur_de_contact_le_signale():
     u = Usage(1000, None, None, None, None)
     r = check_consumption(u, 100, mode="km_heure", l_100km=8, l_h=1.2, rules=R)
     assert r and r.basis == "1 000 km, ralenti non mesuré"
+
+
+def test_un_referent_sans_compte_chauffeur_est_reconnu(world):
+    store, tenant, *_ = world
+    agent, tg = agent_for(store)
+    agent.handle(tenant, m(1, "bonjour", chat=REFERENT))
+    reply = tg.texts(REFERENT)[-1]
+    assert "référent flotte" in reply and "/avance" in reply and "ne vous reconnais pas" not in reply
