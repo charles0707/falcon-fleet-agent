@@ -254,10 +254,10 @@ section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{pad
 /* -- menu clair aux couleurs du logo ------------------------------------------------------------ */
 .side{border-right:1px solid var(--line)}
 .logo strong{color:var(--brand)}.logo b,.logo-mark{background:var(--brand)}
-.org{background:linear-gradient(135deg,#0b2f4a 0%,#1f6fcf 100%);border:0;box-shadow:0 2px 8px rgba(11,47,74,.18)}
-.org small{color:rgba(255,255,255,.72)}.org strong{color:#fff;font-size:14px}
-.org select{background:#fff;color:var(--ink);border-color:transparent}
-.org button{border-color:rgba(255,255,255,.45);color:#fff}.org button:hover{background:rgba(255,255,255,.14)}
+.org{background:var(--surface);border:1px solid color-mix(in srgb,var(--accent) 28%,transparent);border-left:3px solid var(--accent);box-shadow:none}
+.org small{color:var(--accent)}.org strong{color:var(--brand-ink);font-size:14px}
+.org select{background:var(--surface);color:var(--ink);border-color:var(--line)}
+.org button{border-color:var(--line);color:var(--ink-2)}.org button:hover{background:var(--accent-soft)}
 .side nav a:hover{background:var(--side-2);color:var(--ink)}
 .side nav a.on,.side nav a.on:hover{background:var(--accent);color:#fff;box-shadow:0 2px 6px rgba(31,111,207,.28)}
 .side nav a:hover{background:var(--accent-soft);color:var(--accent)}
@@ -288,7 +288,7 @@ a.hubcard em.critical{background:var(--critical-soft);color:var(--critical)}a.hu
 .topbar .logout .ico{width:15px;height:15px}
 .topbar .logout .btn{color:var(--critical);border-color:color-mix(in srgb,var(--critical) 35%,transparent);background:var(--surface)}
 .topbar .logout .btn:hover{background:var(--critical);border-color:var(--critical);color:#fff}
-.me button{color:var(--critical)}.me button:hover{background:var(--critical-soft);color:var(--critical)}
+.me button{color:var(--side-muted)}.me button:hover{background:var(--critical-soft);color:var(--critical)}
 .period{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .stepper{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden}
 .stepper a,.stepper .off{display:grid;place-items:center;width:34px;font-size:18px;line-height:1;color:var(--ink-2);text-decoration:none}
@@ -325,12 +325,14 @@ html.map-full,html.map-full body{overflow:hidden}.mpop{display:flex;flex-directi
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;height:64px;padding:0 32px;background:var(--accent);color:#fff;position:sticky;top:0;z-index:500;box-shadow:0 1px 0 rgba(11,47,74,.25)}
 .topbar .crumbs,.topbar .crumbs a{color:rgba(255,255,255,.82)}.topbar .crumbs a:hover{color:#fff}
 .topbar .crumbs span:last-child{color:#fff;font-weight:600}
-.topbar .logout .btn{background:#fff;border-color:#fff;color:var(--critical);font-weight:600}
-.topbar .logout .btn:hover{background:var(--critical);border-color:#fff;color:#fff}
+.topbar .logout .btn{background:transparent;border-color:rgba(255,255,255,.55);color:#fff;font-weight:500}
+.topbar .logout .btn:hover{background:var(--critical);border-color:var(--critical);color:#fff}
 .side .logo{margin:-18px -12px 16px;padding:0 20px;height:64px;background:var(--accent);color:#fff}
 .side .logo strong{color:#fff}.side .logo small{color:rgba(255,255,255,.78)}
 .side .logo b{background:#fff;color:var(--accent)}
-@media (max-width:900px){.topbar{position:static;height:auto;padding:10px 16px}.side .logo{margin:-12px -12px 10px;height:56px;padding:0 16px}}
+@media (max-width:900px){.app{position:relative}.side .logo{margin:-12px -12px 10px;height:56px;padding:0 16px}
+.topbar{position:absolute;top:0;right:0;height:56px;padding:0 16px;background:transparent;box-shadow:none}
+.topbar .crumbs{display:none}.topbar .logout .btn{padding:5px 10px}}
 """
 
 
