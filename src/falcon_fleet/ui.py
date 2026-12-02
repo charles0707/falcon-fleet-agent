@@ -254,8 +254,10 @@ section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{pad
 /* -- menu clair aux couleurs du logo ------------------------------------------------------------ */
 .side{border-right:1px solid var(--line)}
 .logo strong{color:var(--brand)}.logo b,.logo-mark{background:var(--brand)}
-.org{background:var(--brand-soft);border:1px solid color-mix(in srgb,var(--brand) 14%,transparent)}.org strong{color:var(--brand)}
-.org select{background:var(--surface);color:var(--ink);border-color:var(--line)}.org button{border-color:var(--line);color:var(--ink-2)}
+.org{background:linear-gradient(135deg,#0b2f4a 0%,#1f6fcf 100%);border:0;box-shadow:0 2px 8px rgba(11,47,74,.18)}
+.org small{color:rgba(255,255,255,.72)}.org strong{color:#fff;font-size:14px}
+.org select{background:#fff;color:var(--ink);border-color:transparent}
+.org button{border-color:rgba(255,255,255,.45);color:#fff}.org button:hover{background:rgba(255,255,255,.14)}
 .side nav a:hover{background:var(--side-2);color:var(--ink)}
 .side nav a.on,.side nav a.on:hover{background:var(--accent);color:#fff;box-shadow:0 2px 6px rgba(31,111,207,.28)}
 .side nav a:hover{background:var(--accent-soft);color:var(--accent)}
@@ -284,6 +286,9 @@ a.hubcard em.critical{background:var(--critical-soft);color:var(--critical)}a.hu
 .seg button{font:inherit;font-size:13px;font-weight:500;border:0;background:none;padding:5px 12px;border-radius:6px;color:var(--ink-2);cursor:pointer}.seg button:hover{background:var(--accent-soft);color:var(--accent)}.seg button.on{background:var(--accent);color:#fff}.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .topbar .logout{margin:0}.topbar .logout .btn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
 .topbar .logout .ico{width:15px;height:15px}
+.topbar .logout .btn{color:var(--critical);border-color:color-mix(in srgb,var(--critical) 35%,transparent);background:var(--surface)}
+.topbar .logout .btn:hover{background:var(--critical);border-color:var(--critical);color:#fff}
+.me button{color:var(--critical)}.me button:hover{background:var(--critical-soft);color:var(--critical)}
 .period{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .stepper{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden}
 .stepper a,.stepper .off{display:grid;place-items:center;width:34px;font-size:18px;line-height:1;color:var(--ink-2);text-decoration:none}
