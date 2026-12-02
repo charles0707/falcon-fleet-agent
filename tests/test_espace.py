@@ -427,3 +427,13 @@ def test_compte_falcon_ouvre_tous_les_clients(espace, pg):
     with psycopg.connect(admin_dsn, autocommit=True) as c:  # remis en état pour les autres tests
         c.execute("UPDATE admin_users SET password_hash = %s WHERE email = 'admin@falcon.example'",
                   (hash_password("un-mot-de-passe-solide"),))
+
+
+def test_evolution_des_depenses_par_rapport_au_mois_precedent():
+    from falcon_fleet.dashboard import Month, _delta
+    m = Month.of(date(2026, 12, 2))
+    assert _delta(1150, 1000, m) == ("▲ +15 % vs nov.", "warning")
+    assert _delta(800, 1000, m) == ("▼ -20 % vs nov.", "good")
+    assert _delta(1000, 1000, m) == ("= nov.", "muted")
+    assert _delta(500, None, m) == (None, "muted")
+    assert _delta(500, 0, m) == ("aucune dépense en nov.", "muted")

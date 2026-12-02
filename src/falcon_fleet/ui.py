@@ -97,6 +97,20 @@ section.panel>:first-child:not(.panel-head){margin-top:18px}
 .kpi .label{font-size:13px;color:var(--muted);font-weight:500}
 .kpi .value{font-size:26px;line-height:1.2;font-weight:650;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
 .kpi .sub{font-size:12px;color:var(--muted)}
+a.kpi{color:inherit;text-decoration:none;position:relative;padding-right:26px;transition:border-color .15s,box-shadow .15s}
+a.kpi:hover{border-color:var(--accent);box-shadow:0 2px 8px rgba(0,90,114,.12)}
+a.kpi::after{content:"›";position:absolute;top:12px;right:14px;color:var(--muted);font-size:18px;line-height:1}
+a.kpi:hover::after{color:var(--accent)}
+.kpi.critical{box-shadow:inset 0 3px 0 var(--critical),var(--shadow)}.kpi.warning{box-shadow:inset 0 3px 0 #f79009,var(--shadow)}
+.kpi.good{box-shadow:inset 0 3px 0 var(--good),var(--shadow)}
+.kpi.critical .value{color:var(--critical)}
+.kpi .delta{align-self:flex-start;margin-top:2px;font-size:11.5px;font-weight:600;padding:1px 8px;border-radius:999px;background:var(--surface-2);color:var(--muted)}
+.kpi .delta.warning{background:var(--warning-soft);color:var(--warning)}.kpi .delta.good{background:var(--good-soft);color:var(--good)}
+.subnav.sticky{position:sticky;top:0;z-index:5;background:var(--bg);padding-top:4px}
+.subnav .n{display:inline-block;min-width:18px;padding:0 6px;margin-left:4px;border-radius:999px;font-size:11px;font-weight:600;text-align:center;background:var(--surface-2);color:var(--muted)}
+.subnav .n.critical{background:var(--critical-soft);color:var(--critical)}.subnav .n.warning{background:var(--warning-soft);color:var(--warning)}
+.kpis.compact .value{font-size:22px}
+[id]{scroll-margin-top:52px}
 .narrow{max-width:420px;width:100%}
 .narrow.panel{padding:0}
 
@@ -207,7 +221,7 @@ code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-bre
 .content{padding:16px 16px 48px;gap:16px}
 }
 @media (max-width:560px){
-.queue li{grid-template-columns:1fr}.queue .txt small{white-space:normal}details.more>summary{padding:10px 16px}.btns{justify-content:flex-start}
+.subnav.sticky{flex-wrap:nowrap;overflow-x:auto}.subnav.sticky a{white-space:nowrap}.queue li{grid-template-columns:1fr}.queue .txt small{white-space:normal}details.more>summary{padding:10px 16px}.btns{justify-content:flex-start}
 .timeline li{grid-template-columns:80px 1fr}.timeline li .chip{grid-column:2;justify-self:start}
 section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{padding:12px 16px}.queue li,.timeline li{padding:12px 16px}
 }

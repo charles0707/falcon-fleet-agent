@@ -123,7 +123,9 @@ HOME = """{% extends "base" %}{% block body %}
 {% if o.month.next.start <= o.today %}<a class="btn" href="{{ base }}?mois={{ o.month.next.key }}">{{ o.month.next.label }} ›</a>{% endif %}
 <span class="stamp">Données du {{ now }}</span></div></div>
 
-<div class="kpis">{% for k in o.kpis %}<div class="kpi"><span class="label">{{ k[0] }}</span><span class="value">{{ k[1] }}</span><span class="sub">{{ k[2] }}</span></div>{% endfor %}</div>
+<div class="kpis">{% for k in o.kpis %}<a class="kpi {{ k.tone }}" href="{{ base ~ '/depenses?mois=' ~ mois if k.href == 'depenses' else k.href }}"><span class="label">{{ k.label }}</span><span class="value">{{ k.value }}</span>
+<span class="sub">{{ k.sub }}</span>{% if k.delta %}<span class="delta {{ k.delta_tone }}">{{ k.delta }}</span>{% endif %}</a>{% endfor %}</div>
+<nav class="subnav sticky" aria-label="Sections"><a href="#a-traiter">À traiter</a><a href="#parc">Parc</a><a href="#depenses">Dépenses</a><a href="#consommation">Consommation</a><a href="#echeances">Échéances</a><a href="#avances">Avances</a><a href="#rapport">Rapport mensuel</a></nav>
 
 {% set crit = o.queue|selectattr('level', 'equalto', 'critical')|list|length %}{% set shown = 5 %}
 <section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{% if crit %}<span class="chip critical">{{ crit }} urgent{{ 's' if crit > 1 }}</span> {% endif %}{{ o.queue|length }} point{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
@@ -149,7 +151,7 @@ HOME = """{% extends "base" %}{% block body %}
 {% if it.driver_id %}<a class="btn" href="{{ base }}/gestion?chauffeur={{ it.driver_id }}#avances">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul></details>{% endif %}
 {% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
 
-<section class="panel" id="parc"><div class="panel-head"><h2>Parc</h2><span>{{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }} actif{{ 's' if o.fleet|length > 1 }}</span></div>
+<section class="panel" id="parc"><div class="panel-head"><h2>Parc</h2><span>{{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }} actif{{ 's' if o.fleet|length > 1 }} · {{ o.vehicles_with_driver }} avec chauffeur</span></div>
 <div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Compteur (km)</th><th class="num">Km du mois</th><th>Prochain document</th><th>Entretien</th><th class="num">Dépenses du mois</th></tr></thead><tbody>
 {% for v in o.fleet %}<tr><td><b>{{ v.label }}</b>{% if v.plate and v.plate not in v.label %}<br><small class="m">{{ v.plate }}</small>{% endif %}</td><td>{{ v.drivers }}</td>
 <td class="num">{{ v.odometer }}{% if v.odometer_detail %}<br><small class="m">{{ v.odometer_detail }}</small>{% endif %}</td><td class="num">{{ v.km_month }}</td>
@@ -374,7 +376,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                            documents=st.current_documents(t.id), plans=st.maintenance_plans(t.id),
                            expenses=st.expenses_between(t.id, month.start, month.end),
                            pending=st.pending_expenses(t.id), incidents=st.open_incidents(t.id),
-                           balances=st.balances(t.id), driver_names={d["id"]: d["full_name"] for d in drivers})
+                           balances=st.balances(t.id), driver_names={d["id"]: d["full_name"] for d in drivers},
+                           previous=st.expenses_between(t.id, month.previous.start, month.previous.end))
         return page("home", request, t, user, page="home", o=o, mois=month.key, groups=GROUPS,
                     now=f"{now:%d/%m/%Y à %H h %M}", gap_pct=round(t.rules.fuel_gap_ratio * 100))
 
@@ -497,7 +500,7 @@ def client_summary(store: EspaceStore, tenant, today) -> dict:
                        balances=store.balances(tenant.id), driver_names={d["id"]: d["full_name"] for d in drivers})
     levels = [it.level for it in o.queue]
     return {"vehicles": len(o.fleet), "critical": levels.count("critical"), "warning": levels.count("warning"),
-            "pending": sum(1 for it in o.queue if it.expense_id), "spent": o.kpis[1][1], "month": month.label,
+            "pending": sum(1 for it in o.queue if it.expense_id), "spent": o.spent_text, "month": month.label,
             "top": o.queue[0].title if o.queue else ""}
 
 

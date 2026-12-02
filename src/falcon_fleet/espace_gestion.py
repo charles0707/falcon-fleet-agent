@@ -60,8 +60,17 @@ ERRORS = {
 
 GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block crumb %}Gestion de la flotte{% endblock %}{% block body %}
 <div class="pagehead"><div><h1>Gestion de la flotte</h1><p>Documents, entretiens, chauffeurs, avances et accès. Les chauffeurs continuent d'utiliser l'assistant Telegram.</p></div></div>
-<nav class="subnav" aria-label="Rubriques"><a href="#documents">Documents</a><a href="#entretiens">Entretiens</a><a href="#chauffeurs">Chauffeurs</a>
-<a href="#avances">Avances</a><a href="#incidents">Incidents</a><a href="#vehicules">Véhicules</a><a href="#equipe">Équipe et alertes</a></nav>
+{% set d_crit = documents|selectattr('level', 'equalto', 'critical')|list|length %}{% set d_warn = documents|selectattr('level', 'in', ['warning', 'info'])|list|length %}
+{% set p_crit = plans|selectattr('level', 'equalto', 'critical')|list|length %}{% set p_warn = plans|selectattr('level', 'equalto', 'warning')|list|length %}
+{% set to_link = drivers|selectattr('active')|rejectattr('telegram_user_id')|list|length %}
+<div class="kpis compact">
+<a class="kpi {{ 'critical' if d_crit else ('warning' if d_warn else 'good') }}" href="#documents"><span class="label">Documents à renouveler</span><span class="value">{{ d_crit + d_warn }}</span><span class="sub">{{ d_crit }} urgent{{ 's' if d_crit > 1 }} · {{ documents|length }} suivi{{ 's' if documents|length > 1 }}</span></a>
+<a class="kpi {{ 'critical' if p_crit else ('warning' if p_warn else 'good') }}" href="#entretiens"><span class="label">Entretiens à faire</span><span class="value">{{ p_crit + p_warn }}</span><span class="sub">{{ p_crit }} en retard · {{ plans|length }} plan{{ 's' if plans|length > 1 }}</span></a>
+<a class="kpi {{ 'warning' if to_link else 'good' }}" href="#chauffeurs"><span class="label">Chauffeurs à activer</span><span class="value">{{ to_link }}</span><span class="sub">sur {{ drivers|selectattr('active')|list|length }} actifs · lien Telegram</span></a>
+<a class="kpi {{ 'critical' if incidents else 'good' }}" href="#incidents"><span class="label">Incidents ouverts</span><span class="value">{{ incidents|length }}</span><span class="sub">pannes, accidents, amendes</span></a>
+</div>
+<nav class="subnav sticky" aria-label="Rubriques"><a href="#documents">Documents{% if d_crit + d_warn %} <span class="n {{ 'critical' if d_crit else 'warning' }}">{{ d_crit + d_warn }}</span>{% endif %}</a><a href="#entretiens">Entretiens{% if p_crit + p_warn %} <span class="n {{ 'critical' if p_crit else 'warning' }}">{{ p_crit + p_warn }}</span>{% endif %}</a><a href="#chauffeurs">Chauffeurs{% if to_link %} <span class="n warning">{{ to_link }}</span>{% endif %}</a>
+<a href="#avances">Avances</a><a href="#incidents">Incidents{% if incidents %} <span class="n critical">{{ incidents|length }}</span>{% endif %}</a><a href="#vehicules">Véhicules</a><a href="#equipe">Équipe et alertes</a></nav>
 
 <section class="panel" id="documents"><div class="panel-head"><h2>Documents des véhicules</h2><span>assurance, visite technique, vignette…</span></div>
 <form method="post" action="{{ base }}/gestion/documents" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
