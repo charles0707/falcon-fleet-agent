@@ -217,3 +217,23 @@ section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{pad
 def initials(name: str) -> str:
     parts = [p for p in (name or "").replace("·", " ").split() if p[:1].isalpha()]
     return "".join(p[0] for p in parts[:2]).upper() or "?"
+
+
+# Administration : thème clair uniquement, menu clair aux couleurs du logo (vert FALCON).
+_DARK_START = CSS.index("@media (prefers-color-scheme:dark){:root{")
+_DARK_END = CSS.index("color-scheme:dark}}", _DARK_START) + len("color-scheme:dark}}")
+ADMIN_CSS = CSS[:_DARK_START] + CSS[_DARK_END:] + """
+:root{--side:#ffffff;--side-2:#e3f1ed;--side-ink:#344054;--side-muted:#667085;--side-on:#101828;--bg:#f3f7f6}
+.side{border-right:1px solid var(--line)}
+.app{background:linear-gradient(to right,var(--side) 248px,transparent 248px)}
+.logo strong{color:var(--accent)}
+.org{background:var(--accent-soft);border:1px solid #c6e3da}.org strong{color:var(--accent)}
+.side nav a:hover{background:var(--surface-2);color:var(--ink)}
+.side nav a.on{background:var(--accent-soft);color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.side .me{border-top-color:var(--line)}
+.avatar{background:var(--accent);color:#fff}
+.me button:hover{background:var(--accent-soft);color:var(--accent)}
+.pagehead h1{color:var(--ink)}.panel-head h2{color:var(--accent)}
+thead th{background:#f1f7f5}
+@media (max-width:900px){.app{background:none}.side{border-right:0;border-bottom:1px solid var(--line)}}
+"""

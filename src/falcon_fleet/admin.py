@@ -379,7 +379,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
         err = ERRORS.get(request.query_params.get("err", ""))
         html = ENVIRONMENT.get_template(name).render(
             admin=s and s["email"], csrf=s and deps.vault.csrf(s["token"]), ok=ok, err=err, fmt=_fmt,
-            ui_css=ui.CSS, icon=ui.icon, initials=ui.initials, nav=name, **ctx)
+            ui_css=ui.ADMIN_CSS, icon=ui.icon, initials=ui.initials, nav=name, **ctx)
         return HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                                            "Referrer-Policy": "no-referrer"})
 
