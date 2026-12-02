@@ -50,6 +50,13 @@ def _agent(runtime: Runtime, tenant, extractor: Extractor) -> Agent:
                  telemetry=runtime.telemetry(tenant))
 
 
+def _notify(runtime: Runtime, tenant, chat_id: int, text: str) -> None:
+    """Message de l'espace client à un chauffeur (reçu rejeté), journalisé comme ceux de l'agent."""
+    runtime.telegram(tenant).send_message(chat_id, text)
+    runtime.store.record_message(tenant.id, channel="telegram", direction="out", chat_id=chat_id,
+                                 external_id=None, body=text)
+
+
 def _migrate() -> None:
     from .migrate import apply_migrations, bootstrap_admin
     admin = config.admin_database_url()
@@ -155,15 +162,21 @@ def main(argv: list[str] | None = None) -> None:
         from .admin import AdminDeps
         from .admin_store import AdminStore
         extractor = Extractor()
-        admin = None
+        from .espace import EspaceDeps
+        from .espace_store import EspaceStore
+        admin = espace = None
         if runtime.vault is not None:
             admin = AdminDeps(store=AdminStore(config.database_url()), vault=runtime.vault, runtime=runtime,
                               public_url=config.public_url())
+            espace = EspaceDeps(store=EspaceStore(config.database_url()), vault=runtime.vault,
+                                notify=lambda t, chat_id, text: _notify(runtime, t, chat_id, text),
+                                files_root=None if config.files_backend() == "postgres" else str(config.files_root()))
         else:
-            logging.warning("SECRETS_KEY absente : espace d'administration désactivé")
+            logging.warning("SECRETS_KEY absente : espaces d'administration et client désactivés")
         app = create_app(store, lambda tenant: _agent(runtime, tenant, extractor),
                          senders=runtime.senders, telemetry=runtime.telemetries,
-                         webhook_secret=lambda t: runtime.secret(t, "telegram_webhook_secret"), admin=admin)
+                         webhook_secret=lambda t: runtime.secret(t, "telegram_webhook_secret"), admin=admin,
+                         espace=espace)
         _register_webhooks(runtime)
         uvicorn.run(app, host=args.host, port=args.port)
 

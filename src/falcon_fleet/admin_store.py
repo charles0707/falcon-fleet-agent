@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from .models import Tenant
-from .store import PostgresStore
+from .espace_store import EspaceStore
 
 VEHICLE_FIELDS = {
     "label": str, "plate": str, "category": str, "fuel_type": str, "tank_capacity_l": float,
@@ -37,7 +37,9 @@ def new_link_code() -> str:
     return secrets.token_urlsafe(9)
 
 
-class AdminStore(PostgresStore):
+class AdminStore(EspaceStore):
+    # Les comptes de l'espace client (users, add_user, update_user, set_user_password) viennent d'EspaceStore.
+
     # -- administrateurs -------------------------------------------------------------------------
 
     def find_admin(self, email: str) -> dict | None:

@@ -49,6 +49,8 @@ MESSAGES = {
     "import": "Import Wialon terminé.",
     "entretien": "Entretien enregistré.",
     "entretien_supprime": "Entretien supprimé.",
+    "acces": "Accès créé : transmettez l'adresse, l'e-mail et le mot de passe provisoire à la personne.",
+    "acces_modifie": "Accès mis à jour.",
 }
 ERRORS = {
     "slug": "Identifiant invalide : lettres minuscules, chiffres et tirets (3 à 30 caractères).",
@@ -67,6 +69,8 @@ ERRORS = {
     "chauffeur_inactif": "Réactivez d'abord ce chauffeur : un lien d'activation ne fonctionne que pour un chauffeur actif.",
     "chauffeur_existe": "Un chauffeur actif porte déjà ce nom.",
     "formulaire": "Formulaire expiré : rechargez la page et recommencez.",
+    "acces": "Accès incomplet : nom, e-mail valide et mot de passe provisoire de 12 caractères au moins.",
+    "acces_existe": "Un accès existe déjà pour cet e-mail chez ce client.",
 }
 MAX_TRACKED_FAILURES = 10_000
 
@@ -225,7 +229,26 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <form method="post" action="/admin/clients/{{ t.slug }}/chauffeurs" class="row" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nom du chauffeur<input name="full_name" required></label>
 <label>Véhicule<select name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
-<button class="ghost">Ajouter</button></form></section>{% endblock %}"""
+<button class="ghost">Ajouter</button></form></section>
+
+<section id="acces"><h2>Accès au tableau de bord</h2>
+<p class="muted">Adresse à transmettre au client : <code>{{ espace_url }}</code>. La personne choisit son mot de passe
+personnel à la première connexion. « Gestion » permet aussi de valider ou rejeter les reçus à vérifier.</p>
+{% if users %}<div class="scroll"><table>
+<tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Dernière connexion</th><th>Actif</th><th>Nouveau mot de passe provisoire</th><th></th></tr>
+{% for u in users %}{% set f = 'u-' ~ u.id %}<tr>
+<td>{{ u.full_name }}</td><td>{{ u.email }}</td>
+<td><select form="{{ f }}" name="role">{% for k, l in roles %}<option value="{{ k }}" {{ 'selected' if u.role == k }}>{{ l }}</option>{% endfor %}</select></td>
+<td>{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') if u.last_login_at else 'jamais' }}{% if u.must_change_password %} <span class="tag warn">provisoire</span>{% endif %}</td>
+<td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if u.active }}></td>
+<td><input form="{{ f }}" name="password" type="password" autocomplete="new-password" class="m" placeholder="inchangé"></td>
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/acces/{{ u.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Enregistrer</button></form></td></tr>{% endfor %}</table></div>{% endif %}
+<form method="post" action="/admin/clients/{{ t.slug }}/acces" class="grid" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Nom<input name="full_name" required placeholder="Awa Koné"></label>
+<label>E-mail<input name="email" type="email" required></label>
+<label>Rôle<select name="role">{% for k, l in roles %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
+<label>Mot de passe provisoire (12 caractères au moins)<input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
+<button class="ghost">Créer l'accès</button></form></section>{% endblock %}"""
 
 ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block body %}
 <h1>Mon compte</h1><section style="max-width:420px"><h2>Changer de mot de passe</h2>
@@ -237,6 +260,8 @@ ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% blo
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "home": HOME, "client": CLIENT,
                                              "account": ACCOUNT}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
+ACCESS_ROLES = [("lecture", "Consultation"), ("gestion", "Gestion")]
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 CONTROLS = [("km", "par km"), ("km_heure", "km + ralenti"), ("heure", "par heure (engin)")]
 SLUG = re.compile(r"[a-z0-9][a-z0-9-]{1,28}[a-z0-9]")
 
@@ -463,7 +488,9 @@ def build_router(deps: AdminDeps) -> APIRouter:
                     price_tol=_fmt(round(rules.fuel_price_tolerance_ratio * 100, 1)),
                     advance_days=rules.advance_justify_days, controls=CONTROLS,
                     vehicles=st.vehicle_rows(t.id), drivers=st.driver_rows(t.id),
-                    plans=[_plan_row(m, datetime.now(t.tz).date(), rules) for m in st.maintenance_rows(t.id)])
+                    plans=[_plan_row(m, datetime.now(t.tz).date(), rules) for m in st.maintenance_rows(t.id)],
+                    users=st.users(t.id), roles=ACCESS_ROLES,
+                    espace_url=f"{(deps.public_url or '').rstrip('/')}/espace/{slug}")
 
     @r.post("/clients/{slug}/parametres")
     def save_settings(request: Request, slug: str, csrf: str = Form(""), name: str = Form(...),
@@ -709,5 +736,38 @@ def build_router(deps: AdminDeps) -> APIRouter:
             return back(slug, err="chauffeur_inactif", anchor="#chauffeurs")
         st.audit(t.id, f"admin:{s['email']}", "nouveau_lien", "driver", driver_id, None)
         return back(slug, ok="lien", anchor="#chauffeurs")
+
+    # -- accès au tableau de bord du client -------------------------------------------------------------
+
+    @r.post("/clients/{slug}/acces")
+    def add_access(request: Request, slug: str, csrf: str = Form(""), full_name: str = Form(""),
+                   email: str = Form(""), role: str = Form("lecture"), password: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        email = email.strip().lower()
+        if not full_name.strip() or not EMAIL.fullmatch(email) or len(password) < 12 or role not in dict(ACCESS_ROLES):
+            return back(slug, err="acces", anchor="#acces")
+        if not st.add_user(t.id, email=email, full_name=full_name.strip(), role=role,
+                           password_hash=hash_password(password)):
+            return back(slug, err="acces_existe", anchor="#acces")
+        st.audit(t.id, f"admin:{s['email']}", "acces_cree", "client_user", None, {"email": email, "role": role})
+        return back(slug, ok="acces", anchor="#acces")
+
+    @r.post("/clients/{slug}/acces/{user_id}")
+    def update_access(request: Request, slug: str, user_id: UUID, csrf: str = Form(""),
+                      role: str = Form("lecture"), active: str = Form(""), password: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        if role not in dict(ACCESS_ROLES) or (password and len(password) < 12):
+            return back(slug, err="acces", anchor="#acces")
+        st.update_user(t.id, user_id, role=role, active=active == "1")
+        if password:
+            # Mot de passe provisoire : à changer à la prochaine connexion ; les sessions ouvertes sont fermées.
+            st.set_user_password(t.id, user_id, hash_password(password), provisional=True)
+        st.audit(t.id, f"admin:{s['email']}", "acces_modifie", "client_user", user_id,
+                 {"role": role, "actif": active == "1", "mot_de_passe": bool(password)})
+        return back(slug, ok="acces_modifie", anchor="#acces")
 
     return r

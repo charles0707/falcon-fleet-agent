@@ -1,0 +1,433 @@
+"""Tableau de bord d'un client : calculs à partir des données de la base, sans accès à la base.
+
+Toutes les valeurs affichées dans l'espace client sont calculées ici, par le code et selon les
+règles du client (paliers d'alerte, écart de consommation toléré…), jamais par le modèle.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+
+from .controls import AdvanceBalance
+from .deadlines import DOC_LABELS, DocStatus, days_left, document_status
+from .maintenance import MaintenanceStatus, maintenance_due, maintenance_next_text
+from .rules import Rules
+
+# Dépenses comptées dans les totaux : enregistrées ou validées (un reçu « à vérifier » ou rejeté
+# n'est pas compté tant que le référent ne l'a pas tranché).
+COUNTED = ("enregistre", "valide")
+
+# Trois groupes de catégories, dans un ordre fixe (couleur attachée au groupe, jamais au rang).
+GROUPS = [
+    ("carburant", "Carburant", ("carburant",)),
+    ("entretien", "Réparation et entretien", ("reparation", "entretien")),
+    ("autres", "Péages, amendes, autres", ("peage", "amende", "autre")),
+]
+CATEGORY_LABELS = {"carburant": "Carburant", "peage": "Péage", "reparation": "Réparation",
+                   "entretien": "Entretien", "amende": "Amende", "autre": "Autre"}
+STATUS_LABELS = {"enregistre": "Enregistré", "a_verifier": "À vérifier", "valide": "Validé", "rejete": "Rejeté"}
+INCIDENT_LABELS = {"panne": "Panne", "accident": "Accident", "amende": "Amende", "autre": "Incident"}
+ODOMETER_SOURCES = {"wialon": "Wialon", "releve": "relevé", "photo": "photo du compteur"}
+MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
+          "octobre", "novembre", "décembre"]
+
+# Niveau d'un élément « à traiter », du plus urgent au moins urgent.
+LEVELS = {"critical": 0, "warning": 1, "info": 2}
+DOC_LEVEL = {DocStatus.EXPIRE: "critical", DocStatus.J7: "critical", DocStatus.J15: "warning",
+             DocStatus.J30: "info"}
+MAINT_LEVEL = {MaintenanceStatus.EN_RETARD: "critical", MaintenanceStatus.A_PLANIFIER: "warning"}
+
+
+def fcfa(x: float | None) -> str:
+    if x is None:
+        return "—"
+    return f"{x:,.0f}".replace(",", " ") + " F"
+
+
+def number(x: float | None, digits: int = 0) -> str:
+    if x is None:
+        return "—"
+    return f"{x:,.{digits}f}".replace(",", " ").replace(".", ",")
+
+
+@dataclass(frozen=True)
+class Month:
+    start: date
+    end: date  # inclus
+
+    @property
+    def key(self) -> str:
+        return f"{self.start:%Y-%m}"
+
+    @property
+    def label(self) -> str:
+        return f"{MONTHS[self.start.month - 1]} {self.start.year}"
+
+    @property
+    def previous(self) -> "Month":
+        return Month.of(self.start - timedelta(days=1))
+
+    @property
+    def next(self) -> "Month":
+        return Month.of(self.end + timedelta(days=1))
+
+    @classmethod
+    def of(cls, d: date) -> "Month":
+        start = d.replace(day=1)
+        nxt = (start + timedelta(days=32)).replace(day=1)
+        return cls(start, nxt - timedelta(days=1))
+
+    @classmethod
+    def parse(cls, raw: str | None, today: date) -> "Month":
+        """« 2026-11 » ; une valeur absente, illisible ou future donne le mois en cours."""
+        m = re.fullmatch(r"(\d{4})-(\d{2})", raw or "")
+        if m and 1 <= int(m[2]) <= 12 and 2000 <= int(m[1]):
+            month = cls.of(date(int(m[1]), int(m[2]), 1))
+            if month.start <= today:
+                return month
+        return cls.of(today)
+
+
+@dataclass
+class Item:
+    level: str
+    chip: str
+    title: str
+    detail: str = ""
+    expense_id: object = None  # reçu à vérifier : boutons Valider / Rejeter
+    has_photo: bool = False
+
+
+@dataclass
+class VehicleRow:
+    id: object
+    label: str
+    plate: str | None
+    drivers: str
+    odometer: str
+    odometer_detail: str
+    next_doc: str
+    doc_level: str
+    doc_chip: str
+    maintenance: str
+    maint_level: str
+    maint_chip: str
+    spent: float
+    km_month: str
+
+
+@dataclass
+class Bar:
+    label: str
+    total: float
+    parts: list[tuple[str, str, float, float]]  # (clé, libellé, montant, part de l'échelle en %)
+
+
+@dataclass
+class Consumption:
+    label: str
+    liters: float
+    km: float | None
+    l_100km: float | None
+    reference: float | None
+    gap: float | None
+    over: bool
+
+
+@dataclass
+class Deadline:
+    sort_key: tuple
+    when: str
+    vehicle: str
+    what: str
+    level: str
+    chip: str
+
+
+@dataclass
+class AdvanceRow:
+    driver: str
+    advanced: float
+    justified: float
+    remaining: float
+    oldest: str
+    late: bool
+
+
+@dataclass
+class Overview:
+    month: Month
+    today: date
+    queue: list[Item] = field(default_factory=list)
+    kpis: list[tuple[str, str, str]] = field(default_factory=list)
+    fleet: list[VehicleRow] = field(default_factory=list)
+    bars: list[Bar] = field(default_factory=list)
+    scale_max: float = 0
+    consumption: list[Consumption] = field(default_factory=list)
+    deadlines: list[Deadline] = field(default_factory=list)
+    advances: list[AdvanceRow] = field(default_factory=list)
+    report: list[tuple[str, str, str]] = field(default_factory=list)
+
+
+ANOMALY_TITLES = {"doublon": "Doublon", "capacite": "Capacité du réservoir", "prix": "Prix au litre",
+                  "position": "Position GPS", "sonde": "Sonde carburant"}
+
+
+def anomaly_text(anomalies) -> str:
+    """Contrôles en échec d'un reçu, en une ligne (vide si la pièce est seulement peu lisible)."""
+    out = []
+    for a in anomalies or []:
+        title = ANOMALY_TITLES.get(a.get("code"), a.get("code") or "Contrôle")
+        out.append(f"{title} : {a['texte']}" if a.get("texte") else title)
+    return " ; ".join(out)
+
+
+def _f(x) -> float | None:
+    return float(x) if x is not None else None
+
+
+def _expense_day(e: dict) -> date:
+    return e["spent_on"] or e["created_at"].date()
+
+
+def _doc_label(doc_type: str) -> str:
+    label = DOC_LABELS.get(doc_type, doc_type)
+    return label[:1].upper() + label[1:]
+
+
+def _nice_max(x: float) -> float:
+    """Borne haute lisible de l'échelle (1, 2, 2,5 ou 5 × 10^n)."""
+    if x <= 0:
+        return 1
+    p = 10 ** (len(str(int(x))) - 1)
+    for m in (1, 2, 2.5, 5, 10):
+        if x <= m * p:
+            return m * p
+    return 10 * p
+
+
+def consumption_of(fills: list[dict]) -> tuple[float | None, float]:
+    """Kilomètres parcourus et litres consommés entre le premier et le dernier plein du mois
+    portant un compteur (le carburant du premier plein a été consommé avant la période)."""
+    with_km = sorted((f for f in fills if f["odometer_km"] is not None and f["liters"]),
+                     key=lambda f: (float(f["odometer_km"]), _expense_day(f)))
+    if len(with_km) < 2:
+        return None, 0.0
+    km = float(with_km[-1]["odometer_km"]) - float(with_km[0]["odometer_km"])
+    if km <= 0:
+        return None, 0.0
+    return km, sum(float(f["liters"]) for f in with_km[1:])
+
+
+def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[dict], drivers: list[dict],
+                   documents: list, plans: list, expenses: list[dict], pending: list[dict],
+                   incidents: list[dict], balances: dict, driver_names: dict) -> Overview:
+    o = Overview(month=month, today=today)
+    active = [v for v in vehicles if v["active"]]
+    labels = {v["id"]: v["label"] for v in vehicles}
+
+    # -- documents et entretiens ---------------------------------------------------------------------
+    docs_by_vehicle: dict = {}
+    for d in documents:
+        docs_by_vehicle.setdefault(d.vehicle_id, []).append(d)
+    dues = []
+    for p in plans:
+        due = maintenance_due(interval_km=p.interval_km, interval_months=p.interval_months,
+                              last_done_km=p.last_done_km, last_done_on=p.last_done_on,
+                              current_km=p.current_km, today=today, rules=rules)
+        dues.append((p, due))
+
+    for d in documents:
+        status = document_status(d.expires_on, today)
+        level = DOC_LEVEL.get(status)
+        what = _doc_label(d.doc_type)
+        if level:
+            left = days_left(d.expires_on, today)
+            if left < 0:
+                title = f"{d.vehicle_label} : {what.lower()} expirée depuis {-left} jour{'s' if left < -1 else ''}"
+            elif left == 0:
+                title = f"{d.vehicle_label} : {what.lower()} expire aujourd'hui"
+            else:
+                title = f"{d.vehicle_label} : {what.lower()} expire dans {left} jour{'s' if left > 1 else ''}"
+            o.queue.append(Item(level, "Expiré" if left < 0 else status.value, title,
+                                f"Échéance du {d.expires_on:%d/%m/%Y} · le chauffeur et le référent sont "
+                                "relancés par l'assistant jusqu'à réception du nouveau document"))
+        if d.expires_on and days_left(d.expires_on, today) <= 60:
+            left = days_left(d.expires_on, today)
+            o.deadlines.append(Deadline((0, d.expires_on.toordinal()), f"{d.expires_on:%d/%m/%Y}", d.vehicle_label,
+                                        what, level or "muted", "expiré" if left < 0 else f"J-{left}"))
+
+    for p, due in dues:
+        level = MAINT_LEVEL.get(due.status)
+        nxt = maintenance_next_text(due)
+        if level:
+            o.queue.append(Item(level, "Entretien", f"{p.vehicle_label} : {p.operation.lower()} "
+                                f"{'en retard' if level == 'critical' else 'à planifier'}",
+                                f"Échéance {nxt}" if nxt else ""))
+        soon = (due.km_left is not None and due.km_left <= 2 * rules.maintenance_alert_km) or (
+            due.days_left is not None and due.days_left <= 60)
+        if soon:
+            when = (f"≈ {number(due.km_left)} km" if due.km_left is not None and due.km_left >= 0
+                    else f"{due.due_on:%d/%m/%Y}" if due.due_on and (due.km_left is None or due.km_left >= 0)
+                    else "dépassé")
+            o.deadlines.append(Deadline((1 if level != "critical" else -1, due.days_left or 0,
+                                         due.km_left or 0), when, p.vehicle_label, p.operation,
+                                        level or "muted", due.status.value.lower()))
+
+    no_docs = [v["label"] for v in active if v["id"] not in docs_by_vehicle]
+    if no_docs:
+        o.queue.append(Item("info", "À saisir", f"{len(no_docs)} véhicule{'s' if len(no_docs) > 1 else ''} "
+                            "sans aucun document enregistré",
+                            ", ".join(no_docs[:6]) + (" …" if len(no_docs) > 6 else "")
+                            + " · les chauffeurs peuvent envoyer la photo des documents à l'assistant"))
+
+    # -- reçus à vérifier, incidents, avances ---------------------------------------------------------
+    for e in pending:
+        reasons = anomaly_text(e["anomalies"])
+        who = driver_names.get(e["driver_id"], "chauffeur inconnu")
+        what = f"{CATEGORY_LABELS.get(e['category'], e['category'])} de {fcfa(_f(e['amount_fcfa']))}"
+        if e["vehicle_id"] in labels:
+            what += f" pour {labels[e['vehicle_id']]}"
+        o.queue.append(Item("warning", "À vérifier", f"{what}, envoyé par {who}",
+                            (reasons + " · " if reasons else "") + f"reçu le {_expense_day(e):%d/%m/%Y}",
+                            expense_id=e["id"], has_photo=bool(e["receipt_file_key"])))
+
+    for i in incidents:
+        when = i["occurred_at"] or i["created_at"]
+        o.queue.append(Item("critical" if i["kind"] == "accident" else "warning",
+                            INCIDENT_LABELS.get(i["kind"], "Incident"),
+                            f"{labels.get(i['vehicle_id'], 'Véhicule non précisé')} : "
+                            f"{(i['description'] or '').strip()[:140] or INCIDENT_LABELS.get(i['kind'], 'incident')}",
+                            f"Signalé le {when:%d/%m/%Y} · {'en cours' if i['status'] == 'en_cours' else 'ouvert'}"))
+
+    total_remaining = 0.0
+    for driver_id, b in balances.items():
+        b: AdvanceBalance
+        name = driver_names.get(driver_id, "Chauffeur")
+        oldest = min((a.given_on for a, _ in b.open_items), default=None)
+        late = oldest is not None and (today - oldest).days > rules.advance_justify_days
+        total_remaining += b.remaining
+        o.advances.append(AdvanceRow(name, b.advanced, min(b.justified, b.advanced), b.remaining,
+                                     f"{oldest:%d/%m/%Y} ({(today - oldest).days} j)" if oldest else "—", late))
+        if late:
+            o.queue.append(Item("warning", "Avance", f"{name} : {fcfa(b.remaining)} d'avance carburant à justifier",
+                                f"Plus ancienne avance non justifiée : {oldest:%d/%m/%Y} · relances "
+                                "automatiques en cours"))
+    o.advances.sort(key=lambda a: -a.remaining)
+
+    o.queue.sort(key=lambda it: LEVELS[it.level])
+    o.deadlines.sort(key=lambda d: d.sort_key)
+
+    # -- dépenses du mois ------------------------------------------------------------------------------
+    counted = [e for e in expenses if e["status"] in COUNTED]
+    by_vehicle: dict = {}
+    for e in counted:
+        by_vehicle.setdefault(e["vehicle_id"], []).append(e)
+    group_of = {cat: key for key, _, cats in GROUPS for cat in cats}
+    raw_bars = []
+    for vid, rows in by_vehicle.items():
+        sums = {key: 0.0 for key, _, _ in GROUPS}
+        for e in rows:
+            sums[group_of.get(e["category"], "autres")] += _f(e["amount_fcfa"]) or 0
+        total = sum(sums.values())
+        if total > 0:
+            raw_bars.append((labels.get(vid, "Sans véhicule"), total, sums))
+    raw_bars.sort(key=lambda b: -b[1])
+    o.scale_max = _nice_max(max((b[1] for b in raw_bars), default=0))
+    for label, total, sums in raw_bars:
+        o.bars.append(Bar(label, total, [(key, name, sums[key], 100 * sums[key] / o.scale_max)
+                                         for key, name, _ in GROUPS if sums[key] > 0]))
+
+    total = sum(_f(e["amount_fcfa"]) or 0 for e in counted)
+    fuel = [e for e in counted if e["category"] == "carburant"]
+    liters = sum(_f(e["liters"]) or 0 for e in fuel)
+
+    # -- consommation (plein à plein, compteur lu sur les reçus) ---------------------------------------
+    km_month: dict = {}
+    for v in active:
+        fills = [e for e in fuel if e["vehicle_id"] == v["id"]]
+        if not fills:
+            continue
+        km, used = consumption_of(fills)
+        km_month[v["id"]] = km
+        ref = _f(v["fuel_reference_l_100km"])
+        l100 = 100 * used / km if km else None
+        gap = (l100 - ref) / ref if (l100 is not None and ref) else None
+        o.consumption.append(Consumption(v["label"], sum(_f(e["liters"]) or 0 for e in fills), km, l100, ref, gap,
+                                         gap is not None and gap > rules.fuel_gap_ratio))
+        if gap is not None and gap > rules.fuel_gap_ratio:
+            o.queue.append(Item("warning", "Écart", f"{v['label']} consomme {number(l100, 1)} L/100 km, soit "
+                                f"{round(gap * 100)} % au-dessus de sa référence ({number(ref, 1)})",
+                                f"{len(fills)} pleins en {month.label} · seuil d'alerte : "
+                                f"{round(rules.fuel_gap_ratio * 100)} %"))
+    o.queue.sort(key=lambda it: LEVELS[it.level])
+
+    # -- parc ------------------------------------------------------------------------------------------
+    names_by_vehicle: dict = {}
+    for d in drivers:
+        if d["active"] and d["vehicle_id"]:
+            names_by_vehicle.setdefault(d["vehicle_id"], []).append(d["full_name"])
+    worst_maint: dict = {}
+    for p, due in dues:
+        rank = {MaintenanceStatus.EN_RETARD: 0, MaintenanceStatus.A_PLANIFIER: 1, MaintenanceStatus.OK: 2,
+                MaintenanceStatus.A_SAISIR: 3}[due.status]
+        if p.vehicle_id not in worst_maint or rank < worst_maint[p.vehicle_id][0]:
+            worst_maint[p.vehicle_id] = (rank, p, due)
+    spent_by_vehicle = {vid: sum(_f(e["amount_fcfa"]) or 0 for e in rows) for vid, rows in by_vehicle.items()}
+    for v in active:
+        docs = sorted(docs_by_vehicle.get(v["id"], []), key=lambda d: d.expires_on or date.max)
+        if docs:
+            st = document_status(docs[0].expires_on, today)
+            next_doc, doc_level, doc_chip = _doc_label(docs[0].doc_type), DOC_LEVEL.get(st, "good"), st.value
+            if st == DocStatus.A_SAISIR:
+                doc_level = "muted"
+        else:
+            next_doc, doc_level, doc_chip = "Aucun document", "muted", "À SAISIR"
+        if v["id"] in worst_maint:
+            _, p, due = worst_maint[v["id"]]
+            maint = p.operation
+            maint_level = {MaintenanceStatus.EN_RETARD: "critical", MaintenanceStatus.A_PLANIFIER: "warning",
+                           MaintenanceStatus.OK: "good"}.get(due.status, "muted")
+            maint_chip = due.status.value
+        else:
+            maint, maint_level, maint_chip = "Aucun plan", "muted", "À SAISIR"
+        odo = _f(v["odometer_km"])
+        detail = ODOMETER_SOURCES.get(v["odometer_source"], "")
+        if v["odometer_at"]:
+            detail += f", {v['odometer_at']:%d/%m/%Y}" if detail else f"{v['odometer_at']:%d/%m/%Y}"
+        o.fleet.append(VehicleRow(v["id"], v["label"], v["plate"], ", ".join(names_by_vehicle.get(v["id"], []))
+                                  or "Aucun", number(odo) if odo is not None else "—", detail, next_doc, doc_level,
+                                  doc_chip, maint, maint_level, maint_chip, spent_by_vehicle.get(v["id"], 0.0),
+                                  number(km_month[v["id"]]) if km_month.get(v["id"]) else "—"))
+
+    # -- indicateurs et rapport -------------------------------------------------------------------------
+    soon = [d for d in documents if d.expires_on and 0 <= days_left(d.expires_on, today) <= 30]
+    expired = [d for d in documents if d.expires_on and days_left(d.expires_on, today) < 0]
+    under7 = [d for d in soon if days_left(d.expires_on, today) <= 7]
+    o.kpis = [
+        ("Véhicules", str(len(active)), f"{sum(1 for v in active if v['id'] in names_by_vehicle)} avec chauffeur"),
+        (f"Dépenses · {month.label}", fcfa(total), f"{len(counted)} pièce{'s' if len(counted) > 1 else ''} comptée"
+                                                  f"{'s' if len(counted) > 1 else ''}"),
+        ("Carburant", f"{number(liters)} L", f"{fcfa(sum(_f(e['amount_fcfa']) or 0 for e in fuel))}"),
+        ("Échéances < 30 j", str(len(soon)), f"{len(under7)} sous 7 jours" + (f" · {len(expired)} expirée"
+                                                                           f"{'s' if len(expired) > 1 else ''}"
+                                                                           if expired else "")),
+        ("Avances à justifier", fcfa(total_remaining),
+         f"{sum(1 for a in o.advances if a.remaining > 0)} chauffeur(s)"),
+        ("Incidents ouverts", str(len(incidents)), f"{len(pending)} reçu{'s' if len(pending) > 1 else ''} à vérifier"),
+    ]
+    group_totals = {key: 0.0 for key, _, _ in GROUPS}
+    for e in counted:
+        group_totals[group_of.get(e["category"], "autres")] += _f(e["amount_fcfa"]) or 0
+    with_photo = sum(1 for e in counted if e["receipt_file_key"])
+    top = max(raw_bars, key=lambda b: b[1], default=None)
+    o.report = [(f"Total {month.label}", fcfa(total), "dépenses enregistrées ou validées")]
+    for key, name, _ in GROUPS:
+        o.report.append((name, fcfa(group_totals[key]),
+                         f"{round(100 * group_totals[key] / total)} % du total" if total else "—"))
+    o.report.append(("Pièces justificatives", f"{round(100 * with_photo / len(counted))} %" if counted else "—",
+                     "des dépenses ont leur photo"))
+    o.report.append(("Véhicule le plus coûteux", top[0] if top else "—", fcfa(top[1]) if top else ""))
+    return o
