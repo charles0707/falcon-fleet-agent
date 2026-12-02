@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -34,6 +35,16 @@ class Telemetry(Protocol):
 
 class WialonError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class Position:
+    """Dernière position connue d'une unité."""
+    lat: float
+    lon: float
+    speed_kmh: float
+    course: int
+    at: datetime
 
 
 class WialonClient:
@@ -92,6 +103,24 @@ class WialonClient:
             item = self._call("core/search_item", {"id": uid, "flags": 0x1}).get("item") or {}
             units.append((int(uid), item.get("nm") or str(uid)))
         return units
+
+    def positions(self, unit_ids: list[int]) -> dict[int, Position]:
+        """Dernière position de chaque unité demandée (un seul appel groupé). Une unité inconnue,
+        inaccessible ou sans position est simplement absente du résultat."""
+        ids = [int(u) for u in unit_ids]
+        if not ids:
+            return {}
+        answers = self._call("core/batch", {"params": [
+            {"svc": "core/search_item", "params": {"id": uid, "flags": 0x1 | 0x400}} for uid in ids],
+            "flags": 0})
+        out = {}
+        for uid, a in zip(ids, answers if isinstance(answers, list) else []):
+            pos = (a.get("item") or {}).get("pos") if isinstance(a, dict) else None
+            if not pos or pos.get("y") is None or pos.get("x") is None or not pos.get("t"):
+                continue
+            out[uid] = Position(lat=float(pos["y"]), lon=float(pos["x"]), speed_kmh=float(pos.get("s") or 0),
+                                course=int(pos.get("c") or 0), at=datetime.fromtimestamp(pos["t"], tz=timezone.utc))
+        return out
 
     def samples(self, unit_id: int, start: datetime, end: datetime) -> list[Sample]:
         loaded = self._call("messages/load_interval", {

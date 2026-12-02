@@ -30,6 +30,7 @@ _PATHS = {
     "team": '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5 6.5-5s5.5 1.5 6.5 5"/><path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 15c2 .6 3 2.3 3.5 5"/>',
     "lock": '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
     "list": '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
+    "map": '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
 }
 
 
@@ -272,6 +273,24 @@ a.hubcard .ico{grid-row:1/3;width:40px;height:40px;padding:9px;border-radius:10p
 a.hubcard b{display:block;font-size:15px;color:var(--brand-ink)}a.hubcard small{display:block;color:var(--muted);font-size:12.5px;line-height:1.45}
 a.hubcard em{grid-column:2;justify-self:start;font-style:normal;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;background:var(--surface-2);color:var(--ink-2)}
 a.hubcard em.critical{background:var(--critical-soft);color:var(--critical)}a.hubcard em.warning{background:var(--warning-soft);color:var(--warning)}a.hubcard em.good{background:var(--good-soft);color:var(--good)}
+/* carte en direct */
+.mapbox{padding:0;overflow:hidden}section.panel.mapbox>#carte{margin:0!important}#carte{height:580px;min-height:420px;background:#e8eef5}
+.leaflet-container{font:inherit}.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:2px;gap:2px}.seg a{padding:5px 12px;border-radius:6px;color:var(--ink-2);text-decoration:none;font-weight:500;font-size:13px}.seg a:hover{background:var(--accent-soft);color:var(--accent)}.seg a.on{background:var(--accent);color:#fff}
+.seg button{font:inherit;font-size:13px;font-weight:500;border:0;background:none;padding:5px 12px;border-radius:6px;color:var(--ink-2);cursor:pointer}.seg button:hover{background:var(--accent-soft);color:var(--accent)}.seg button.on{background:var(--accent);color:#fff}.mapseg{box-shadow:0 2px 8px rgba(16,24,40,.16)}.mpop{display:flex;flex-direction:column;gap:2px;font-size:13px}.mpop b{color:var(--brand-ink)}.mpop span{color:var(--ink-2)}
+.vlist{list-style:none;margin:0!important;padding:0;max-height:560px;overflow:auto}
+.vlist li{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 20px;border-top:1px solid var(--grid);cursor:pointer}
+.vlist li:first-child{border-top:0}.vlist li:hover{background:var(--accent-soft)}
+.vlist b{display:block;font-weight:600}.vlist small{display:block;color:var(--muted);font-size:12px}.vstate{text-align:right}
+.dot{width:12px;height:12px;border-radius:50%;background:#98a2b3;box-shadow:0 0 0 3px #fff,0 0 0 4px var(--line)}
+.dot.route{background:#1f6fcf}.dot.arret{background:#05728f}.dot.signal{background:#dc6803}
+.stamp{color:var(--muted);font-size:13px}
+.vmark{background:none;border:0}.vm{display:grid;place-items:center;width:32px;height:32px;border-radius:50%;font:700 15px/1 Inter,system-ui,sans-serif;color:#fff;box-shadow:0 1px 4px rgba(16,24,40,.35)}
+.vm.route{background:#1f6fcf;border:2px solid #fff}.vm.route svg{width:18px;height:18px;fill:#fff;margin-top:-2px}
+.vm.arret{width:26px;height:26px;border-radius:7px;background:#05728f;border:2px solid #fff;margin:3px}.vm.signal{width:26px;height:26px;background:#dc6803;border:2px solid #fff;margin:3px}
+.maplegend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 16px;border-top:1px solid var(--line);font-size:12.5px;color:var(--ink-2)}
+.maplegend span{display:inline-flex;align-items:center;gap:6px}.maplegend i{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;font:700 11px/1 Inter,system-ui,sans-serif;font-style:normal;color:#fff}
+.maplegend i.arret{background:#05728f}.maplegend i.signal{background:#dc6803;border-radius:50%}.maplegend svg{width:18px;height:18px;padding:3px;border-radius:50%;background:#1f6fcf;fill:#fff;transform:rotate(45deg)}
+@media (max-width:560px){#carte{height:420px}.vlist li{padding:10px 16px}}
 .profile{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;padding:20px}
 .profile .avatar{width:56px;height:56px;font-size:18px}.profile dl{display:grid;grid-template-columns:140px minmax(0,1fr);gap:6px 12px;margin:0}.profile dt{color:var(--muted)}.profile dd{margin:0;font-weight:500}
 @media (max-width:560px){.hub{padding:0 0 16px;grid-template-columns:1fr}.profile dl{grid-template-columns:1fr}}

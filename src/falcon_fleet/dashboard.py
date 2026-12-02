@@ -52,41 +52,115 @@ def number(x: float | None, digits: int = 0) -> str:
     return f"{x:,.{digits}f}".replace(",", " ").replace(".", ",")
 
 
+DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
+KINDS = {"jour": "Jour", "semaine": "Semaine", "mois": "Mois"}
+
+
+def _short_month_name(d: date) -> str:
+    name = MONTHS[d.month - 1]
+    return name if len(name) <= 5 else (name[:4] if name.startswith(("janv", "févr", "juil", "sept")) else name[:3]) + "."
+
+
 @dataclass(frozen=True)
 class Month:
+    """Période d'analyse du tableau de bord : un mois (par défaut), une semaine (lundi à dimanche) ou un
+    jour. Le nom est resté « Month » pour la compatibilité ; `kind` dit laquelle."""
     start: date
     end: date  # inclus
+    kind: str = "mois"
 
     @property
     def key(self) -> str:
+        if self.kind == "jour":
+            return f"{self.start:%Y-%m-%d}"
+        if self.kind == "semaine":
+            y, w, _ = self.start.isocalendar()
+            return f"{y}-S{w:02d}"
         return f"{self.start:%Y-%m}"
 
     @property
     def label(self) -> str:
+        if self.kind == "jour":
+            return f"{DAYS[self.start.weekday()]} {self.start.day} {MONTHS[self.start.month - 1]} {self.start.year}"
+        if self.kind == "semaine":
+            s, e = self.start, self.end
+            first = f"{s.day} {_short_month_name(s)}" if s.month != e.month else str(s.day)
+            return f"semaine du {first} au {e.day} {_short_month_name(e)} {e.year}"
         return f"{MONTHS[self.start.month - 1]} {self.start.year}"
 
     @property
+    def nav(self) -> str:
+        """Libellé court des boutons précédent / suivant."""
+        if self.kind == "jour":
+            return f"{DAYS[self.start.weekday()][:3]}. {self.start.day} {_short_month_name(self.start)}"
+        if self.kind == "semaine":
+            return f"semaine {self.start.isocalendar()[1]}"
+        return self.label
+
+    @property
+    def short(self) -> str:
+        """Libellé d'axe des graphiques et des comparaisons (« nov. », « S48 », « mar. 1 »)."""
+        if self.kind == "jour":
+            return f"{DAYS[self.start.weekday()][:3]}. {self.start.day}"
+        if self.kind == "semaine":
+            return f"S{self.start.isocalendar()[1]}"
+        return _short_month_name(self.start)
+
+    @property
+    def noun(self) -> str:
+        return {"jour": "du jour", "semaine": "de la semaine"}.get(self.kind, "du mois")
+
+    @property
+    def trend_len(self) -> int:
+        return {"jour": 7, "semaine": 8}.get(self.kind, 6)
+
+    @property
+    def trend_unit(self) -> str:
+        return {"jour": "derniers jours", "semaine": "dernières semaines"}.get(self.kind, "derniers mois")
+
+    @property
     def previous(self) -> "Month":
-        return Month.of(self.start - timedelta(days=1))
+        return Month.of(self.start - timedelta(days=1), self.kind)
 
     @property
     def next(self) -> "Month":
-        return Month.of(self.end + timedelta(days=1))
+        return Month.of(self.end + timedelta(days=1), self.kind)
+
+    def switch(self, kind: str, today: date) -> str:
+        """Clé de la période de type `kind` qui contient cette période (ou aujourd'hui si elle est en cours)."""
+        return Month.of(min(self.end, today), kind).key
 
     @classmethod
-    def of(cls, d: date) -> "Month":
+    def of(cls, d: date, kind: str = "mois") -> "Month":
+        if kind == "jour":
+            return cls(d, d, "jour")
+        if kind == "semaine":
+            start = d - timedelta(days=d.weekday())
+            return cls(start, start + timedelta(days=6), "semaine")
         start = d.replace(day=1)
         nxt = (start + timedelta(days=32)).replace(day=1)
         return cls(start, nxt - timedelta(days=1))
 
     @classmethod
     def parse(cls, raw: str | None, today: date) -> "Month":
-        """« 2026-11 » ; une valeur absente, illisible ou future donne le mois en cours."""
-        m = re.fullmatch(r"(\d{4})-(\d{2})", raw or "")
-        if m and 1 <= int(m[2]) <= 12 and 2000 <= int(m[1]):
-            month = cls.of(date(int(m[1]), int(m[2]), 1))
-            if month.start <= today:
-                return month
+        """« 2026-11 » (mois), « 2026-S48 » (semaine ISO) ou « 2026-11-30 » (jour) ; une valeur absente,
+        illisible ou future donne le mois en cours."""
+        raw = raw or ""
+        period = None
+        try:
+            if m := re.fullmatch(r"(\d{4})-(\d{2})", raw):
+                if 1 <= int(m[2]) <= 12 and 2000 <= int(m[1]):
+                    period = cls.of(date(int(m[1]), int(m[2]), 1))
+            elif m := re.fullmatch(r"(\d{4})-S(\d{1,2})", raw):
+                if 2000 <= int(m[1]):
+                    period = cls.of(date.fromisocalendar(int(m[1]), int(m[2]), 1), "semaine")
+            elif m := re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", raw):
+                if 2000 <= int(m[1]):
+                    period = cls.of(date(int(m[1]), int(m[2]), int(m[3])), "jour")
+        except ValueError:
+            period = None
+        if period is not None and period.start <= today:
+            return period
         return cls.of(today)
 
 
@@ -252,8 +326,7 @@ def consumption_of(fills: list[dict]) -> tuple[float | None, float]:
 
 
 def short_month(m: "Month") -> str:
-    name = m.label.split()[0]
-    return name if len(name) <= 5 else (name[:4] if name.startswith(("janv", "févr", "juil", "sept")) else name[:3]) + "."
+    return m.short
 
 
 def trend_of(history: list[dict], month: "Month", months: int, group_of: dict) -> list[TrendPoint]:
@@ -278,14 +351,14 @@ def trend_of(history: list[dict], month: "Month", months: int, group_of: dict) -
             if km:
                 km_total += km
                 used_total += used
-        label = short_month(m) + (f" {m.start:%y}" if m.start.month == 1 else "")
+        label = short_month(m) + (f" {m.start:%y}" if m.kind == "mois" and m.start.month == 1 else "")
         out.append(TrendPoint(label, groups, sum(groups.values()),
                               100 * used_total / km_total if km_total else None))
     return out
 
 
 def _delta(current: float, previous: float | None, month: "Month") -> tuple[str | None, str]:
-    """Évolution d'un montant par rapport au mois précédent (une hausse de dépenses est signalée)."""
+    """Évolution d'un montant par rapport à la période précédente (une hausse de dépenses est signalée)."""
     if previous is None:
         return None, "muted"
     label = short_month(month.previous)
@@ -301,7 +374,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
                    documents: list, plans: list, expenses: list[dict], pending: list[dict],
                    incidents: list[dict], balances: dict, driver_names: dict,
                    previous: list[dict] | None = None, history: list[dict] | None = None,
-                   history_months: int = 6) -> Overview:
+                   history_months: int | None = None) -> Overview:
     o = Overview(month=month, today=today)
     active = [v for v in vehicles if v["active"]]
     labels = {v["id"]: v["label"] for v in vehicles}
@@ -510,7 +583,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
     renew = len(soon) + len(expired)
     plural = lambda n: "s" if n > 1 else ""  # noqa: E731
     o.kpis = [
-        Kpi("Dépenses du mois", fcfa(total), f"{len(counted)} pièce{plural(len(counted))} comptée"
+        Kpi(f"Dépenses {month.noun}", fcfa(total), f"{len(counted)} pièce{plural(len(counted))} comptée"
             f"{plural(len(counted))}", "depenses", "", *_delta(total, prev_total, month)),
         Kpi("Carburant", fcfa(fuel_cost), f"{number(liters)} L achetés", "consommation", "",
             *_delta(fuel_cost, prev_fuel, month)),
@@ -536,7 +609,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
     o.month_groups = [(key, name, group_totals[key]) for key, name, _ in GROUPS]
     o.fleet_l_100km = 100 * fleet_used / fleet_km if fleet_km else None
     if history is not None:
-        o.trend = trend_of(history, month, history_months, group_of)
+        o.trend = trend_of(history, month, history_months or month.trend_len, group_of)
     with_photo = sum(1 for e in counted if e["receipt_file_key"])
     top = max(raw_bars, key=lambda b: b[1], default=None)
     o.report = [(f"Total {month.label}", fcfa(total), "dépenses enregistrées ou validées")]
