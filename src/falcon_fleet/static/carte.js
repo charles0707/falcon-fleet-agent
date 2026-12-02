@@ -5,11 +5,11 @@
   var box = document.getElementById("carte");
   if (!box || !window.L) { return; }
   var map = L.map(box, { zoomControl: true, attributionControl: true }).setView([5.345, -4.024], 11);
-  var plan = L.tileLayer(box.dataset.tiles, { maxZoom: 19, attribution: box.dataset.attribution }).addTo(map);
+  var plan = L.tileLayer(box.dataset.tiles, { maxZoom: 19, attribution: box.dataset.attribution, referrerPolicy: "strict-origin-when-cross-origin" }).addTo(map);
   if (box.dataset.satellite) {
-    var sat = L.tileLayer(box.dataset.satellite, { maxZoom: 19, attribution: box.dataset.satelliteAttribution });
+    var sat = L.tileLayer(box.dataset.satellite, { maxZoom: 19, attribution: box.dataset.satelliteAttribution, referrerPolicy: "strict-origin-when-cross-origin" });
     var satellite = box.dataset.satelliteLabels
-      ? L.layerGroup([sat, L.tileLayer(box.dataset.satelliteLabels, { maxZoom: 19 })]) : sat;
+      ? L.layerGroup([sat, L.tileLayer(box.dataset.satelliteLabels, { maxZoom: 19, referrerPolicy: "strict-origin-when-cross-origin" })]) : sat;
     var Switch = L.Control.extend({
       options: { position: "topright" },
       onAdd: function () {

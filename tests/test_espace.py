@@ -523,6 +523,8 @@ def test_carte_en_direct(espace, pg):
     assert "B-1" not in page.text
     csp = page.headers["content-security-policy"]
     assert "script-src 'self'" in csp and "https://tile.openstreetmap.org" in csp and "unsafe-eval" not in csp
+    assert page.headers["referrer-policy"] == "strict-origin-when-cross-origin"   # exigé par OpenStreetMap
+    assert client.get("/espace/espace-a").headers["referrer-policy"] == "no-referrer"
     assert "https://server.arcgisonline.com" in csp and 'data-satellite="https://server.arcgisonline.com' in page.text
     # Seules les unités du client sont demandées à Wialon ; les positions sont gardées 20 s.
     data = client.get("/espace/espace-a/carte.json").json()
