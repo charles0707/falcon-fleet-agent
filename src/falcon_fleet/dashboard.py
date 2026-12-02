@@ -512,23 +512,23 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
     o.kpis = [
         Kpi("Dépenses du mois", fcfa(total), f"{len(counted)} pièce{plural(len(counted))} comptée"
             f"{plural(len(counted))}", "depenses", "", *_delta(total, prev_total, month)),
-        Kpi("Carburant", fcfa(fuel_cost), f"{number(liters)} L achetés", "#consommation", "",
+        Kpi("Carburant", fcfa(fuel_cost), f"{number(liters)} L achetés", "consommation", "",
             *_delta(fuel_cost, prev_fuel, month)),
         Kpi("Consommation", f"{number(100 * fleet_used / fleet_km, 1)} L/100" if fleet_km else "—",
             (f"{over_count} véhicule{plural(over_count)} au-dessus de la référence" if over_count
              else "aucun écart au-dessus du seuil") if fleet_km else "il faut deux pleins avec compteur",
-            "#consommation", "warning" if over_count else ("good" if fleet_km else "")),
+            "consommation", "warning" if over_count else ("good" if fleet_km else "")),
         Kpi("Documents", str(renew),
             "à renouveler sous 30 jours" + "".join(x for x in (f" · {len(expired)} expiré{plural(len(expired))}"
                                                                if expired else "",
                                                                f" · {len(under7)} sous 7 j" if under7 else "") if x),
-            "#echeances", "critical" if (expired or under7) else ("warning" if soon else "good")),
+            "echeances", "critical" if (expired or under7) else ("warning" if soon else "good")),
         Kpi("Avances", fcfa(total_remaining),
             f"à justifier · {open_adv} chauffeur{plural(open_adv)}" + (f", {late_adv} en retard" if late_adv else ""),
-            "#avances", "warning" if late_adv else ""),
+            "avances", "warning" if late_adv else ""),
         Kpi("À traiter", str(len(o.queue)),
             f"{urgent} urgente{plural(urgent)} · {len(pending)} reçu{plural(len(pending))} à vérifier",
-            "#a-traiter", "critical" if urgent else ("warning" if o.queue else "good")),
+            "alertes", "critical" if urgent else ("warning" if o.queue else "good")),
     ]
     group_totals = {key: 0.0 for key, _, _ in GROUPS}
     for e in counted:

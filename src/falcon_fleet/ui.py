@@ -249,6 +249,12 @@ section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{pad
 .me button:hover{background:var(--accent-soft);color:var(--accent)}
 .panel-head h2{color:var(--accent)}
 @media (max-width:900px){.side{border-right:0;border-bottom:1px solid var(--line)}.side nav a.on{box-shadow:none}}
+/* sous-rubriques du tableau de bord : retrait sous « Tableau de bord », trait de rappel à gauche */
+.subitems{display:flex;flex-direction:column;gap:1px;margin:2px 0 6px 22px;padding-left:8px;border-left:1px solid var(--line)}
+.side nav a.sub{padding:5px 10px;font-size:13px;font-weight:500;color:var(--ink-2)}
+.side nav a.sub.on,.side nav a.sub.on:hover{background:#e8f1fc;color:#1f6fcf;font-weight:600;box-shadow:inset 3px 0 0 #1f6fcf}
+.queue.mini li{grid-template-columns:84px minmax(0,1fr);padding:7px 20px}
+@media (max-width:900px){.subitems{display:contents}.side nav a.sub{font-size:13px}.side nav a.sub.on,.side nav a.sub.on:hover{box-shadow:inset 0 -2px 0 #1f6fcf}}
 """
 
 

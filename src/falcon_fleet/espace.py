@@ -84,7 +84,8 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 {% else %}<small>Entreprise</small><strong>{{ t.name }}</strong>{% endif %}</div>
 <div class="navlabel">Pilotage</div>
 <nav aria-label="Menu">
-<a href="{{ base }}?mois={{ mois }}" class="{{ 'on' if page == 'home' }}">{{ icon('overview') }}Vue d'ensemble</a>
+<a href="{{ base }}?mois={{ mois }}" class="{{ 'on' if page == 'home' and view == 'synthese' }}">{{ icon('overview') }}Tableau de bord</a>
+<div class="subitems">{% for key, label in [('alertes', 'Alertes'), ('parc', 'Parc'), ('consommation', 'Consommation'), ('echeances', 'Échéances'), ('avances', 'Avances'), ('rapport', 'Rapport mensuel')] %}<a href="{{ base }}/{{ key }}?mois={{ mois }}" class="sub {{ 'on' if page == 'home' and view == key }}">{{ label }}</a>{% endfor %}</div>
 <a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' }}">{{ icon('receipt') }}Dépenses et reçus</a>
 {% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' }}">{{ icon('fleet') }}Gestion de la flotte</a>{% endif %}
 <a href="{{ base }}/compte" class="{{ 'on' if page == 'compte' }}">{{ icon('user') }}Mon compte</a>
@@ -117,17 +118,27 @@ ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% blo
 <label>Nouveau mot de passe ({{ min_password }} caractères au moins)<input name="new" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
 <button class="big">Changer le mot de passe</button></form>{% endif %}</section>{% endblock %}"""
 
-HOME = """{% extends "base" %}{% block body %}
-<div class="pagehead"><div><h1>Vue d'ensemble</h1><p>{{ o.month.label|capitalize }} · {{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }}</p></div>
-<div class="months"><a class="btn" href="{{ base }}?mois={{ o.month.previous.key }}">‹ {{ o.month.previous.label }}</a>
-{% if o.month.next.start <= o.today %}<a class="btn" href="{{ base }}?mois={{ o.month.next.key }}">{{ o.month.next.label }} ›</a>{% endif %}
+# Tableau de bord : la synthèse (indicateurs et graphiques) puis une page par sous-rubrique.
+VIEWS = {
+    "synthese": ("Tableau de bord", "synthèse et analyses"),
+    "alertes": ("Alertes", "points à traiter, du plus urgent au moins urgent"),
+    "parc": ("Parc", "véhicules, compteurs, documents et entretiens"),
+    "consommation": ("Consommation", "litres aux 100 km, plein à plein"),
+    "echeances": ("Échéances", "documents et entretiens des 60 prochains jours"),
+    "avances": ("Avances carburant", "rapprochement avec les reçus"),
+    "rapport": ("Rapport mensuel", "coûts du mois et détail par véhicule"),
+}
+
+HOME = """{% extends "base" %}{% block crumb %}{{ titles[view][0] }}{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>{{ titles[view][0] }}</h1><p>{{ o.month.label|capitalize }} · {{ titles[view][1] }}</p></div>
+<div class="months"><a class="btn" href="{{ view_url }}?mois={{ o.month.previous.key }}">‹ {{ o.month.previous.label }}</a>
+{% if o.month.next.start <= o.today %}<a class="btn" href="{{ view_url }}?mois={{ o.month.next.key }}">{{ o.month.next.label }} ›</a>{% endif %}
 <span class="stamp">Données du {{ now }}</span></div></div>
-
-<div class="kpis">{% for k in o.kpis %}<a class="kpi {{ k.tone }}" href="{{ base ~ '/depenses?mois=' ~ mois if k.href == 'depenses' else k.href }}"><span class="label">{{ k.label }}</span><span class="value">{{ k.value }}</span>
+{% set crit = o.queue|selectattr('level', 'equalto', 'critical')|list|length %}
+{% if view == 'synthese' %}
+<div class="kpis">{% for k in o.kpis %}<a class="kpi {{ k.tone }}" href="{{ base }}/{{ k.href }}?mois={{ mois }}"><span class="label">{{ k.label }}</span><span class="value">{{ k.value }}</span>
 <span class="sub">{{ k.sub }}</span>{% if k.delta %}<span class="delta {{ k.delta_tone }}">{{ k.delta }}</span>{% endif %}</a>{% endfor %}</div>
-<nav class="subnav sticky" aria-label="Sections"><a href="#analyses">Analyses</a><a href="#a-traiter">À traiter</a><a href="#parc">Parc</a><a href="#depenses">Dépenses</a><a href="#consommation">Consommation</a><a href="#echeances">Échéances</a><a href="#avances">Avances</a><a href="#rapport">Rapport mensuel</a></nav>
 
-{% set crit = o.queue|selectattr('level', 'equalto', 'critical')|list|length %}{% set shown = 5 %}
 <div class="grid21" id="analyses">
 <section class="panel"><div class="panel-head"><h2>Évolution des dépenses</h2><span>{{ o.trend|length }} derniers mois · FCFA</span></div>
 {% if o.trend|sum(attribute='total') %}<div class="legend">{% for key, name, _ in groups %}<span><i style="background:var(--s-{{ key }})"></i>{{ name }}</span>{% endfor %}</div>
@@ -139,37 +150,6 @@ HOME = """{% extends "base" %}{% block body %}
 {% else %}<p class="empty">Aucune dépense comptée en {{ o.month.label }}.</p>{% endif %}</section>
 </div>
 
-<section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{% if crit %}<span class="chip critical">{{ crit }} urgent{{ 's' if crit > 1 }}</span> {% endif %}{{ o.queue|length }} point{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
-{% if o.queue %}<ul class="queue">{% for it in o.queue[:shown] %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
-<div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
-<div class="btns">{% if it.expense_id %}{% if it.has_photo %}<a class="btn" href="{{ base }}/pieces/{{ it.expense_id }}" target="_blank" rel="noopener">Voir la photo</a>{% endif %}
-{% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
-<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}
-{% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
-<a class="btn" href="{{ base }}/gestion#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
-{% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
-{% if it.document %}<a class="btn primary" href="{{ base }}/gestion?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}#documents">Saisir le nouveau document</a>{% endif %}
-{% if it.driver_id %}<a class="btn" href="{{ base }}/gestion?chauffeur={{ it.driver_id }}#avances">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
-{% if o.queue|length > shown %}<details class="more"><summary>Voir les {{ o.queue|length - shown }} autres points</summary><ul class="queue">{% for it in o.queue[shown:] %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
-<div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
-<div class="btns">{% if it.expense_id %}{% if it.has_photo %}<a class="btn" href="{{ base }}/pieces/{{ it.expense_id }}" target="_blank" rel="noopener">Voir la photo</a>{% endif %}
-{% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
-<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}
-{% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
-<a class="btn" href="{{ base }}/gestion#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
-{% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
-{% if it.document %}<a class="btn primary" href="{{ base }}/gestion?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}#documents">Saisir le nouveau document</a>{% endif %}
-{% if it.driver_id %}<a class="btn" href="{{ base }}/gestion?chauffeur={{ it.driver_id }}#avances">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul></details>{% endif %}
-{% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
-
-<section class="panel" id="parc"><div class="panel-head"><h2>Parc</h2><span>{{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }} actif{{ 's' if o.fleet|length > 1 }} · {{ o.vehicles_with_driver }} avec chauffeur</span></div>
-<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Compteur (km)</th><th class="num">Km du mois</th><th>Prochain document</th><th>Entretien</th><th class="num">Dépenses du mois</th></tr></thead><tbody>
-{% for v in o.fleet %}<tr><td><b>{{ v.label }}</b>{% if v.plate and v.plate not in v.label %}<br><small class="m">{{ v.plate }}</small>{% endif %}</td><td>{{ v.drivers }}</td>
-<td class="num">{{ v.odometer }}{% if v.odometer_detail %}<br><small class="m">{{ v.odometer_detail }}</small>{% endif %}</td><td class="num">{{ v.km_month }}</td>
-<td>{{ v.next_doc }} <span class="chip {{ v.doc_level }}">{{ v.doc_chip }}</span></td><td>{{ v.maintenance }} <span class="chip {{ v.maint_level }}">{{ v.maint_chip }}</span></td>
-<td class="num">{{ fcfa(v.spent) if v.spent else '—' }}</td></tr>{% endfor %}</tbody></table></div>
-<p class="note">Km du mois : écart entre le premier et le dernier plein du mois dont le reçu porte le compteur.</p></section>
-
 <div class="grid2">
 <section class="panel" id="depenses"><div class="panel-head"><h2>Dépenses du mois par véhicule</h2><span>FCFA · enregistrées ou validées</span></div>
 {% if o.bars %}<div class="legend">{% for key, name, _ in groups %}<span><i style="background:var(--s-{{ key }})"></i>{{ name }}</span>{% endfor %}</div>
@@ -179,13 +159,42 @@ HOME = """{% extends "base" %}{% block body %}
 <div class="axis"><span></span><div style="width:80%"><span>0</span><span>{{ number(o.scale_max / 2) }}</span><span>{{ number(o.scale_max) }}</span></div></div>
 {% else %}<p class="empty">Aucune dépense comptée en {{ o.month.label }}.</p>{% endif %}
 <p class="note"><a href="{{ base }}/depenses?mois={{ mois }}">Voir le détail des dépenses et des reçus</a></p></section>
-
 <section class="panel" id="tendance-conso"><div class="panel-head"><h2>Consommation de la flotte</h2><span>L/100 km · {{ o.trend|length }} derniers mois</span></div>
 {% if o.trend|selectattr('l_100km')|list %}<div class="chartbox">{{ charts.line(trend_l100, label="Consommation moyenne de la flotte en litres aux 100 km, par mois", unit="L/100 km") }}</div>
 <p class="note">Moyenne de la flotte pondérée par les kilomètres, calculée plein à plein sur les reçus portant le compteur.</p>
 {% else %}<p class="empty">Pas encore assez de pleins avec compteur pour tracer la consommation.</p>{% endif %}</section>
 </div>
 
+<div class="grid2">
+<section class="panel"><div class="panel-head"><h2>Alertes prioritaires</h2><span>{% if crit %}<span class="chip critical">{{ crit }} urgent{{ 's' if crit > 1 }}</span> {% endif %}<a href="{{ base }}/alertes">Voir les {{ o.queue|length }} alertes</a></span></div>
+{% if o.queue %}<ul class="queue mini">{% for it in o.queue[:4] %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span><div class="txt"><b>{{ it.title }}</b></div></li>{% endfor %}</ul>
+{% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
+<section class="panel"><div class="panel-head"><h2>Consommation par véhicule</h2><span><a href="{{ base }}/consommation?mois={{ mois }}">Voir le détail</a></span></div>
+{% if o.consumption %}{% if o.consumption|selectattr('l_100km')|list %}<div class="chartbox narrow">{{ charts.hbars(cons_rows, label="Consommation de chaque véhicule comparée à sa référence") }}</div>
+<p class="note">Barre : consommation du mois (rouge si elle dépasse le seuil d'alerte). Trait noir : référence du véhicule.</p>{% endif %}{% else %}<p class="empty">Aucun plein de carburant en {{ o.month.label }}.</p>{% endif %}</section>
+</div>
+{% elif view == 'alertes' %}
+<section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{% if crit %}<span class="chip critical">{{ crit }} urgent{{ 's' if crit > 1 }}</span> {% endif %}{{ o.queue|length }} point{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
+{% if o.queue %}<ul class="queue">{% for it in o.queue %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
+<div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
+<div class="btns">{% if it.expense_id %}{% if it.has_photo %}<a class="btn" href="{{ base }}/pieces/{{ it.expense_id }}" target="_blank" rel="noopener">Voir la photo</a>{% endif %}
+{% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
+<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}
+{% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
+<a class="btn" href="{{ base }}/gestion#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
+{% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
+{% if it.document %}<a class="btn primary" href="{{ base }}/gestion?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}#documents">Saisir le nouveau document</a>{% endif %}
+{% if it.driver_id %}<a class="btn" href="{{ base }}/gestion?chauffeur={{ it.driver_id }}#avances">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
+{% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
+{% elif view == 'parc' %}
+<section class="panel" id="parc"><div class="panel-head"><h2>Parc</h2><span>{{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }} actif{{ 's' if o.fleet|length > 1 }} · {{ o.vehicles_with_driver }} avec chauffeur</span></div>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Compteur (km)</th><th class="num">Km du mois</th><th>Prochain document</th><th>Entretien</th><th class="num">Dépenses du mois</th></tr></thead><tbody>
+{% for v in o.fleet %}<tr><td><b>{{ v.label }}</b>{% if v.plate and v.plate not in v.label %}<br><small class="m">{{ v.plate }}</small>{% endif %}</td><td>{{ v.drivers }}</td>
+<td class="num">{{ v.odometer }}{% if v.odometer_detail %}<br><small class="m">{{ v.odometer_detail }}</small>{% endif %}</td><td class="num">{{ v.km_month }}</td>
+<td>{{ v.next_doc }} <span class="chip {{ v.doc_level }}">{{ v.doc_chip }}</span></td><td>{{ v.maintenance }} <span class="chip {{ v.maint_level }}">{{ v.maint_chip }}</span></td>
+<td class="num">{{ fcfa(v.spent) if v.spent else '—' }}</td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Km du mois : écart entre le premier et le dernier plein du mois dont le reçu porte le compteur.</p></section>
+{% elif view == 'consommation' %}
 <section class="panel" id="consommation"><div class="panel-head"><h2>Consommation par véhicule</h2><span>{{ o.month.label }} · L/100 km, plein à plein</span></div>
 {% if o.consumption %}{% if o.consumption|selectattr('l_100km')|list %}<div class="chartbox narrow">{{ charts.hbars(cons_rows, label="Consommation de chaque véhicule comparée à sa référence") }}</div>
 <p class="note">Barre : consommation du mois (rouge si elle dépasse le seuil d'alerte). Trait noir : référence du véhicule.</p>{% endif %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th class="num">Litres</th><th class="num">Km</th><th class="num">L/100 km</th><th class="num">Référence</th><th class="num">Écart</th></tr></thead><tbody>
@@ -193,22 +202,33 @@ HOME = """{% extends "base" %}{% block body %}
 <td class="num">{% if c.gap is not none %}<span class="chip {{ 'critical' if c.over else 'good' }}">{{ '⚠ ' if c.over }}{{ '+' if c.gap >= 0 }}{{ (c.gap * 100)|round|int }} %</span>{% else %}—{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucun plein de carburant en {{ o.month.label }}.</p>{% endif %}
 <p class="note">Il faut au moins deux pleins portant le compteur pour calculer une consommation. Alerte au-delà de {{ gap_pct }} % au-dessus de la référence du véhicule.</p></section>
-
-<div class="grid2">
+<section class="panel" id="tendance-conso"><div class="panel-head"><h2>Consommation de la flotte</h2><span>L/100 km · {{ o.trend|length }} derniers mois</span></div>
+{% if o.trend|selectattr('l_100km')|list %}<div class="chartbox">{{ charts.line(trend_l100, label="Consommation moyenne de la flotte en litres aux 100 km, par mois", unit="L/100 km") }}</div>
+<p class="note">Moyenne de la flotte pondérée par les kilomètres, calculée plein à plein sur les reçus portant le compteur.</p>
+{% else %}<p class="empty">Pas encore assez de pleins avec compteur pour tracer la consommation.</p>{% endif %}</section>
+{% elif view == 'echeances' %}
 <section class="panel" id="echeances"><div class="panel-head"><h2>Échéances des 60 prochains jours</h2><span>documents et entretiens</span></div>
 {% if o.deadlines %}<ul class="timeline">{% for d in o.deadlines %}<li><span class="d">{{ d.when }}</span><span><b>{{ d.vehicle }}</b><br><small class="m">{{ d.what }}</small></span><span class="chip {{ d.level }}">{{ d.chip }}</span></li>{% endfor %}</ul>
 {% else %}<p class="empty">Aucune échéance dans les 60 prochains jours.</p>{% endif %}</section>
-
+{% elif view == 'avances' %}
 <section class="panel" id="avances"><div class="panel-head"><h2>Avances carburant</h2><span>rapprochement avec les reçus</span></div>
 {% if o.advances %}<div class="tablewrap"><table><thead><tr><th>Chauffeur</th><th class="num">Avancé</th><th class="num">Justifié</th><th class="num">Reste</th><th>Plus ancienne ouverte</th></tr></thead><tbody>
 {% for a in o.advances %}<tr><td>{{ a.driver }}</td><td class="num">{{ fcfa(a.advanced) }}</td><td class="num">{{ fcfa(a.justified) }}</td><td class="num"><b>{{ fcfa(a.remaining) }}</b></td>
 <td>{{ a.oldest }}{% if a.late %} <span class="chip warning">en retard</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucune avance en cours.</p>{% endif %}
 <p class="note">Les reçus de carburant enregistrés ou validés justifient les avances, la plus ancienne d'abord.</p></section>
-</div>
-
+{% elif view == 'rapport' %}
 <section class="panel" id="rapport"><div class="panel-head"><h2>Rapport mensuel des coûts · {{ o.month.label }}</h2><span><a href="{{ base }}/depenses.csv?mois={{ mois }}">Télécharger le détail (Excel, CSV)</a></span></div>
 <div class="report">{% for r in o.report %}<div><small>{{ r[0] }}</small><b>{{ r[1] }}</b><small>{{ r[2] }}</small></div>{% endfor %}</div></section>
+<section class="panel" id="depenses"><div class="panel-head"><h2>Dépenses du mois par véhicule</h2><span>FCFA · enregistrées ou validées</span></div>
+{% if o.bars %}<div class="legend">{% for key, name, _ in groups %}<span><i style="background:var(--s-{{ key }})"></i>{{ name }}</span>{% endfor %}</div>
+<div class="bars" role="img" aria-label="Dépenses du mois par véhicule et par catégorie (détail dans le tableau Dépenses et reçus)">{% for b in o.bars %}<div class="bar"><span class="name" title="{{ b.label }}">{{ b.label }}</span>
+<div class="track"><div class="fill" style="width:{{ '%.2f'|format(b.total / o.scale_max * 100 * 0.8) }}%">{% for key, name, amount, pct in b.parts %}<span style="flex:{{ '%.4f'|format(amount) }};background:var(--s-{{ key }})" title="{{ b.label }} · {{ name }} : {{ fcfa(amount) }}CFA"></span>{% endfor %}</div>
+<span class="total">{{ fcfa(b.total) }}</span></div></div>{% endfor %}</div>
+<div class="axis"><span></span><div style="width:80%"><span>0</span><span>{{ number(o.scale_max / 2) }}</span><span>{{ number(o.scale_max) }}</span></div></div>
+{% else %}<p class="empty">Aucune dépense comptée en {{ o.month.label }}.</p>{% endif %}
+<p class="note"><a href="{{ base }}/depenses?mois={{ mois }}">Voir le détail des dépenses et des reçus</a></p></section>
+{% endif %}
 {% endblock %}"""
 
 EXPENSES = """{% extends "base" %}{% block title %}Dépenses{% endblock %}{% block crumb %}Dépenses et reçus{% endblock %}{% block body %}
@@ -381,8 +401,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
 
     # -- tableau de bord ------------------------------------------------------------------------------
 
-    @r.get("", response_class=HTMLResponse)
-    def home(request: Request, slug: str, mois: str | None = None):
+    def overview(request: Request, slug: str, mois: str | None, view: str):
         t = tenant_or_404(slug)
         user = require(request, t)
         now = datetime.now(t.tz)
@@ -395,12 +414,27 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                            pending=st.pending_expenses(t.id), incidents=st.open_incidents(t.id),
                            balances=st.balances(t.id), driver_names={d["id"]: d["full_name"] for d in drivers},
                            history=st.expenses_between(t.id, _months_back(month, 5).start, month.end))
-        return page("home", request, t, user, page="home", o=o, mois=month.key, groups=GROUPS, charts=charts,
+        return page("home", request, t, user, page="home", view=view, titles=VIEWS,
+                    view_url=f"/espace/{slug}" + (f"/{view}" if view != "synthese" else ""),
+                    o=o, mois=month.key, groups=GROUPS, charts=charts,
                     trend_points=[(p.label, p.groups) for p in o.trend], chart_series=[(k, n) for k, n, _ in GROUPS],
                     month_total=sum(a for _, _, a in o.month_groups),
                     trend_l100=[(p.label, p.l_100km) for p in o.trend],
                     cons_rows=[(c.label, c.l_100km, c.reference, c.over) for c in o.consumption],
                     now=f"{now:%d/%m/%Y à %H h %M}", gap_pct=round(t.rules.fuel_gap_ratio * 100))
+
+    @r.get("", response_class=HTMLResponse)
+    def home(request: Request, slug: str, mois: str | None = None):
+        return overview(request, slug, mois, "synthese")
+
+    def add_view(view: str):
+        def show(request: Request, slug: str, mois: str | None = None):
+            return overview(request, slug, mois, view)
+        r.add_api_route(f"/{view}", show, methods=["GET"], response_class=HTMLResponse, name=f"vue_{view}")
+
+    for view in VIEWS:
+        if view != "synthese":
+            add_view(view)
 
     @r.get("/depenses", response_class=HTMLResponse)
     def expenses(request: Request, slug: str, mois: str | None = None):
@@ -462,7 +496,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         user = require(request, t)
         check_csrf(user, csrf)
         mois = request.query_params.get("mois")
-        back = f"/espace/{slug}/depenses?mois={mois}&" if mois else f"/espace/{slug}?"
+        back = f"/espace/{slug}/depenses?mois={mois}&" if mois else f"/espace/{slug}/alertes?"
         if user["role"] != "gestion":
             raise HTTPException(status_code=403)
         e = st.expense(t.id, expense_id)

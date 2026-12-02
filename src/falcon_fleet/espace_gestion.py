@@ -218,8 +218,8 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
     def back(slug: str, anchor: str, *, ok: str | None = None, err: str | None = None, extra: str = "",
              home: bool = False):
         q = f"ok={ok}" if ok else f"err={err}"
-        if home:  # action lancée depuis la liste « À traiter » de la vue d'ensemble
-            return RedirectResponse(f"/espace/{slug}?{q}#a-traiter", status_code=303)
+        if home:  # action lancée depuis la page Alertes du tableau de bord
+            return RedirectResponse(f"/espace/{slug}/alertes?{q}", status_code=303)
         return RedirectResponse(f"/espace/{slug}/gestion?{q}{extra}#{anchor}", status_code=303)
 
     async def form_of(request: Request) -> dict:
