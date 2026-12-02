@@ -13,7 +13,7 @@ import re
 import secrets
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import hmac
 from typing import Callable
@@ -25,6 +25,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import DictLoader, Environment, select_autoescape
 
 from .admin_store import VEHICLE_FIELDS, AdminStore
+from .maintenance import maintenance_due, maintenance_next_text
 from .runtime import ENV, Runtime
 from .telegram import TelegramClient
 from .vault import Vault, check_password, hash_password
@@ -46,6 +47,8 @@ MESSAGES = {
     "lien": "Nouveau lien d'activation créé. L'ancien téléphone est détaché.",
     "mot_de_passe": "Mot de passe changé.",
     "import": "Import Wialon terminé.",
+    "entretien": "Entretien enregistré.",
+    "entretien_supprime": "Entretien supprimé.",
 }
 ERRORS = {
     "slug": "Identifiant invalide : lettres minuscules, chiffres et tirets (3 à 30 caractères).",
@@ -54,6 +57,8 @@ ERRORS = {
     "wialon": "Jeton Wialon refusé ou groupe introuvable.",
     "wialon_absent": "Enregistrez d'abord le jeton Wialon du client.",
     "champ": "Valeur invalide dans le formulaire.",
+    "entretien": "Entretien incomplet : indiquez l'opération et au moins un intervalle (km ou mois). "
+                 "Dates au format JJ/MM/AAAA.",
     "mot_de_passe": "Mot de passe actuel incorrect, ou nouveau mot de passe trop court (12 caractères au moins).",
     "fuseau": "Fuseau horaire inconnu (exemple : Africa/Abidjan).",
     "telegram_pris": "Ce bot Telegram est déjà utilisé par un autre client : un bot ne peut servir qu'un client.",
@@ -106,7 +111,7 @@ label{display:block;font-size:13px;color:var(--muted)}label input,label select{d
 .flash{padding:10px 12px;border-radius:8px;margin-bottom:14px;border:1px solid var(--line)}
 .flash.ok{color:var(--ok)}.flash.err{color:var(--err)}
 .tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
-.tag.ok{color:var(--ok);border-color:currentColor}.muted{color:var(--muted)}code{font-size:13px;word-break:break-all}
+.tag.ok{color:var(--ok);border-color:currentColor}.tag.err{color:var(--err);border-color:currentColor}.tag.warn{color:#9a5b00;border-color:currentColor}.muted{color:var(--muted)}code{font-size:13px;word-break:break-all}
 </style></head><body>
 {% if admin %}<header><a class="brand" href="/admin">Falcon Fleet · Administration</a><span class="sp"></span>
 <a href="/admin/compte">{{ admin }}</a>
@@ -185,6 +190,29 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <form method="post" action="/admin/clients/{{ t.slug }}/vehicules" class="row" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Ajouter un véhicule<input name="label" required placeholder="2183 LP 01 · L200"></label><button class="ghost">Ajouter</button></form></section>
 
+<section id="entretiens"><h2>Entretiens</h2>
+<p class="muted">Prochaine échéance au premier atteint : kilométrage (dernier fait + intervalle) ou date (dernière fois + nombre de mois). Après une intervention, mettez à jour « dernier fait » : les alertes repartent sur le nouveau cycle.</p>
+<div class="scroll"><table>
+<tr><th>Véhicule</th><th>Opération</th><th>Tous les (km)</th><th>Tous les (mois)</th><th>Dernier fait (km)</th><th>Dernier fait (date)</th><th>Prochaine échéance</th><th>Statut</th><th></th></tr>
+{% for m in plans %}{% set f = 'm-' ~ m.id %}<tr>
+<td>{{ m.label }}</td>
+<td><input form="{{ f }}" name="operation" value="{{ m.operation }}" class="m"></td>
+<td><input form="{{ f }}" name="interval_km" value="{{ m.interval_km or '' }}" class="s" inputmode="numeric"></td>
+<td><input form="{{ f }}" name="interval_months" value="{{ m.interval_months or '' }}" class="s" inputmode="numeric"></td>
+<td><input form="{{ f }}" name="last_done_km" value="{{ fmt(m.last_done_km) }}" class="s" inputmode="numeric"></td>
+<td><input form="{{ f }}" name="last_done_on" value="{{ m.last_done_on.strftime('%d/%m/%Y') if m.last_done_on else '' }}" class="m" placeholder="JJ/MM/AAAA"></td>
+<td>{{ m.next }}</td><td><span class="tag {{ m.tag }}">{{ m.status }}</span></td>
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/entretiens/{{ m.id }}" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Enregistrer</button>
+<button class="ghost" formaction="/admin/clients/{{ t.slug }}/entretiens/{{ m.id }}/supprimer">Supprimer</button></form></td></tr>{% endfor %}</table></div>
+<form method="post" action="/admin/clients/{{ t.slug }}/entretiens" class="grid" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Véhicule<select name="vehicle_id" required>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
+<label>Opération<input name="operation" required value="Vidange"></label>
+<label>Tous les (km)<input name="interval_km" inputmode="numeric" placeholder="5000"></label>
+<label>Tous les (mois)<input name="interval_months" inputmode="numeric" placeholder="6"></label>
+<label>Dernier fait à (km)<input name="last_done_km" inputmode="numeric"></label>
+<label>Dernier fait le<input name="last_done_on" placeholder="JJ/MM/AAAA"></label>
+<button class="ghost">Ajouter</button></form></section>
+
 <section id="chauffeurs"><h2>Chauffeurs</h2><div class="scroll"><table>
 <tr><th>Nom</th><th>Véhicule</th><th>Telegram</th><th>Actif</th><th></th></tr>
 {% for d in drivers %}{% set f = 'd-' ~ d.id %}<tr>
@@ -231,6 +259,43 @@ def _num(raw: str | None, kind=float):
     if value < 0:
         raise ValueError(raw)
     return value
+
+
+def _date(raw: str | None) -> date | None:
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    m = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})", raw)
+    if m:
+        return date(int(m[3]), int(m[2]), int(m[1]))
+    return date.fromisoformat(raw)  # ValueError si illisible
+
+
+def _plan_values(form) -> dict:
+    """Champs d'un plan d'entretien ; ValueError si incomplet ou invalide."""
+    values = {
+        "operation": str(form.get("operation", "")).strip(),
+        "interval_km": _num(str(form.get("interval_km", "")), int),
+        "interval_months": _num(str(form.get("interval_months", "")), int),
+        "last_done_km": _num(str(form.get("last_done_km", ""))),
+        "last_done_on": _date(str(form.get("last_done_on", ""))),
+    }
+    if not values["operation"] or not (values["interval_km"] or values["interval_months"]):
+        raise ValueError("entretien incomplet")
+    for key in ("interval_km", "interval_months"):
+        if values[key] == 0:
+            raise ValueError(key)
+    return values
+
+
+def _plan_row(m: dict, today: date, rules) -> dict:
+    due = maintenance_due(interval_km=m["interval_km"], interval_months=m["interval_months"],
+                          last_done_km=float(m["last_done_km"]) if m["last_done_km"] is not None else None,
+                          last_done_on=m["last_done_on"],
+                          current_km=float(m["odometer_km"]) if m["odometer_km"] is not None else None,
+                          today=today, rules=rules)
+    return {**m, "next": maintenance_next_text(due) or "—", "status": due.status.value,
+            "tag": {"OK": "ok", "À PLANIFIER": "warn", "EN RETARD": "err"}.get(due.status.value, "")}
 
 
 def build_router(deps: AdminDeps) -> APIRouter:
@@ -397,7 +462,8 @@ def build_router(deps: AdminDeps) -> APIRouter:
                     fuel_gap=_fmt(round(rules.fuel_gap_ratio * 100, 1)),
                     price_tol=_fmt(round(rules.fuel_price_tolerance_ratio * 100, 1)),
                     advance_days=rules.advance_justify_days, controls=CONTROLS,
-                    vehicles=st.vehicle_rows(t.id), drivers=st.driver_rows(t.id))
+                    vehicles=st.vehicle_rows(t.id), drivers=st.driver_rows(t.id),
+                    plans=[_plan_row(m, datetime.now(t.tz).date(), rules) for m in st.maintenance_rows(t.id)])
 
     @r.post("/clients/{slug}/parametres")
     def save_settings(request: Request, slug: str, csrf: str = Form(""), name: str = Form(...),
@@ -560,6 +626,49 @@ def build_router(deps: AdminDeps) -> APIRouter:
             log.exception("Véhicule non enregistré (%s)", slug)
             return back(slug, err="champ", anchor="#vehicules")
         return back(slug, ok="vehicule", anchor="#vehicules")
+
+    # -- entretiens -------------------------------------------------------------------------------------
+
+    @r.post("/clients/{slug}/entretiens")
+    async def add_maintenance(request: Request, slug: str):
+        s = require(request)
+        form = await request.form()
+        check_csrf(s, form.get("csrf", ""))
+        t, _ = tenant_or_404(slug)
+        vehicle = _vehicle(str(form.get("vehicle_id", "")))
+        try:
+            values = _plan_values(form)
+        except ValueError:
+            return back(slug, err="entretien", anchor="#entretiens")
+        if vehicle is None:
+            return back(slug, err="entretien", anchor="#entretiens")
+        try:
+            st.add_maintenance(t.id, vehicle, values)
+        except Exception:
+            log.exception("Entretien non enregistré (%s)", slug)
+            return back(slug, err="entretien", anchor="#entretiens")
+        return back(slug, ok="entretien", anchor="#entretiens")
+
+    @r.post("/clients/{slug}/entretiens/{plan_id}")
+    async def update_maintenance(request: Request, slug: str, plan_id: UUID):
+        s = require(request)
+        form = await request.form()
+        check_csrf(s, form.get("csrf", ""))
+        t, _ = tenant_or_404(slug)
+        try:
+            values = _plan_values(form)
+        except ValueError:
+            return back(slug, err="entretien", anchor="#entretiens")
+        st.update_maintenance(t.id, plan_id, values)
+        return back(slug, ok="entretien", anchor="#entretiens")
+
+    @r.post("/clients/{slug}/entretiens/{plan_id}/supprimer")
+    def delete_maintenance(request: Request, slug: str, plan_id: UUID, csrf: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        st.delete_maintenance(t.id, plan_id)
+        return back(slug, ok="entretien_supprime", anchor="#entretiens")
 
     # -- chauffeurs ---------------------------------------------------------------------------------------
 

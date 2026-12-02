@@ -62,3 +62,17 @@ def maintenance_due(
     else:
         status = MaintenanceStatus.OK
     return MaintenanceDue(due_km, due_on, km_left, days, status)
+
+
+def maintenance_next_text(due: MaintenanceDue) -> str:
+    """« à 175 000 km (dans 2 300 km) ou le 15/03/2027 », vide si rien n'est calculable."""
+    parts = []
+    if due.due_km is not None:
+        part = f"à {due.due_km:,.0f} km".replace(",", " ")
+        if due.km_left is not None:
+            gap = f"{abs(due.km_left):,.0f} km".replace(",", " ")
+            part += f" (dépassé de {gap})" if due.km_left < 0 else f" (dans {gap})"
+        parts.append(part)
+    if due.due_on is not None:
+        parts.append(f"le {due.due_on:%d/%m/%Y}")
+    return " ou ".join(parts)
