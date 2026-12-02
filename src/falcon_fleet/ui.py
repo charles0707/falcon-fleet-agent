@@ -123,6 +123,7 @@ a.kpi:hover::after{color:var(--accent)}
 .kpis.compact .value{font-size:22px}
 .kpi.on{border-color:var(--accent);outline:1px solid var(--accent);outline-offset:-1px}
 .kpi.on .label{color:var(--accent);font-weight:600}
+form.validate{display:inline-flex;gap:6px;align-items:center}form.validate select{font:inherit;font-size:12.5px;max-width:170px;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--surface)}
 .grid21{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:20px}
 @media (max-width:1100px){.grid21{grid-template-columns:minmax(0,1fr)}}
 .chartbox svg.chart{display:block;width:100%;height:auto;max-height:300px}

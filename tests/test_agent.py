@@ -416,3 +416,23 @@ def test_lecture_en_echec_comptee(world):
     agent, tg = activated(world, Refusing())
     agent.handle(tenant, msg(photo="f1"))
     assert [u["ok"] for u in store.ai_usage] == [False]
+
+
+def test_recu_classe_sur_le_vehicule_de_la_plaque_lue(world):
+    """Véhicule partagé : le chauffeur fait le plein d'un autre véhicule du client, le reçu va sur celui-ci."""
+    store, tenant, vehicle, driver = world
+    other = store.add_vehicle(tenant, "5120 KM 01 · HILUX", plate="5120 KM 01", odometer_km=90_000)
+    agent, tg = activated(world, FakeReader(plate_seen="5120-KM-01"))
+    agent.handle(tenant, msg(photo="f1"))
+    expense = store.expenses[0][2]
+    assert expense.vehicle_id == other.id and expense.status == "enregistre"
+    assert "HILUX" in tg.texts(DRIVER_CHAT)[0]
+    assert any(a["action"] == "vehicule_par_plaque" and a["entity_id"] == other.id for a in store.audit_log)
+
+
+def test_plaque_illisible_garde_le_vehicule_affecte(world):
+    store, tenant, vehicle, _ = world
+    store.add_vehicle(tenant, "5120 KM 01 · HILUX", plate="5120 KM 01")
+    agent, tg = activated(world, FakeReader(plate_seen="51"))
+    agent.handle(tenant, msg(photo="f1"))
+    assert store.expenses[0][2].vehicle_id == vehicle.id

@@ -260,6 +260,7 @@ class Agent:
                  ex.doc_type or "", ex.confidence, ex.missing_required())
         rules = tenant.rules
         sure = ex.confidence >= rules.min_extraction_confidence and not ex.missing_required()
+        vehicle = self._vehicle_by_plate(tenant, driver, vehicle, ex)
 
         if ex.kind in CATEGORY_BY_KIND:
             return self._expense(tenant, driver, vehicle, msg, ex, key, sure, hashlib.sha256(content).hexdigest())
@@ -304,6 +305,23 @@ class Agent:
         else:
             text = f"{stage} % du quota de lectures de photos du mois utilisés : {used} sur {quota}."
         self.notify_referents(tenant, text)
+
+    def _vehicle_by_plate(self, tenant: Tenant, driver: Driver, vehicle, ex: Extraction):
+        """Véhicule partagé ou remplacement : la plaque lue sur la pièce désigne le véhicule, quand elle
+        correspond à un véhicule actif de la flotte ; sinon on garde le véhicule affecté au chauffeur."""
+        seen = _norm(ex.plate_seen or "")
+        if len(seen) < 5 or (vehicle and vehicle.plate and _norm(vehicle.plate) == seen):
+            return vehicle
+        matches = [v for v in self.store.list_vehicles(tenant.id)
+                   if (v.plate and _norm(v.plate) == seen) or (not v.plate and _norm(v.label).startswith(seen))]
+        if len(matches) != 1 or (vehicle and matches[0].id == vehicle.id):
+            return vehicle
+        found = matches[0]
+        self.store.audit(tenant.id, "agent", "vehicule_par_plaque", "vehicle", found.id,
+                         {"chauffeur": driver.full_name, "affecte": vehicle.label if vehicle else None,
+                          "plaque": ex.plate_seen})
+        log.info("Pièce de %s rattachée à %s d'après la plaque lue (%s)", driver.full_name, found.label, ex.plate_seen)
+        return found
 
     def _ask_back(self, ex: Extraction) -> str:
         missing = [FIELD_LABELS.get(f, f) for f in (ex.missing_required() or ex.unreadable_fields)]

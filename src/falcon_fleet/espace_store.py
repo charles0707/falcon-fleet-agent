@@ -31,6 +31,16 @@ EXPENSE_COLUMNS = """e.id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.
 
 
 class EspaceStore(PostgresStore):
+
+    def set_expense_vehicle(self, tenant_id: UUID, expense_id: UUID, vehicle_id: UUID) -> bool:
+        """Rattache un reçu encore « à vérifier » à un autre véhicule actif du même client (RLS : un véhicule
+        d'un autre client est invisible ici, donc refusé)."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""UPDATE expenses SET vehicle_id = %s
+                                WHERE id = %s AND status = 'a_verifier'
+                                  AND EXISTS (SELECT 1 FROM vehicles WHERE id = %s AND active) RETURNING id""",
+                             (vehicle_id, expense_id, vehicle_id)).fetchone() is not None
+
     # -- comptes ---------------------------------------------------------------------------------------
 
     def find_user(self, tenant_id: UUID, email: str) -> dict | None:

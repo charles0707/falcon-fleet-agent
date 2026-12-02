@@ -244,6 +244,11 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
 <td class="num">{% if c.gap is not none %}<span class="chip {{ 'critical' if c.over else 'good' }}">{{ '⚠ ' if c.over }}{{ '+' if c.gap >= 0 }}{{ (c.gap * 100)|round|int }} %</span>{% else %}—{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucun plein de carburant en {{ o.month.label }}.</p>{% endif %}
 <p class="note">Il faut au moins deux pleins portant le compteur pour calculer une consommation. Alerte au-delà de {{ gap_pct }} % au-dessus de la référence du véhicule.</p></section>
+{% set shared = o.consumption|selectattr('drivers')|list %}{% if shared %}<section class="panel" id="conso-chauffeurs"><div class="panel-head"><h2>Véhicules à plusieurs chauffeurs</h2><span>{{ o.month.label }} · L/100 km par chauffeur</span></div>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Km</th><th class="num">Litres</th><th class="num">L/100 km</th><th class="num">Référence</th></tr></thead><tbody>
+{% for c in shared %}{% for name, km, liters, l100 in c.drivers %}<tr><td>{{ c.label if loop.first }}</td><td>{{ name }}</td><td class="num">{{ number(km) }}</td><td class="num">{{ number(liters) }}</td>
+<td class="num">{% if l100 is not none and c.reference and l100 > c.reference * (1 + gap_pct / 100) %}<span class="chip critical">⚠ {{ number(l100, 1) }}</span>{% else %}{{ number(l100, 1) }}{% endif %}</td><td class="num">{{ number(c.reference, 1) }}</td></tr>{% endfor %}{% endfor %}</tbody></table></div>
+<p class="note">Chaque trajet entre deux pleins est compté au chauffeur qui a fait le plein suivant : c'est lui qui a roulé avec ce carburant.</p></section>{% endif %}
 <section class="panel" id="tendance-conso"><div class="panel-head"><h2>Consommation de la flotte</h2><span>L/100 km · {{ o.trend|length }} {{ o.month.trend_unit }}</span></div>
 {% if o.trend|selectattr('l_100km')|list %}<div class="chartbox">{{ charts.line(trend_l100, label="Consommation moyenne de la flotte en litres aux 100 km, par période", unit="L/100 km") }}</div>
 <p class="note">Moyenne de la flotte pondérée par les kilomètres, calculée plein à plein sur les reçus portant le compteur.</p>
@@ -304,7 +309,9 @@ EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %
 <td class="num">{{ fcfa(e.amount) }}</td><td class="num">{{ number(e.liters, 1) if e.liters else '—' }}</td><td class="num">{{ number(e.odometer) if e.odometer else '—' }}</td><td>{{ e.vendor or '—' }}</td>
 <td><span class="chip {{ status_level[e.status] }}">{{ statuses[e.status] }}</span></td><td class="wrap-text"><small>{{ e.controls or '—' }}</small></td>
 <td><div class="btns">{% if e.receipt_file_key %}<a class="btn" href="{{ base }}/pieces/{{ e.id }}" target="_blank" rel="noopener">Photo</a>{% endif %}
-{% if e.status == 'a_verifier' and user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ e.id }}/valider?mois={{ month.key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
+{% if e.status == 'a_verifier' and user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ e.id }}/valider?mois={{ month.key }}" class="validate"><input type="hidden" name="csrf" value="{{ csrf }}">
+<select name="vehicule" aria-label="Véhicule du reçu" title="Corrigez le véhicule si le reçu concerne un autre véhicule">{% if not e.vehicle_id %}<option value="">Véhicule ?</option>{% endif %}{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == e.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select>
+<button class="btn primary">Valider</button></form>
 <form method="post" action="{{ base }}/depenses/{{ e.id }}/rejeter?mois={{ month.key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}</div></td></tr>{% endfor %}</tbody>
 {% if not filtre %}<tfoot><tr><td colspan="4">Total compté (enregistré ou validé)</td><td class="num">{{ fcfa(total) }}</td><td class="num">{{ number(liters) }}</td><td colspan="5"></td></tr></tfoot>{% endif %}</table></div>
 {% else %}<p class="empty">Aucune pièce {{ 'dans cette rubrique ' if filtre }}en {{ month.label }}.</p>{% endif %}
@@ -537,7 +544,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                     rows=rows, shown=shown, filtre=filtre, groups=groups, counted=len(counted), pending=len(pending),
                     pending_amount=sum(e["amount"] or 0 for e in pending), total=sum(e["amount"] or 0 for e in counted),
                     liters=sum(e["liters"] or 0 for e in counted if e["category"] == "carburant"),
-                    categories=CATEGORY_LABELS, statuses=STATUS_LABELS, status_level=STATUS_LEVEL)
+                    categories=CATEGORY_LABELS, statuses=STATUS_LABELS, status_level=STATUS_LEVEL,
+                    vehicles=st.vehicle_rows(t.id))
 
     @r.get("/depenses.csv")
     def expenses_csv(request: Request, slug: str, mois: str | None = None):
@@ -581,7 +589,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                                                                       "frame-ancestors 'none'; sandbox",
                                  "Content-Disposition": "inline"})
 
-    def review(request: Request, slug: str, expense_id: UUID, csrf: str, accept: bool):
+    def review(request: Request, slug: str, expense_id: UUID, csrf: str, accept: bool, vehicle: str = ""):
         t = tenant_or_404(slug)
         user = require(request, t)
         check_csrf(user, csrf)
@@ -591,6 +599,16 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             raise HTTPException(status_code=403)
         e = st.expense(t.id, expense_id)
         status = "valide" if accept else "rejete"
+        if accept and e is not None and vehicle and vehicle != str(e["vehicle_id"] or ""):
+            # Véhicule partagé ou remplacement : le référent rattache le reçu au bon véhicule avant de valider.
+            try:
+                new_vehicle = UUID(vehicle)
+            except ValueError:
+                return RedirectResponse(back + "err=deja_traite", status_code=303)
+            if not st.set_expense_vehicle(t.id, expense_id, new_vehicle):
+                return RedirectResponse(back + "err=deja_traite", status_code=303)
+            st.audit(t.id, user["actor"], "depense_vehicule", "expense", expense_id,
+                     {"avant": str(e["vehicle_id"] or ""), "apres": vehicle})
         if e is None or not st.set_expense_status(t.id, expense_id, status):
             return RedirectResponse(back + "err=deja_traite", status_code=303)
         st.audit(t.id, user["actor"], f"depense_{status}", "expense", expense_id, None)
@@ -610,8 +628,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                                                telemetry=deps.telemetry, cache=deps.map_cache))
 
     @r.post("/depenses/{expense_id}/valider")
-    def accept(request: Request, slug: str, expense_id: UUID, csrf: str = Form("")):
-        return review(request, slug, expense_id, csrf, True)
+    def accept(request: Request, slug: str, expense_id: UUID, csrf: str = Form(""), vehicule: str = Form("")):
+        return review(request, slug, expense_id, csrf, True, vehicule)
 
     @r.post("/depenses/{expense_id}/rejeter")
     def reject(request: Request, slug: str, expense_id: UUID, csrf: str = Form("")):
