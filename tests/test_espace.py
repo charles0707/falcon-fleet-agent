@@ -158,11 +158,18 @@ def test_connexion_et_tableau_de_bord(espace):
     assert "8,6" in conso and "+23 %" in conso                        # 43 L / 500 km contre 7 L/100 km
     for view in ("echeances", "avances", "rapport"):
         assert client.get(f"/espace/espace-a/{view}").status_code == 200
+    # Chaque sous-rubrique ouvre sur sa rangée d'indicateurs.
+    for view, label in (("alertes", "Reçus à vérifier"), ("parc", "Véhicules actifs"), ("consommation", "Moyenne de la flotte"),
+                        ("echeances", "Urgentes"), ("avances", "Reste à justifier")):
+        page = client.get(f"/espace/espace-a/{view}").text
+        assert 'class="kpis compact stats"' in page and label in page, view
+    assert '<span class="label">Reçus à vérifier</span><span class="value">1</span>' in alertes
     # Consultation seule : pas de bouton de validation.
     assert "/valider" not in html and "/valider" not in alertes
     dep = client.get("/espace/espace-a/depenses").text
     assert "Total compté" in dep and "À vérifier" in dep
     a_verifier = client.get("/espace/espace-a/depenses?filtre=a_verifier").text
+    assert 'warning on" href="/espace/espace-a/depenses?mois=' in a_verifier   # filtre actif mis en avant
     assert "1 pièce · à vérifier" in a_verifier and "Capacité du réservoir" in a_verifier
     assert "Capacité du réservoir" not in client.get("/espace/espace-a/depenses?filtre=rejete").text
     assert "Profil" in client.get("/espace/espace-a/compte").text
@@ -585,3 +592,45 @@ def test_quota_de_lectures_visible_dans_l_espace(espace, pg):
     assert "reste <strong>1</strong>" in page
     other = connect(app, "espace-b", "direction@b.example")
     assert "Lectures de photos" not in other.get("/espace/espace-b").text
+
+
+def test_validation_corrige_le_vehicule(espace, pg):
+    app, ids, _ = espace
+    a, b = ids["espace-a"], ids["espace-b"]
+    with psycopg.connect(pg[0]) as c:
+        v2 = c.execute("SELECT id FROM vehicles WHERE tenant_id = %s AND label = 'SUZUKI'", (a,)).fetchone()[0]
+        vb = c.execute("INSERT INTO vehicles (tenant_id, label) VALUES (%s, 'B-1') RETURNING id", (b,)).fetchone()[0]
+    g = connect(app, "espace-a", "referent@a.example")
+    csrf = csrf_of(g, "espace-a")
+    page = g.get("/espace/espace-a/depenses").text
+    assert 'class="validate"' in page and 'name="vehicule"' in page and "SUZUKI" in page
+    # un véhicule d'un autre client est refusé, la dépense reste à vérifier
+    r = g.post(f"/espace/espace-a/depenses/{ids['pending']}/valider", data={"csrf": csrf, "vehicule": str(vb)},
+               follow_redirects=False)
+    assert r.headers["location"].endswith("err=deja_traite")
+    g.post(f"/espace/espace-a/depenses/{ids['pending']}/valider", data={"csrf": csrf, "vehicule": "pas-un-id"})
+    with psycopg.connect(pg[0]) as c:
+        assert c.execute("SELECT status FROM expenses WHERE id = %s", (ids["pending"],)).fetchone()[0] == "a_verifier"
+    g.post(f"/espace/espace-a/depenses/{ids['pending']}/valider", data={"csrf": csrf, "vehicule": str(v2)})
+    with psycopg.connect(pg[0]) as c:
+        assert c.execute("SELECT vehicle_id, status FROM expenses WHERE id = %s",
+                         (ids["pending"],)).fetchone() == (v2, "valide")
+        assert c.execute("SELECT count(*) FROM audit_log WHERE action = 'depense_vehicule'").fetchone()[0] == 1
+
+
+def test_consommation_par_chauffeur():
+    from uuid import uuid4
+
+    from falcon_fleet.dashboard import consumption_by_driver
+
+    d1, d2 = uuid4(), uuid4()
+
+    def fill(day, km, liters, driver):
+        return {"spent_on": date(2026, 12, day), "created_at": datetime(2026, 12, day), "odometer_km": km,
+                "liters": liters, "driver_id": driver}
+
+    names = {d1: "Bruno", d2: "Serge"}
+    fills = [fill(1, 10000, 40, d1), fill(5, 10500, 40, d2), fill(9, 11000, 60, d1), fill(12, 11400, 32, d2)]
+    rows = consumption_by_driver(fills, names)
+    assert rows == [("Bruno", 500.0, 60.0, 12.0), ("Serge", 900.0, 72.0, 8.0)]
+    assert consumption_by_driver([fill(1, 10000, 40, d1), fill(5, 10500, 40, d1)], names) == []

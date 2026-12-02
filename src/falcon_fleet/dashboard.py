@@ -212,6 +212,8 @@ class Consumption:
     reference: float | None
     gap: float | None
     over: bool
+    # (chauffeur, km, litres, L/100 km) quand plusieurs chauffeurs ont fait le plein du véhicule
+    drivers: list[tuple[str, float, float, float | None]] = field(default_factory=list)
 
 
 @dataclass
@@ -323,6 +325,25 @@ def consumption_of(fills: list[dict]) -> tuple[float | None, float]:
     if km <= 0:
         return None, 0.0
     return km, sum(float(f["liters"]) for f in with_km[1:])
+
+
+def consumption_by_driver(fills: list[dict], driver_names: dict) -> list[tuple[str, float, float, float | None]]:
+    """Consommation par chauffeur sur un même véhicule : chaque intervalle plein à plein est compté
+    au chauffeur qui a fait le plein de clôture (il a roulé avec le carburant de l'intervalle)."""
+    with_km = sorted((f for f in fills if f["odometer_km"] is not None and f["liters"]),
+                     key=lambda f: (float(f["odometer_km"]), _expense_day(f)))
+    sums: dict = {}
+    for prev, cur in zip(with_km, with_km[1:]):
+        km = float(cur["odometer_km"]) - float(prev["odometer_km"])
+        if km <= 0:
+            continue
+        name = driver_names.get(cur.get("driver_id"), "Chauffeur inconnu")
+        k, l = sums.get(name, (0.0, 0.0))
+        sums[name] = (k + km, l + float(cur["liters"]))
+    if len({f.get("driver_id") for f in fills}) < 2:
+        return []
+    return sorted(((n, k, l, 100 * l / k if k else None) for n, (k, l) in sums.items()),
+                  key=lambda r: -(r[3] or 0))
 
 
 def short_month(m: "Month") -> str:
@@ -515,7 +536,8 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
         l100 = 100 * used / km if km else None
         gap = (l100 - ref) / ref if (l100 is not None and ref) else None
         o.consumption.append(Consumption(v["label"], sum(_f(e["liters"]) or 0 for e in fills), km, l100, ref, gap,
-                                         gap is not None and gap > rules.fuel_gap_ratio))
+                                         gap is not None and gap > rules.fuel_gap_ratio,
+                                         consumption_by_driver(fills, driver_names)))
         if gap is not None and gap > rules.fuel_gap_ratio:
             over_count += 1
             o.queue.append(Item("warning", "Écart", f"{v['label']} consomme {number(l100, 1)} L/100 km, soit "
