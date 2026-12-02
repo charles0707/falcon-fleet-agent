@@ -143,16 +143,23 @@ def test_connexion_et_tableau_de_bord(espace):
 
     client = connect(app, "espace-a", "direction@a.example")
     html = client.get("/espace/espace-a").text
-    assert "Transports A" in html and "4868 LL 01 · DOKKER" in html
-    assert "visite technique expire dans 5 jours" in html          # échéance J-7
-    assert "SUZUKI : vidange en retard" in html                      # 72 225 km > 71 900 km
-    assert "Capacité du réservoir : 90 L pour un réservoir de 50 L" in html   # reçu à vérifier
-    assert "Batterie à plat" in html                                # incident ouvert
-    assert "KOUAKOU BRUNO : 27 400 F d&#39;avance carburant à justifier" in html  # 100 000 − 72 600
-    assert "8,6" in html and "+23 %" in html                          # 43 L / 500 km contre 7 L/100 km
-    assert "72 600 F" in html                                    # total compté (sans le reçu à vérifier)
+    # Le tableau de bord ne garde que la synthèse ; le détail est dans les sous-rubriques.
+    assert "Transports A" in html and "72 600 F" in html             # total compté (sans le reçu à vérifier)
+    assert "Alertes prioritaires" in html and "/espace/espace-a/alertes" in html
+    assert "Saisir le nouveau document" not in html
+    alertes = client.get("/espace/espace-a/alertes").text
+    assert "visite technique expire dans 5 jours" in alertes        # échéance J-7
+    assert "SUZUKI : vidange en retard" in alertes                    # 72 225 km > 71 900 km
+    assert "Capacité du réservoir : 90 L pour un réservoir de 50 L" in alertes  # reçu à vérifier
+    assert "Batterie à plat" in alertes                              # incident ouvert
+    assert "KOUAKOU BRUNO : 27 400 F d&#39;avance carburant à justifier" in alertes  # 100 000 − 72 600
+    assert "4868 LL 01 · DOKKER" in client.get("/espace/espace-a/parc").text
+    conso = client.get("/espace/espace-a/consommation").text
+    assert "8,6" in conso and "+23 %" in conso                        # 43 L / 500 km contre 7 L/100 km
+    for view in ("echeances", "avances", "rapport"):
+        assert client.get(f"/espace/espace-a/{view}").status_code == 200
     # Consultation seule : pas de bouton de validation.
-    assert "/valider" not in html
+    assert "/valider" not in html and "/valider" not in alertes
     assert client.get("/espace/espace-a/depenses").status_code == 200
 
     # Le cookie d'un client n'ouvre pas l'espace d'un autre.
@@ -185,7 +192,7 @@ def test_validation_des_recus(espace, pg):
     assert gestion.post(f"/espace/espace-a/depenses/{ids['pending']}/rejeter", data={"csrf": "faux"}).status_code == 403
     r = gestion.post(f"/espace/espace-a/depenses/{ids['pending']}/rejeter", data={"csrf": csrf},
                      follow_redirects=False)
-    assert r.headers["location"] == "/espace/espace-a?ok=rejete"
+    assert r.headers["location"] == "/espace/espace-a/alertes?ok=rejete"
     assert sent and sent[0][1] == 501 and "30 000 FCFA" in sent[0][2].replace(" ", " ")
     r = gestion.post(f"/espace/espace-a/depenses/{ids['pending']}/valider", data={"csrf": csrf},
                      follow_redirects=False)
@@ -276,7 +283,7 @@ def test_gestion_du_parc_par_le_client(espace, pg):
         incident = c.execute("SELECT id FROM incidents WHERE tenant_id = %s", (a,)).fetchone()[0]
         d1 = c.execute("SELECT id FROM drivers WHERE tenant_id = %s", (a,)).fetchone()[0]
     g = connect(app, "espace-a", "referent@a.example")
-    home = g.get("/espace/espace-a").text
+    home = g.get("/espace/espace-a/alertes").text
     assert "Fait aujourd'hui" in home and "Saisir le nouveau document" in home and ">Clore<" in home
     page, csrf = gestion_csrf(g)
     assert "KOUAKOU BRUNO" in page.text and "Batterie à plat" in page.text
@@ -287,17 +294,17 @@ def test_gestion_du_parc_par_le_client(espace, pg):
                                                          "doc_type": "visite_technique", "expires_on": nouvelle.isoformat()},
                follow_redirects=False)
     assert "ok=document" in r.headers["location"]
-    assert "visite technique expire dans 5 jours" not in g.get("/espace/espace-a").text
+    assert "visite technique expire dans 5 jours" not in g.get("/espace/espace-a/alertes").text
 
-    # Entretien fait depuis la vue d'ensemble : retour sur la vue d'ensemble, plus en retard.
+    # Entretien fait depuis la page Alertes : retour sur cette page, plus en retard.
     r = g.post(f"/espace/espace-a/gestion/entretiens/{plan}/fait", data={"csrf": csrf, "retour": "accueil"},
                follow_redirects=False)
-    assert r.headers["location"] == "/espace/espace-a?ok=entretien_fait#a-traiter"
-    assert "SUZUKI : vidange en retard" not in g.get("/espace/espace-a").text
+    assert r.headers["location"] == "/espace/espace-a/alertes?ok=entretien_fait"
+    assert "SUZUKI : vidange en retard" not in g.get("/espace/espace-a/alertes").text
 
     # Incident clos avec son coût.
     g.post(f"/espace/espace-a/gestion/incidents/{incident}/clore", data={"csrf": csrf, "cost": "45 000"})
-    assert "Batterie à plat" not in g.get("/espace/espace-a").text
+    assert "Batterie à plat" not in g.get("/espace/espace-a/alertes").text
 
     # Avance : le chauffeur est invité à confirmer, comme avec /avance.
     r = g.post("/espace/espace-a/gestion/avances", data={"csrf": csrf, "driver_id": str(d1), "amount": "50 000",
