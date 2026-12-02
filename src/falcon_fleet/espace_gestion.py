@@ -58,8 +58,8 @@ ERRORS = {
     "bot": "Le bot Telegram de votre flotte n'est pas encore configuré : contactez FALCON.",
 }
 
-GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block body %}
-<div class="pagehead"><h1>Gestion de la flotte</h1><p>Tout se règle ici ; les chauffeurs continuent d'utiliser l'assistant Telegram.</p></div>
+GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block crumb %}Gestion de la flotte{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>Gestion de la flotte</h1><p>Documents, entretiens, chauffeurs, avances et accès. Les chauffeurs continuent d'utiliser l'assistant Telegram.</p></div></div>
 <nav class="subnav" aria-label="Rubriques"><a href="#documents">Documents</a><a href="#entretiens">Entretiens</a><a href="#chauffeurs">Chauffeurs</a>
 <a href="#avances">Avances</a><a href="#incidents">Incidents</a><a href="#vehicules">Véhicules</a><a href="#equipe">Équipe et alertes</a></nav>
 
@@ -152,18 +152,6 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <button class="btn primary">Donner l'accès</button></form>
 <p class="note">Consultation : voit le tableau de bord ; sur Telegram, reçoit les alertes importantes (documents à moins de 7 jours ou expirés). Gestion : tient la flotte ici et reçoit toutes les alertes et les reçus à vérifier.</p></section>
 {% endblock %}"""
-
-CSS = """
-.subnav{display:flex;gap:6px;flex-wrap:wrap}.subnav a{font-size:13px;text-decoration:none;padding:4px 10px;border:1px solid var(--line);border-radius:99px;color:var(--ink);background:var(--surface)}
-.formrow{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.formrow label{flex:1 1 170px}
-.formrow select,.formrow input,form.inline input,td select,td input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin-top:4px;max-width:100%}
-.formrow select{display:block;width:100%}td input,td select,form.inline input{margin:0;display:inline-block;width:auto}
-td input.km,form.inline input.km{width:150px}td input.s{width:80px}
-form.inline{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0}
-details summary{cursor:pointer;color:var(--accent);font-weight:600}details[open] summary{margin-bottom:10px}
-.callout{background:var(--surface-2);border-radius:10px;padding:12px 14px}.callout p{margin:4px 0 8px}
-code{font-size:12px;word-break:break-all;white-space:normal}
-"""
 
 
 def _num(raw: str | None, kind=float):
