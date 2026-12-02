@@ -38,6 +38,7 @@ log = logging.getLogger("falcon_fleet")
 
 COOKIE = "falcon_espace"
 SESSION_TTL_S = 12 * 3600
+ADMIN_SESSION_TTL_S = 8 * 3600
 MAX_FAILURES, LOCK_S, MAX_TRACKED = 5, 15 * 60, 10_000
 MIN_PASSWORD = 12
 ROLES = {"lecture": "Consultation", "gestion": "Gestion"}
@@ -156,6 +157,8 @@ input{display:block;width:100%;margin-top:4px;font:inherit;color:var(--ink);back
 button.big{font:inherit;font-weight:600;border:0;border-radius:8px;padding:9px 14px;background:var(--accent);color:var(--surface);cursor:pointer}
 .narrow{max-width:400px;width:100%;margin:40px auto}
 {{ gestion_css|safe }}
+.switch{display:flex;gap:6px;align-items:center;margin:0}.switch select{font:inherit;font-size:13px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:4px 6px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
 @media (max-width:560px){.queue li{grid-template-columns:1fr}.btns{justify-content:flex-start}.timeline li{grid-template-columns:80px 1fr}.timeline li .chip{grid-column:2}}
 </style></head><body>
 {% if user %}<header class="topbar"><div class="topbar-in">
@@ -165,7 +168,9 @@ button.big{font:inherit;font-weight:600;border:0;border-radius:8px;padding:9px 1
 <a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' }}">Dépenses et reçus</a>
 {% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' }}">Gestion</a>{% endif %}
 <a href="{{ base }}/compte" class="{{ 'on' if page == 'compte' }}">Mon compte</a></nav>
-<div class="who"><span>{{ t.name }} · {{ user.full_name }}</span>
+<div class="who">{% if user.falcon %}<span class="chip info">Compte FALCON</span>
+<form method="get" action="/admin/espace" class="switch"><label class="sr">Client</label><select name="client" aria-label="Changer de client">{% for c in clients %}<option value="{{ c.slug }}" {{ 'selected' if c.slug == t.slug }}>{{ c.name }}</option>{% endfor %}</select><button class="btn">Ouvrir</button></form>
+<a class="btn" href="/admin">Administration</a>{% else %}<span>{{ t.name }} · {{ user.full_name }}</span>{% endif %}
 <form method="post" action="{{ base }}/deconnexion" style="margin:0"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Se déconnecter</button></form></div>
 </div></header>{% endif %}
 <div class="wrap">{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
@@ -180,12 +185,13 @@ LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block 
 <p class="note">Accès fourni par FALCON. Mot de passe oublié : contactez votre interlocuteur FALCON.</p></section>{% endblock %}"""
 
 ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block body %}
-<section class="panel narrow"><h1>Mon compte</h1>
+<section class="panel narrow"><h1>Mon compte</h1>{% if user.falcon %}
+<p>Vous consultez cet espace avec votre compte FALCON. Votre mot de passe se change dans <a href="/admin/compte">l'administration</a>.</p></section>{% else %}
 <p class="m" style="margin:0">{{ user.full_name }} · {{ user.email }} · {{ roles[user.role] }}</p>
 <form method="post" action="{{ base }}/compte" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Mot de passe actuel{% if user.must_change_password %} (provisoire){% endif %}<input name="current" type="password" autocomplete="current-password" required></label>
 <label>Nouveau mot de passe ({{ min_password }} caractères au moins)<input name="new" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
-<button class="big">Changer le mot de passe</button></form></section>{% endblock %}"""
+<button class="big">Changer le mot de passe</button></form></section>{% endif %}{% endblock %}"""
 
 HOME = """{% extends "base" %}{% block body %}
 <div class="pagehead"><h1>Vue d'ensemble · {{ o.month.label }}</h1>
@@ -310,6 +316,17 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         token = request.cookies.get(COOKIE)
         data = deps.vault.unsign(token) or {}
         user = None
+        if data.get("tid") == str(t.id) and data.get("aid"):
+            # Compte FALCON : ouvre l'espace de n'importe quel client depuis /admin, avec les droits Gestion.
+            try:
+                admin = st.admin_user(UUID(data["aid"]))
+            except ValueError:
+                admin = None
+            if admin and hmac.compare_digest(admin_fingerprint(deps.vault, admin), str(data.get("pv", ""))):
+                return {"id": None, "email": admin["email"], "full_name": "FALCON", "role": "gestion",
+                        "must_change_password": False, "telegram_chat_id": None, "telegram_link_code": None,
+                        "falcon": True, "actor": f"admin:{admin['email']}", "token": token}
+            raise HTTPException(status_code=303, headers={"Location": "/admin/login"})
         if data.get("tid") == str(t.id):
             try:
                 user = st.get_user(t.id, UUID(data["uid"]))
@@ -319,7 +336,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             raise HTTPException(status_code=303, headers={"Location": f"/espace/{t.slug}/connexion"})
         if user["must_change_password"] and not allow_provisional:
             raise HTTPException(status_code=303, headers={"Location": f"/espace/{t.slug}/compte?err=provisoire"})
-        return {**user, "token": token}
+        return {**user, "falcon": False, "actor": f"client:{user['email']}", "token": token}
 
     def check_csrf(user: dict, token: str) -> None:
         if not secrets.compare_digest(deps.vault.csrf(user["token"]), token or ""):
@@ -330,7 +347,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             t=t, user=user, base=f"/espace/{t.slug}", csrf=user and deps.vault.csrf(user["token"]),
             ok=ALL_MESSAGES.get(request.query_params.get("ok", "")),
             err=ALL_ERRORS.get(request.query_params.get("err", "")), gestion_css=espace_gestion.CSS,
-            fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD, **ctx)
+            fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD,
+            clients=st.list_tenants() if user and user.get("falcon") else [], **ctx)
         return HTMLResponse(html, headers=HEADERS)
 
     def failure_state(key) -> tuple[int, float]:
@@ -380,7 +398,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         t = tenant_or_404(slug)
         user = require(request, t, allow_provisional=True)
         check_csrf(user, csrf)
-        resp = RedirectResponse(f"/espace/{slug}/connexion", status_code=303)
+        resp = RedirectResponse("/admin" if user["falcon"] else f"/espace/{slug}/connexion", status_code=303)
         resp.delete_cookie(COOKIE, path=f"/espace/{slug}")
         return resp
 
@@ -396,11 +414,13 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         t = tenant_or_404(slug)
         user = require(request, t, allow_provisional=True)
         check_csrf(user, csrf)
+        if user["falcon"]:
+            raise HTTPException(status_code=403)
         if not check_password(current, user["password_hash"]) or len(new) < MIN_PASSWORD or new == current:
             return RedirectResponse(f"/espace/{slug}/compte?err=mot_de_passe", status_code=303)
         new_hash = hash_password(new)
         st.set_user_password(t.id, user["id"], new_hash, provisional=False)
-        st.audit(t.id, f"client:{user['email']}", "mot_de_passe", "client_user", user["id"], None)
+        st.audit(t.id, user["actor"], "mot_de_passe", "client_user", user["id"], None)
         resp = RedirectResponse(f"/espace/{slug}?ok=mot_de_passe", status_code=303)
         set_session(resp, t, {**user, "password_hash": new_hash})
         return resp
@@ -454,7 +474,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                         STATUS_LABELS.get(e["status"], e["status"]),
                         "oui" if e["status"] in ("enregistre", "valide") else "non", _cell(e["controls"]),
                         str(e["id"])[:8]])
-        st.audit(t.id, f"client:{user['email']}", "export_depenses", "tenant", t.id, {"mois": month.key})
+        st.audit(t.id, user["actor"], "export_depenses", "tenant", t.id, {"mois": month.key})
         filename = f"depenses-{t.slug}-{month.key}.csv"
         return Response(out.getvalue(), media_type="text/csv; charset=utf-8",
                         headers={**HEADERS, "Content-Disposition": f'attachment; filename="{filename}"'})
@@ -490,7 +510,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         status = "valide" if accept else "rejete"
         if e is None or not st.set_expense_status(t.id, expense_id, status):
             return RedirectResponse(back + "err=deja_traite", status_code=303)
-        st.audit(t.id, f"client:{user['email']}", f"depense_{status}", "expense", expense_id, None)
+        st.audit(t.id, user["actor"], f"depense_{status}", "expense", expense_id, None)
         if not accept and e["telegram_chat_id"] and deps.notify:
             amount = fcfa(float(e["amount_fcfa"])).replace(" F", " FCFA") if e["amount_fcfa"] else "montant inconnu"
             day = e["spent_on"] or e["created_at"].date()
@@ -513,6 +533,37 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         return review(request, slug, expense_id, csrf, False)
 
     return r
+
+
+def admin_fingerprint(vault: Vault, admin: dict) -> str:
+    """Empreinte du mot de passe d'un administrateur FALCON : un changement de mot de passe ferme aussi
+    les espaces clients qu'il a ouverts."""
+    return hmac.new(vault.csrf("espace-admin").encode(), admin["password_hash"].encode(),
+                    hashlib.sha256).hexdigest()[:24]
+
+
+def admin_session(vault: Vault, admin: dict, tenant) -> tuple[str, dict]:
+    """Cookie d'espace client ouvert par un administrateur FALCON (droits Gestion sur ce client)."""
+    token = vault.sign({"aid": str(admin["id"]), "tid": str(tenant.id), "pv": admin_fingerprint(vault, admin)},
+                       ADMIN_SESSION_TTL_S)
+    return COOKIE, {"value": token, "max_age": ADMIN_SESSION_TTL_S, "httponly": True, "samesite": "strict",
+                    "path": f"/espace/{tenant.slug}"}
+
+
+def client_summary(store: EspaceStore, tenant, today) -> dict:
+    """Synthèse d'un client pour la vue « tous les clients » de l'administration."""
+    month = Month.of(today)
+    drivers = store.driver_rows(tenant.id)
+    o = build_overview(today=today, month=month, rules=tenant.rules, vehicles=store.vehicle_rows(tenant.id),
+                       drivers=drivers, documents=store.current_documents(tenant.id),
+                       plans=store.maintenance_plans(tenant.id),
+                       expenses=store.expenses_between(tenant.id, month.start, month.end),
+                       pending=store.pending_expenses(tenant.id), incidents=store.open_incidents(tenant.id),
+                       balances=store.balances(tenant.id), driver_names={d["id"]: d["full_name"] for d in drivers})
+    levels = [it.level for it in o.queue]
+    return {"vehicles": len(o.fleet), "critical": levels.count("critical"), "warning": levels.count("warning"),
+            "pending": sum(1 for it in o.queue if it.expense_id), "spent": o.kpis[1][1], "month": month.label,
+            "top": o.queue[0].title if o.queue else ""}
 
 
 def _cell(value) -> str:

@@ -130,12 +130,12 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <p class="note">Ajout ou retrait d'un véhicule : contactez FALCON (il est relié à sa balise de suivi).</p></section>
 
 <section class="panel" id="equipe"><div class="panel-head"><h2>Équipe et alertes Telegram</h2><span>qui consulte ce tableau de bord, qui reçoit les alertes</span></div>
-<div class="callout"><b>Recevoir les alertes sur mon téléphone</b>
+{% if not user.falcon %}<div class="callout"><b>Recevoir les alertes sur mon téléphone</b>
 {% if user.telegram_chat_id %}<p>Vous les recevez déjà sur Telegram.</p>
 <form method="post" action="{{ base }}/gestion/equipe/telegram/arret"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Ne plus les recevoir</button></form>
 {% elif my_link %}<p>Ouvrez ce lien sur votre téléphone (Telegram installé) : <a href="{{ my_link }}" rel="noopener">{{ my_link }}</a></p>
 {% else %}<p>Un clic, puis ouvrez le lien sur votre téléphone : aucun identifiant à recopier.</p>
-<form method="post" action="{{ base }}/gestion/equipe/telegram"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Créer mon lien</button></form>{% endif %}</div>
+<form method="post" action="{{ base }}/gestion/equipe/telegram"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Créer mon lien</button></form>{% endif %}</div>{% endif %}
 <div class="tablewrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Alertes Telegram</th><th>Dernière connexion</th><th>Actif</th><th>Mot de passe provisoire</th><th></th></tr></thead><tbody>
 {% for u in users %}{% set f = 'u-' ~ u.id %}<tr><td>{{ u.full_name }}</td><td>{{ u.email }}</td>
 <td><select form="{{ f }}" name="role" aria-label="Rôle">{% for k, l in roles.items() %}<option value="{{ k }}" {{ 'selected' if u.role == k }}>{{ l }}</option>{% endfor %}</select></td>
@@ -279,7 +279,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
             raise HTTPException(status_code=404)
         doc_id = st.add_document(t.id, vehicle_id, doc_type=doc_type, number=(f.get("number") or "").strip() or None,
                                  expires_on=expires_on, file_key=None)
-        st.audit(t.id, f"client:{user['email']}", "document_saisi", "vehicle_document", doc_id,
+        st.audit(t.id, user["actor"], "document_saisi", "vehicle_document", doc_id,
                  {"type": doc_type, "echeance": expires_on.isoformat()})
         return back(slug, "documents", ok="document")
 
@@ -294,7 +294,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
             return back(slug, "entretiens", err="champ", home=f.get("retour") == "accueil")
         if st.maintenance_done(t.id, plan_id, km, on) is None:
             raise HTTPException(status_code=404)
-        st.audit(t.id, f"client:{user['email']}", "entretien_fait", "maintenance_plan", plan_id,
+        st.audit(t.id, user["actor"], "entretien_fait", "maintenance_plan", plan_id,
                  {"km": km, "date": on.isoformat()})
         return back(slug, "entretiens", ok="entretien_fait", home=f.get("retour") == "accueil")
 
@@ -315,7 +315,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         if st.get_vehicle(t.id, vehicle_id) is None:
             raise HTTPException(status_code=404)
         plan_id = st.add_maintenance(t.id, vehicle_id, values)
-        st.audit(t.id, f"client:{user['email']}", "entretien_ajoute", "maintenance_plan", plan_id, None)
+        st.audit(t.id, user["actor"], "entretien_ajoute", "maintenance_plan", plan_id, None)
         return back(slug, "entretiens", ok="entretien")
 
     # -- chauffeurs, véhicules ------------------------------------------------------------------------
@@ -331,7 +331,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         if st.active_driver_named(t.id, name):
             return back(slug, "chauffeurs", err="chauffeur_existe")
         st.add_driver(t.id, name, vehicle_id)
-        st.audit(t.id, f"client:{user['email']}", "chauffeur_ajoute", "driver", None, {"nom": name})
+        st.audit(t.id, user["actor"], "chauffeur_ajoute", "driver", None, {"nom": name})
         return back(slug, "chauffeurs", ok="chauffeur")
 
     @r.post("/gestion/chauffeurs/{driver_id}")
@@ -342,7 +342,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         if vehicle_id and st.get_vehicle(t.id, vehicle_id) is None:
             return back(slug, "chauffeurs", err="champ")
         st.update_driver(t.id, driver_id, vehicle_id=vehicle_id, active=f.get("active") == "1")
-        st.audit(t.id, f"client:{user['email']}", "chauffeur_modifie", "driver", driver_id, None)
+        st.audit(t.id, user["actor"], "chauffeur_modifie", "driver", driver_id, None)
         return back(slug, "chauffeurs", ok="chauffeur_modifie")
 
     @r.post("/gestion/chauffeurs/{driver_id}/lien")
@@ -351,7 +351,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         t, user = manager(request, slug, f.get("csrf", ""))
         if not st.new_driver_code(t.id, driver_id):
             return back(slug, "chauffeurs", err="chauffeur_inactif")
-        st.audit(t.id, f"client:{user['email']}", "nouveau_lien", "driver", driver_id, None)
+        st.audit(t.id, user["actor"], "nouveau_lien", "driver", driver_id, None)
         return back(slug, "chauffeurs", ok="lien")
 
     @r.post("/gestion/vehicules/{vehicle_id}")
@@ -368,7 +368,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
                 st.get_vehicle(t.id, vehicle_id) is None:
             return back(slug, "vehicules", err="champ")
         st.update_vehicle(t.id, vehicle_id, values)
-        st.audit(t.id, f"client:{user['email']}", "vehicule_modifie", "vehicle", vehicle_id, None)
+        st.audit(t.id, user["actor"], "vehicule_modifie", "vehicle", vehicle_id, None)
         return back(slug, "vehicules", ok="vehicule")
 
     # -- avances, incidents ------------------------------------------------------------------------------
@@ -387,7 +387,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         if not amount or driver is None or given_on > datetime.now(t.tz).date():
             return back(slug, "avances", err="champ")
         advance_id = st.add_advance(t.id, driver["id"], amount, given_on, method, None)
-        st.audit(t.id, f"client:{user['email']}", "avance_creee", "fuel_advance", advance_id,
+        st.audit(t.id, user["actor"], "avance_creee", "fuel_advance", advance_id,
                  {"montant": amount, "mode": method})
         if driver["telegram_chat_id"] and h.notify:
             text = (f"Le référent a enregistré une avance carburant de {amount:,} FCFA {METHOD_TEXT[method]} le "
@@ -408,7 +408,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         except ValueError:
             return back(slug, "incidents", err="champ", home=f.get("retour") == "accueil")
         if st.close_incident(t.id, incident_id, cost):
-            st.audit(t.id, f"client:{user['email']}", "incident_clos", "incident", incident_id, {"cout": cost})
+            st.audit(t.id, user["actor"], "incident_clos", "incident", incident_id, {"cout": cost})
         return back(slug, "incidents", ok="incident", home=f.get("retour") == "accueil")
 
     # -- équipe et alertes ---------------------------------------------------------------------------------
@@ -423,13 +423,15 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
             return back(slug, "equipe", err="acces")
         if not st.add_user(t.id, email=email, full_name=name, role=role, password_hash=hash_password(password)):
             return back(slug, "equipe", err="acces_existe")
-        st.audit(t.id, f"client:{user['email']}", "acces_cree", "client_user", None, {"email": email, "role": role})
+        st.audit(t.id, user["actor"], "acces_cree", "client_user", None, {"email": email, "role": role})
         return back(slug, "equipe", ok="acces")
 
     @r.post("/gestion/equipe/telegram")
     async def my_telegram(request: Request, slug: str):
         f = await form_of(request)
         t, user = manager(request, slug, f.get("csrf", ""))
+        if user["falcon"]:
+            raise HTTPException(status_code=403)
         if not st.tenant_active(slug).get("telegram_bot_username"):
             return back(slug, "equipe", err="bot")
         st.new_telegram_code(t.id, user["id"])
@@ -439,8 +441,10 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
     async def stop_telegram(request: Request, slug: str):
         f = await form_of(request)
         t, user = manager(request, slug, f.get("csrf", ""))
+        if user["falcon"]:
+            raise HTTPException(status_code=403)
         st.stop_telegram(t.id, user["id"])
-        st.audit(t.id, f"client:{user['email']}", "alertes_telegram_arret", "client_user", user["id"], None)
+        st.audit(t.id, user["actor"], "alertes_telegram_arret", "client_user", user["id"], None)
         return back(slug, "equipe", ok="telegram_arret")
 
     @r.post("/gestion/equipe/{user_id}/telegram")
@@ -464,6 +468,6 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         st.update_user(t.id, user_id, role=role, active=active)
         if password:
             st.set_user_password(t.id, user_id, hash_password(password), provisional=True)
-        st.audit(t.id, f"client:{user['email']}", "acces_modifie", "client_user", user_id,
+        st.audit(t.id, user["actor"], "acces_modifie", "client_user", user_id,
                  {"role": role, "actif": active, "mot_de_passe": bool(password)})
         return back(slug, "equipe", ok="acces_modifie")

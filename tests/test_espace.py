@@ -369,3 +369,61 @@ def test_equipe_et_alertes_telegram(espace, pg):
     assert 7003 in t.direction_chat_ids and 7003 not in t.referent_chat_ids
     g.post(f"/espace/espace-a/gestion/equipe/{compta['id']}", data={"csrf": csrf, "role": "lecture"})
     assert 7003 not in store.get_tenant("espace-a").direction_chat_ids
+
+
+# -- compte FALCON unique ------------------------------------------------------------------------------
+
+def test_compte_falcon_ouvre_tous_les_clients(espace, pg):
+    _, ids, sent = espace
+    admin_dsn, app_dsn = pg
+    bootstrap_admin(admin_dsn, "admin@falcon.example", "un-mot-de-passe-solide")
+    vault = Vault("cle-maitresse-de-test-0123456789")
+    store = PostgresStore(app_dsn)
+    admin_deps = AdminDeps(store=AdminStore(app_dsn), vault=vault, runtime=Runtime(store, vault),
+                           public_url="https://flotte.example", secure_cookie=False)
+    espace_deps = EspaceDeps(store=EspaceStore(app_dsn), vault=vault, secure_cookie=False)
+    app = create_app(store, lambda t: None, admin=admin_deps, espace=espace_deps)
+
+    anon = TestClient(app)
+    assert anon.get("/admin/clients/espace-a/espace", follow_redirects=False).headers["location"] == "/admin/login"
+    # Un cookie d'espace forgé sans signature valide ne donne rien.
+    forged = TestClient(app, cookies={"falcon_espace": "eyJhaWQiOiAiMSJ9.faux"})
+    assert forged.get("/espace/espace-a", follow_redirects=False).status_code == 303
+
+    falcon = TestClient(app)
+    csrf = re.search(r'name="csrf" value="([^"]+)"', falcon.get("/admin/login").text)[1]
+    falcon.post("/admin/login", data={"email": "admin@falcon.example", "password": "un-mot-de-passe-solide",
+                                      "csrf": csrf})
+    home = falcon.get("/admin").text
+    assert "Tableaux de bord" in home and "Transports A" in home and "/admin/clients/espace-a/espace" in home
+
+    page = falcon.get("/admin/clients/espace-a/espace")  # suit la redirection vers /espace/espace-a
+    assert page.status_code == 200 and "Compte FALCON" in page.text and "Transports A" in page.text
+    assert falcon.get("/espace/espace-a/gestion").status_code == 200
+    # Droits Gestion : validation d'un reçu, tracée au nom de l'administrateur.
+    csrf = re.search(r'name="csrf" value="([0-9a-f]+)"', page.text)[1]
+    r = falcon.post(f"/espace/espace-a/depenses/{ids['pending']}/valider", data={"csrf": csrf},
+                    follow_redirects=False)
+    assert r.headers["location"].endswith("ok=valide")
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT count(*) FROM audit_log WHERE action = 'depense_valide' AND actor = %s",
+                         ("admin:admin@falcon.example",)).fetchone()[0] == 1
+    # Pas de mot de passe client ni de lien d'alertes pour le compte FALCON.
+    assert falcon.post("/espace/espace-a/compte", data={"csrf": csrf, "current": "x", "new": "y" * 12}).status_code == 403
+
+    # Passage à un autre client depuis le sélecteur.
+    other = falcon.get("/admin/espace?client=espace-b")
+    assert other.status_code == 200 and "Transports B" in other.text
+    # Le cookie ouvert pour A ne vaut pas pour B, et inversement.
+    cookie_a = falcon.cookies.get("falcon_espace", path="/espace/espace-a")
+    assert TestClient(app, cookies={"falcon_espace": cookie_a}).get(
+        "/espace/espace-b", follow_redirects=False).status_code == 303
+
+    # Changement du mot de passe FALCON : les espaces ouverts se ferment.
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        c.execute("UPDATE admin_users SET password_hash = %s WHERE email = 'admin@falcon.example'",
+                  (hash_password("un-autre-mot-de-passe"),))
+    assert falcon.get("/espace/espace-a", follow_redirects=False).headers["location"] == "/admin/login"
+    with psycopg.connect(admin_dsn, autocommit=True) as c:  # remis en état pour les autres tests
+        c.execute("UPDATE admin_users SET password_hash = %s WHERE email = 'admin@falcon.example'",
+                  (hash_password("un-mot-de-passe-solide"),))

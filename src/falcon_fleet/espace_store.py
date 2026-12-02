@@ -42,6 +42,12 @@ class EspaceStore(PostgresStore):
         with self._tx(tenant_id) as c:
             return c.execute("SELECT * FROM client_users WHERE id = %s AND active", (user_id,)).fetchone()
 
+    def admin_user(self, admin_id: UUID) -> dict | None:
+        """Administrateur FALCON actif (compte unique qui gère tous les clients)."""
+        with self._tx() as c:
+            return c.execute("SELECT id, email, password_hash FROM admin_users WHERE id = %s AND active",
+                             (admin_id,)).fetchone()
+
     def touch_user_login(self, tenant_id: UUID, user_id: UUID) -> None:
         with self._tx(tenant_id) as c:
             c.execute("UPDATE client_users SET last_login_at = now() WHERE id = %s", (user_id,))

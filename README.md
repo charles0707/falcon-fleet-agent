@@ -86,6 +86,11 @@ Chaque client consulte sa flotte à l'adresse `https://<service>/espace/<identif
   d'activation, véhicules (immatriculation, carburant, réservoir, référence), avances (le chauffeur
   confirme sur Telegram comme avec `/avance`), clôture des incidents, accès de son équipe. Les
   éléments « À traiter » de la vue d'ensemble ont leur bouton d'action.
+- **Compte FALCON unique** : depuis `/admin`, le tableau « Tableaux de bord » résume chaque client
+  (points critiques, à surveiller, reçus à vérifier, dépenses du mois) et « Ouvrir le tableau de
+  bord » ouvre son espace avec les droits Gestion, sans identifiant propre au client. Un sélecteur
+  en haut de l'espace passe d'un client à l'autre. Les actions sont tracées au nom de
+  l'administrateur ; changer son mot de passe ferme les espaces ouverts.
 - **Alertes Telegram sans identifiant** : chaque utilisateur crée son lien d'alertes (Gestion >
   Équipe) et l'ouvre sur son téléphone ; il est ajouté aux référents (Gestion) ou à la direction
   (Consultation). Désactiver l'accès retire le téléphone des destinataires.
