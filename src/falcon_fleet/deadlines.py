@@ -14,6 +14,7 @@ DOC_LABELS = {
     "visite_technique": "visite technique",
     "vignette": "vignette",
     "patente": "patente",
+    "carte_stationnement": "carte de stationnement",
 }
 
 

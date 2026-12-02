@@ -21,7 +21,7 @@ KINDS = [
     "recu_carburant", "recu_peage", "facture_reparation", "amende",
     "tableau_de_bord", "document_vehicule", "photo_vehicule", "autre",
 ]
-DOC_TYPES = ["carte_grise", "assurance", "visite_technique", "vignette", "patente"]
+DOC_TYPES = ["carte_grise", "assurance", "visite_technique", "vignette", "patente", "carte_stationnement"]
 
 
 def _nullable(schema: dict) -> dict:
@@ -58,7 +58,8 @@ SCHEMA = {
 
 SYSTEM = """Tu lis des photos envoyées par des chauffeurs d'une flotte d'entreprise en Côte d'Ivoire :
 reçus de carburant ou de péage, factures de garage, amendes, photos du tableau de bord, documents
-du véhicule (carte grise, assurance, visite technique, vignette, patente) ou photos du véhicule.
+du véhicule (carte grise, assurance, visite technique, vignette, patente, carte de stationnement)
+ou photos du véhicule.
 
 Règles :
 - Beaucoup de reçus sont remplis à la main par le pompiste (prix au litre, quantité, montant, date,

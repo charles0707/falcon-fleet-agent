@@ -95,6 +95,16 @@ def test_un_seul_document_en_vigueur(pg):
         c.execute("INSERT INTO vehicle_documents (tenant_id, vehicle_id, doc_type) VALUES (%s, %s, 'vignette')", (tid, vid))
 
 
+def test_carte_de_stationnement_acceptee(pg):
+    admin_dsn, _ = pg
+    with psycopg.connect(admin_dsn) as c:
+        tid, vid = c.execute("SELECT tenant_id, id FROM vehicles WHERE label = 'VL falcon'").fetchone()
+        c.execute("INSERT INTO vehicle_documents (tenant_id, vehicle_id, doc_type) "
+                  "VALUES (%s, %s, 'carte_stationnement')", (tid, vid))
+    with pytest.raises(psycopg.errors.CheckViolation), psycopg.connect(admin_dsn) as c:
+        c.execute("INSERT INTO vehicle_documents (tenant_id, vehicle_id, doc_type) VALUES (%s, %s, 'inconnu')", (tid, vid))
+
+
 def test_role_applicatif_dangereux_refuse(pg):
     admin_dsn, _ = pg
     with psycopg.connect(admin_dsn, autocommit=True) as c:

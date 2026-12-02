@@ -171,6 +171,16 @@ def test_document_incertain_est_enregistre_et_verifie(world):
     assert "confiance 70 %" in tg.texts(REFERENT)[0]
 
 
+def test_carte_de_stationnement_est_suivie(world):
+    store, tenant, *_ = world
+    agent, tg = activated(world, FakeReader(kind="document_vehicule", doc_type="carte_stationnement",
+                                            expires_on=date(2027, 1, 31), amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    agent.handle(tenant, msg(2, text="/echeances"), today=date(2026, 12, 2))
+    assert "Carte de stationnement enregistrée" in tg.texts(DRIVER_CHAT)[0]
+    assert "Carte de stationnement : 31/01/2027" in tg.texts(DRIVER_CHAT)[-1]
+
+
 def test_carte_grise_sans_echeance_est_enregistree(world):
     store, tenant, *_ = world
     agent, tg = activated(world, FakeReader(kind="document_vehicule", doc_type="carte_grise",
