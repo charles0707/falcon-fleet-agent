@@ -34,14 +34,14 @@ CSS = """
 :root{--bg:#f4f6f8;--surface:#fff;--surface-2:#f7f8fa;--ink:#101828;--ink-2:#344054;--muted:#667085;--line:#e4e7ec;--grid:#eef0f3;
 --side:#ffffff;--side-2:#f2f4f7;--side-ink:#344054;--side-muted:#667085;--side-on:#101828;
 --accent:#005a72;--accent-hover:#00475a;--on-accent:#fff;--accent-soft:#e3f0f4;--focus:#2e90fa;
---s-carburant:#257de0;--s-entretien:#f47230;--s-autres:#00b894;
---critical:#b42318;--critical-soft:#fef3f2;--warning:#93370d;--warning-soft:#fffaeb;--good:#067647;--good-soft:#ecfdf3;
+--s-carburant:#257de0;--s-entretien:#f47230;--s-autres:#7fc3e3;
+--critical:#b42318;--critical-soft:#fef3f2;--warning:#93370d;--warning-soft:#fffaeb;--good:#005a72;--good-soft:#e3f0f4;
 --info:#175cd3;--info-soft:#eff8ff;--shadow:0 1px 2px rgba(16,24,40,.06);color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#0c111d;--surface:#161b26;--surface-2:#1b2230;--ink:#f5f5f6;--ink-2:#cecfd2;--muted:#94969c;--line:#2a313f;--grid:#222937;
 --side:#121826;--side-2:#1b2433;--side-ink:#cecfd2;--side-muted:#94969c;--side-on:#f5f5f6;
 --accent:#4fb3cc;--accent-hover:#74c6da;--on-accent:#04222b;--accent-soft:#0f2a33;--focus:#53b1fd;
---s-carburant:#338ced;--s-entretien:#e76624;--s-autres:#00a888;
---critical:#f97066;--critical-soft:#3a1714;--warning:#fdb022;--warning-soft:#33240c;--good:#47cd89;--good-soft:#0f2e1f;
+--s-carburant:#338ced;--s-entretien:#e76624;--s-autres:#8fd0ec;
+--critical:#f97066;--critical-soft:#3a1714;--warning:#fdb022;--warning-soft:#33240c;--good:#74c6da;--good-soft:#0f2a33;
 --info:#84caff;--info-soft:#102a4c;--shadow:none;color-scheme:dark}}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -242,7 +242,7 @@ section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{pad
 .org{background:var(--accent-soft);border:1px solid var(--line)}.org strong{color:var(--accent)}
 .org select{background:var(--surface);color:var(--ink);border-color:var(--line)}.org button{border-color:var(--line);color:var(--ink-2)}
 .side nav a:hover{background:var(--side-2);color:var(--ink)}
-.side nav a.on,.side nav a.on:hover{background:var(--accent);color:var(--on-accent);box-shadow:none}
+.side nav a.on,.side nav a.on:hover{background:#1f6fcf;color:#fff;box-shadow:none}
 .side nav a:hover{background:var(--accent-soft);color:var(--accent)}
 .side .me{border-top-color:var(--line)}
 .avatar{background:var(--accent);color:var(--on-accent)}
