@@ -275,3 +275,34 @@ def test_import_rattache_un_vehicule_saisi_a_la_main(admin_app):
     assert deps.store.import_vehicle(tenant.id, "SUZUKI", 601364454) is False
     rows = deps.store.vehicle_rows(tenant.id)
     assert [(r["id"], r["wialon_unit_id"]) for r in rows] == [(vid, 601364454)]
+
+
+def test_saisie_des_entretiens(admin_app):
+    client, deps, _ = admin_app
+    csrf = login(client)
+    client.post("/admin/clients", data={"csrf": csrf, "slug": "garage", "name": "Garage"})
+    tenant = deps.store.get_tenant("garage")
+    vid = deps.store.add_vehicle(tenant.id, "GREAT WALL")
+    deps.store.update_vehicle(tenant.id, vid, {"odometer_km": 48_200})
+
+    def post(path, **data):
+        return client.post(f"/admin/clients/garage/{path}", data={"csrf": csrf, **data},
+                           follow_redirects=False).headers["location"]
+
+    assert post("entretiens", vehicle_id=str(vid), operation="Vidange").endswith("err=entretien#entretiens")
+    assert post("entretiens", vehicle_id=str(vid), operation="Vidange", interval_km="5000",
+                last_done_on="31/02/2026").endswith("err=entretien#entretiens")
+    assert post("entretiens", vehicle_id=str(vid), operation="Vidange", interval_km="5 000",
+                interval_months="6", last_done_km="45000", last_done_on="15/10/2026").endswith("ok=entretien#entretiens")
+    [row] = deps.store.maintenance_rows(tenant.id)
+    assert (row["interval_km"], row["interval_months"], float(row["last_done_km"])) == (5000, 6, 45000)
+    page = client.get("/admin/clients/garage").text
+    assert "à 50 000 km (dans 1 800 km) ou le 15/04/2027" in page
+
+    # Vidange faite : nouveau point de départ.
+    assert post(f"entretiens/{row['id']}", operation="Vidange", interval_km="5000", interval_months="6",
+                last_done_km="50100", last_done_on="02/12/2026").endswith("ok=entretien#entretiens")
+    [plan] = deps.store.maintenance_plans(tenant.id)
+    assert plan.last_done_km == 50100 and plan.current_km == 48200
+    assert post(f"entretiens/{row['id']}/supprimer").endswith("ok=entretien_supprime#entretiens")
+    assert deps.store.maintenance_rows(tenant.id) == []

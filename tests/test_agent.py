@@ -249,6 +249,20 @@ def _plan(store, tenant, vehicle, **kw):
     return store.plans[-1][1]
 
 
+def test_echeances_montre_documents_et_entretiens(world):
+    store, tenant, vehicle, _ = world
+    agent, tg = activated(world)
+    agent.handle(tenant, msg(2, text="/echeances"), today=date(2026, 12, 1))
+    assert "Aucune échéance" in tg.texts(DRIVER_CHAT)[-1]
+    _plan(store, tenant, vehicle)
+    store.add_document(tenant.id, vehicle.id, doc_type="assurance", number=None,
+                       expires_on=date(2027, 6, 30), file_key=None)
+    agent.handle(tenant, msg(3, text="/echeances"), today=date(2026, 12, 1))
+    reply = tg.texts(DRIVER_CHAT)[-1]
+    assert "Assurance : 30/06/2027" in reply
+    assert "Vidange : à 169 000 km (dans 693 km) ou le 01/04/2027 (À PLANIFIER)" in reply
+
+
 def test_new_maintenance_cycle_alerts_again(world):
     store, tenant, vehicle, _ = world
     plan = _plan(store, tenant, vehicle)

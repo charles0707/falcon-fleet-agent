@@ -161,6 +161,33 @@ class AdminStore(PostgresStore):
         with self._tx(tenant_id) as c:
             c.execute(query, [values[k] for k in cols] + [vehicle_id])
 
+    # -- entretiens ---------------------------------------------------------------------------------
+
+    def maintenance_rows(self, tenant_id: UUID) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT p.*, v.label, v.odometer_km FROM maintenance_plans p
+                                JOIN vehicles v ON v.id = p.vehicle_id
+                                ORDER BY v.label, p.operation""").fetchall()
+
+    def add_maintenance(self, tenant_id: UUID, vehicle_id: UUID, values: dict) -> UUID:
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """INSERT INTO maintenance_plans (tenant_id, vehicle_id, operation, interval_km,
+                       interval_months, last_done_km, last_done_on) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (tenant_id, vehicle_id, values["operation"], values["interval_km"], values["interval_months"],
+                 values["last_done_km"], values["last_done_on"])).fetchone()["id"]
+
+    def update_maintenance(self, tenant_id: UUID, plan_id: UUID, values: dict) -> None:
+        with self._tx(tenant_id) as c:
+            c.execute("""UPDATE maintenance_plans SET operation = %s, interval_km = %s, interval_months = %s,
+                             last_done_km = %s, last_done_on = %s WHERE id = %s""",
+                      (values["operation"], values["interval_km"], values["interval_months"],
+                       values["last_done_km"], values["last_done_on"], plan_id))
+
+    def delete_maintenance(self, tenant_id: UUID, plan_id: UUID) -> None:
+        with self._tx(tenant_id) as c:
+            c.execute("DELETE FROM maintenance_plans WHERE id = %s", (plan_id,))
+
     # -- chauffeurs ---------------------------------------------------------------------------------
 
     def driver_rows(self, tenant_id: UUID) -> list[dict]:

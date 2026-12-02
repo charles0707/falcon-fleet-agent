@@ -19,6 +19,7 @@ from .controls import Anomaly, advance_balance, check_receipt, check_telemetry
 from .deadlines import DOC_LABELS, document_status
 from .extraction import Extraction, ExtractionRefused
 from .files import FileStore, media_type_for
+from .maintenance import maintenance_due, maintenance_next_text
 from .models import Driver, Expense, Incident, Tenant
 from .store import DuplicateReceipt, Store, expense_ref
 from .telegram import IncomingMessage
@@ -200,13 +201,25 @@ class Agent:
         if not driver.vehicle_id:
             return self.reply(tenant, chat_id, "Aucun véhicule ne vous est affecté.", driver)
         docs = self.store.current_documents(tenant.id, driver.vehicle_id)
-        if not docs:
-            return self.reply(tenant, chat_id, "Aucun document n'est encore enregistré pour votre véhicule.", driver)
-        lines = [f"Échéances de {docs[0].vehicle_label} :"]
+        plans = [p for p in self.store.maintenance_plans(tenant.id) if p.vehicle_id == driver.vehicle_id]
+        if not docs and not plans:
+            return self.reply(tenant, chat_id, "Aucune échéance n'est encore enregistrée pour votre véhicule.", driver)
+        label = docs[0].vehicle_label if docs else plans[0].vehicle_label
+        lines = [f"Échéances de {label} :"]
+        if docs:
+            lines.append("Documents")
         for d in docs:
             when = d.expires_on.strftime("%d/%m/%Y") if d.expires_on else "date à saisir"
             lines.append(f"• {DOC_LABELS.get(d.doc_type, d.doc_type).capitalize()} : {when} "
                          f"({document_status(d.expires_on, today).value})")
+        if plans:
+            lines.append("Entretiens")
+        for p in plans:
+            due = maintenance_due(interval_km=p.interval_km, interval_months=p.interval_months,
+                                  last_done_km=p.last_done_km, last_done_on=p.last_done_on,
+                                  current_km=p.current_km, today=today, rules=tenant.rules)
+            lines.append(f"• {p.operation} : {maintenance_next_text(due) or 'dernière intervention à saisir'} "
+                         f"({due.status.value})")
         self.reply(tenant, chat_id, "\n".join(lines), driver)
 
     def _document(self, tenant: Tenant, driver: Driver, msg: IncomingMessage) -> None:
