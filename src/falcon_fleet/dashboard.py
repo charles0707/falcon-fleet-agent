@@ -161,11 +161,37 @@ class AdvanceRow:
 
 
 @dataclass
+class Kpi:
+    """Indicateur de la vue d'ensemble : valeur, contexte, lien vers le détail et niveau d'attention."""
+    label: str
+    value: str
+    sub: str
+    href: str
+    tone: str = ""            # "", "good", "warning" ou "critical"
+    delta: str | None = None  # évolution par rapport au mois précédent
+    delta_tone: str = "muted"
+
+
+@dataclass
+class TrendPoint:
+    """Un mois de l'historique : dépenses par groupe et consommation moyenne de la flotte."""
+    label: str
+    groups: dict[str, float]
+    total: float
+    l_100km: float | None
+
+
+@dataclass
 class Overview:
     month: Month
     today: date
     queue: list[Item] = field(default_factory=list)
-    kpis: list[tuple[str, str, str]] = field(default_factory=list)
+    kpis: list[Kpi] = field(default_factory=list)
+    spent_text: str = ""
+    trend: list[TrendPoint] = field(default_factory=list)
+    month_groups: list[tuple[str, str, float]] = field(default_factory=list)
+    fleet_l_100km: float | None = None
+    vehicles_with_driver: int = 0
     fleet: list[VehicleRow] = field(default_factory=list)
     bars: list[Bar] = field(default_factory=list)
     scale_max: float = 0
@@ -225,9 +251,57 @@ def consumption_of(fills: list[dict]) -> tuple[float | None, float]:
     return km, sum(float(f["liters"]) for f in with_km[1:])
 
 
+def short_month(m: "Month") -> str:
+    name = m.label.split()[0]
+    return name if len(name) <= 5 else (name[:4] if name.startswith(("janv", "févr", "juil", "sept")) else name[:3]) + "."
+
+
+def trend_of(history: list[dict], month: "Month", months: int, group_of: dict) -> list[TrendPoint]:
+    """Dépenses comptées par mois et par groupe, et consommation moyenne de la flotte (plein à plein),
+    sur les `months` mois qui finissent par `month`."""
+    span = [month]
+    while len(span) < months:
+        span.insert(0, span[0].previous)
+    out = []
+    for m in span:
+        counted = [e for e in history if e["status"] in COUNTED and m.start <= _expense_day(e) <= m.end]
+        groups = {key: 0.0 for key, _, _ in GROUPS}
+        for e in counted:
+            groups[group_of.get(e["category"], "autres")] += _f(e["amount_fcfa"]) or 0
+        km_total = used_total = 0.0
+        by_vehicle: dict = {}
+        for e in counted:
+            if e["category"] == "carburant":
+                by_vehicle.setdefault(e["vehicle_id"], []).append(e)
+        for fills in by_vehicle.values():
+            km, used = consumption_of(fills)
+            if km:
+                km_total += km
+                used_total += used
+        label = short_month(m) + (f" {m.start:%y}" if m.start.month == 1 else "")
+        out.append(TrendPoint(label, groups, sum(groups.values()),
+                              100 * used_total / km_total if km_total else None))
+    return out
+
+
+def _delta(current: float, previous: float | None, month: "Month") -> tuple[str | None, str]:
+    """Évolution d'un montant par rapport au mois précédent (une hausse de dépenses est signalée)."""
+    if previous is None:
+        return None, "muted"
+    label = short_month(month.previous)
+    if not previous:
+        return (f"aucune dépense en {label}" if current else None), "muted"
+    pct = round(100 * (current - previous) / previous)
+    if pct == 0:
+        return f"= {label}", "muted"
+    return f"{'▲ +' if pct > 0 else '▼ '}{pct} % vs {label}", "warning" if pct > 0 else "good"
+
+
 def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[dict], drivers: list[dict],
                    documents: list, plans: list, expenses: list[dict], pending: list[dict],
-                   incidents: list[dict], balances: dict, driver_names: dict) -> Overview:
+                   incidents: list[dict], balances: dict, driver_names: dict,
+                   previous: list[dict] | None = None, history: list[dict] | None = None,
+                   history_months: int = 6) -> Overview:
     o = Overview(month=month, today=today)
     active = [v for v in vehicles if v["active"]]
     labels = {v["id"]: v["label"] for v in vehicles}
@@ -353,18 +427,24 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
 
     # -- consommation (plein à plein, compteur lu sur les reçus) ---------------------------------------
     km_month: dict = {}
+    fleet_km = fleet_used = 0.0
+    over_count = 0
     for v in active:
         fills = [e for e in fuel if e["vehicle_id"] == v["id"]]
         if not fills:
             continue
         km, used = consumption_of(fills)
         km_month[v["id"]] = km
+        if km:
+            fleet_km += km
+            fleet_used += used
         ref = _f(v["fuel_reference_l_100km"])
         l100 = 100 * used / km if km else None
         gap = (l100 - ref) / ref if (l100 is not None and ref) else None
         o.consumption.append(Consumption(v["label"], sum(_f(e["liters"]) or 0 for e in fills), km, l100, ref, gap,
                                          gap is not None and gap > rules.fuel_gap_ratio))
         if gap is not None and gap > rules.fuel_gap_ratio:
+            over_count += 1
             o.queue.append(Item("warning", "Écart", f"{v['label']} consomme {number(l100, 1)} L/100 km, soit "
                                 f"{round(gap * 100)} % au-dessus de sa référence ({number(ref, 1)})",
                                 f"{len(fills)} pleins en {month.label} · seuil d'alerte : "
@@ -413,21 +493,50 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
     soon = [d for d in documents if d.expires_on and 0 <= days_left(d.expires_on, today) <= 30]
     expired = [d for d in documents if d.expires_on and days_left(d.expires_on, today) < 0]
     under7 = [d for d in soon if days_left(d.expires_on, today) <= 7]
+    o.spent_text = fcfa(total)
+    o.vehicles_with_driver = sum(1 for v in active if v["id"] in names_by_vehicle)
+    fuel_cost = sum(_f(e["amount_fcfa"]) or 0 for e in fuel)
+    if previous is None and history is not None:
+        p = month.previous
+        previous = [e for e in history if p.start <= _expense_day(e) <= p.end]
+    prev_total = prev_fuel = None
+    if previous is not None:
+        prev_counted = [e for e in previous if e["status"] in COUNTED]
+        prev_total = sum(_f(e["amount_fcfa"]) or 0 for e in prev_counted)
+        prev_fuel = sum(_f(e["amount_fcfa"]) or 0 for e in prev_counted if e["category"] == "carburant")
+    late_adv = sum(1 for a in o.advances if a.late)
+    open_adv = sum(1 for a in o.advances if a.remaining > 0)
+    urgent = sum(1 for it in o.queue if it.level == "critical")
+    renew = len(soon) + len(expired)
+    plural = lambda n: "s" if n > 1 else ""  # noqa: E731
     o.kpis = [
-        ("Véhicules", str(len(active)), f"{sum(1 for v in active if v['id'] in names_by_vehicle)} avec chauffeur"),
-        (f"Dépenses · {month.label}", fcfa(total), f"{len(counted)} pièce{'s' if len(counted) > 1 else ''} comptée"
-                                                  f"{'s' if len(counted) > 1 else ''}"),
-        ("Carburant", f"{number(liters)} L", f"{fcfa(sum(_f(e['amount_fcfa']) or 0 for e in fuel))}"),
-        ("Échéances < 30 j", str(len(soon)), f"{len(under7)} sous 7 jours" + (f" · {len(expired)} expirée"
-                                                                           f"{'s' if len(expired) > 1 else ''}"
-                                                                           if expired else "")),
-        ("Avances à justifier", fcfa(total_remaining),
-         f"{sum(1 for a in o.advances if a.remaining > 0)} chauffeur(s)"),
-        ("Incidents ouverts", str(len(incidents)), f"{len(pending)} reçu{'s' if len(pending) > 1 else ''} à vérifier"),
+        Kpi("Dépenses du mois", fcfa(total), f"{len(counted)} pièce{plural(len(counted))} comptée"
+            f"{plural(len(counted))}", "depenses", "", *_delta(total, prev_total, month)),
+        Kpi("Carburant", fcfa(fuel_cost), f"{number(liters)} L achetés", "#consommation", "",
+            *_delta(fuel_cost, prev_fuel, month)),
+        Kpi("Consommation", f"{number(100 * fleet_used / fleet_km, 1)} L/100" if fleet_km else "—",
+            (f"{over_count} véhicule{plural(over_count)} au-dessus de la référence" if over_count
+             else "aucun écart au-dessus du seuil") if fleet_km else "il faut deux pleins avec compteur",
+            "#consommation", "warning" if over_count else ("good" if fleet_km else "")),
+        Kpi("Documents", str(renew),
+            "à renouveler sous 30 jours" + "".join(x for x in (f" · {len(expired)} expiré{plural(len(expired))}"
+                                                               if expired else "",
+                                                               f" · {len(under7)} sous 7 j" if under7 else "") if x),
+            "#echeances", "critical" if (expired or under7) else ("warning" if soon else "good")),
+        Kpi("Avances", fcfa(total_remaining),
+            f"à justifier · {open_adv} chauffeur{plural(open_adv)}" + (f", {late_adv} en retard" if late_adv else ""),
+            "#avances", "warning" if late_adv else ""),
+        Kpi("À traiter", str(len(o.queue)),
+            f"{urgent} urgente{plural(urgent)} · {len(pending)} reçu{plural(len(pending))} à vérifier",
+            "#a-traiter", "critical" if urgent else ("warning" if o.queue else "good")),
     ]
     group_totals = {key: 0.0 for key, _, _ in GROUPS}
     for e in counted:
         group_totals[group_of.get(e["category"], "autres")] += _f(e["amount_fcfa"]) or 0
+    o.month_groups = [(key, name, group_totals[key]) for key, name, _ in GROUPS]
+    o.fleet_l_100km = 100 * fleet_used / fleet_km if fleet_km else None
+    if history is not None:
+        o.trend = trend_of(history, month, history_months, group_of)
     with_photo = sum(1 for e in counted if e["receipt_file_key"])
     top = max(raw_bars, key=lambda b: b[1], default=None)
     o.report = [(f"Total {month.label}", fcfa(total), "dépenses enregistrées ou validées")]

@@ -427,3 +427,46 @@ def test_compte_falcon_ouvre_tous_les_clients(espace, pg):
     with psycopg.connect(admin_dsn, autocommit=True) as c:  # remis en état pour les autres tests
         c.execute("UPDATE admin_users SET password_hash = %s WHERE email = 'admin@falcon.example'",
                   (hash_password("un-mot-de-passe-solide"),))
+
+
+def test_evolution_des_depenses_par_rapport_au_mois_precedent():
+    from falcon_fleet.dashboard import Month, _delta
+    m = Month.of(date(2026, 12, 2))
+    assert _delta(1150, 1000, m) == ("▲ +15 % vs nov.", "warning")
+    assert _delta(800, 1000, m) == ("▼ -20 % vs nov.", "good")
+    assert _delta(1000, 1000, m) == ("= nov.", "muted")
+    assert _delta(500, None, m) == (None, "muted")
+    assert _delta(500, 0, m) == ("aucune dépense en nov.", "muted")
+
+
+def test_graphiques_svg_et_historique_sur_six_mois():
+    import xml.etree.ElementTree as ET
+    from uuid import uuid4
+
+    from falcon_fleet import charts
+    from falcon_fleet.dashboard import GROUPS, trend_of
+
+    group_of = {cat: key for key, _, cats in GROUPS for cat in cats}
+    v = uuid4()
+
+    def ex(day, cat, amount, liters=None, km=None, status="enregistre"):
+        return {"spent_on": day, "created_at": datetime(2026, 1, 1), "category": cat, "amount_fcfa": amount,
+                "liters": liters, "odometer_km": km, "status": status, "vehicle_id": v}
+
+    history = [ex(date(2026, 11, 3), "carburant", 50000, 60, 10000), ex(date(2026, 11, 20), "carburant", 40000, 50, 10500),
+               ex(date(2026, 12, 2), "reparation", 30000), ex(date(2026, 12, 5), "peage", 5000, status="rejete"),
+               ex(date(2026, 6, 30), "carburant", 99999)]  # hors période
+    t = trend_of(history, Month.of(date(2026, 12, 2)), 6, group_of)
+    assert [p.label for p in t] == ["juil.", "août", "sept.", "oct.", "nov.", "déc."]
+    assert t[4].total == 90000 and t[4].l_100km == 10.0      # 50 L consommés sur 500 km
+    assert t[5].groups == {"carburant": 0.0, "entretien": 30000.0, "autres": 0.0} and t[5].l_100km is None
+    assert t[0].total == 0
+
+    for svg in (charts.columns([(p.label, p.groups) for p in t], [(k, n) for k, n, _ in GROUPS], label="a<b"),
+                charts.line([(p.label, p.l_100km) for p in t], label="Conso", reference=9.5),
+                charts.donut([("carburant", "Carburant", 3), ("entretien", "Entretien", 1)], label="R", center="4",
+                             caption="F"),
+                charts.hbars([("Véhicule & co", 9.0, 7.2, True), ("Sans mesure", None, 8.0, False)], label="H")):
+        root = ET.fromstring(str(svg))                       # SVG bien formé, libellés échappés
+        assert root.tag == "svg" and root.get("role") == "img"
+    assert charts.short(711600) == "712 k" and charts.short(1250000) == "1,25 M"
