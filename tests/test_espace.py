@@ -158,11 +158,18 @@ def test_connexion_et_tableau_de_bord(espace):
     assert "8,6" in conso and "+23 %" in conso                        # 43 L / 500 km contre 7 L/100 km
     for view in ("echeances", "avances", "rapport"):
         assert client.get(f"/espace/espace-a/{view}").status_code == 200
+    # Chaque sous-rubrique ouvre sur sa rangée d'indicateurs.
+    for view, label in (("alertes", "Reçus à vérifier"), ("parc", "Véhicules actifs"), ("consommation", "Moyenne de la flotte"),
+                        ("echeances", "Urgentes"), ("avances", "Reste à justifier")):
+        page = client.get(f"/espace/espace-a/{view}").text
+        assert 'class="kpis compact stats"' in page and label in page, view
+    assert '<span class="label">Reçus à vérifier</span><span class="value">1</span>' in alertes
     # Consultation seule : pas de bouton de validation.
     assert "/valider" not in html and "/valider" not in alertes
     dep = client.get("/espace/espace-a/depenses").text
     assert "Total compté" in dep and "À vérifier" in dep
     a_verifier = client.get("/espace/espace-a/depenses?filtre=a_verifier").text
+    assert 'warning on" href="/espace/espace-a/depenses?mois=' in a_verifier   # filtre actif mis en avant
     assert "1 pièce · à vérifier" in a_verifier and "Capacité du réservoir" in a_verifier
     assert "Capacité du réservoir" not in client.get("/espace/espace-a/depenses?filtre=rejete").text
     assert "Profil" in client.get("/espace/espace-a/compte").text

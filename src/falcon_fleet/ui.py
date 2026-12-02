@@ -121,6 +121,8 @@ a.kpi:hover::after{color:var(--accent)}
 .subnav .n{display:inline-block;min-width:18px;padding:0 6px;margin-left:4px;border-radius:999px;font-size:11px;font-weight:600;text-align:center;background:var(--surface-2);color:var(--muted)}
 .subnav .n.critical{background:var(--critical-soft);color:var(--critical)}.subnav .n.warning{background:var(--warning-soft);color:var(--warning)}
 .kpis.compact .value{font-size:22px}
+.kpi.on{border-color:var(--accent);outline:1px solid var(--accent);outline-offset:-1px}
+.kpi.on .label{color:var(--accent);font-weight:600}
 .grid21{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:20px}
 @media (max-width:1100px){.grid21{grid-template-columns:minmax(0,1fr)}}
 .chartbox svg.chart{display:block;width:100%;height:auto;max-height:300px}

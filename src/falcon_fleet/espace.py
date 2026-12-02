@@ -151,9 +151,10 @@ PERIOD = """{% macro bar(month, today, kinds, url, extra='') %}<div class="perio
 <nav class="stepper" aria-label="Changer de période"><a href="{{ url }}?mois={{ month.previous.key }}{{ extra }}" title="{{ month.previous.label|capitalize }}" aria-label="Période précédente : {{ month.previous.label }}">‹</a>
 <span class="cur">{{ month.label|capitalize }}</span>
 {% if month.next.start <= today %}<a href="{{ url }}?mois={{ month.next.key }}{{ extra }}" title="{{ month.next.label|capitalize }}" aria-label="Période suivante : {{ month.next.label }}">›</a>{% else %}<span class="off" aria-hidden="true">›</span>{% endif %}</nav>
-</div>{% endmacro %}"""
+</div>{% endmacro %}
+{% macro stats(items) %}<div class="kpis compact stats">{% for label, value, sub, tone in items %}<div class="kpi {{ tone }}"><span class="label">{{ label }}</span><span class="value">{{ value }}</span><span class="sub">{{ sub }}</span></div>{% endfor %}</div>{% endmacro %}"""
 
-HOME = """{% extends "base" %}{% from "period" import bar %}{% block crumb %}{{ titles[view][0] }}{% endblock %}{% block body %}
+HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crumb %}{{ titles[view][0] }}{% endblock %}{% block body %}
 <div class="pagehead"><div><h1>{{ titles[view][0] }}</h1><p>{{ titles[view][1]|capitalize }} · <span class="stamp">données du {{ now }}</span></p></div>
 {{ bar(o.month, o.today, kinds, view_url) }}</div>
 {% set crit = o.queue|selectattr('level', 'equalto', 'critical')|list|length %}
@@ -200,6 +201,11 @@ HOME = """{% extends "base" %}{% from "period" import bar %}{% block crumb %}{{ 
 <p class="note">Barre : consommation {{ o.month.noun }} (rouge si elle dépasse le seuil d'alerte). Trait noir : référence du véhicule.</p>{% else %}<p class="empty">Pas encore deux pleins avec compteur sur la période pour calculer la consommation.</p>{% endif %}{% else %}<p class="empty">Aucun plein de carburant en {{ o.month.label }}.</p>{% endif %}</section>
 </div>
 {% elif view == 'alertes' %}
+{% set warn = o.queue|selectattr('level', 'equalto', 'warning')|list|length %}{% set receipts = o.queue|selectattr('expense_id')|list|length %}
+{{ stats([("Urgent", crit, "à traiter aujourd'hui", "critical" if crit else "good"),
+          ("À surveiller", warn, "dans les prochains jours", "warning" if warn else ""),
+          ("Reçus à vérifier", receipts, "valider ou rejeter", "warning" if receipts else ""),
+          ("Points ouverts", o.queue|length, "situation du jour", "")]) }}
 <section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{% if crit %}<span class="chip critical">{{ crit }} urgent{{ 's' if crit > 1 }}</span> {% endif %}{{ o.queue|length }} point{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
 {% if o.queue %}<ul class="queue">{% for it in o.queue %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
 <div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
@@ -213,6 +219,11 @@ HOME = """{% extends "base" %}{% from "period" import bar %}{% block crumb %}{{ 
 {% if it.driver_id %}<a class="btn" href="{{ base }}/gestion/avances?chauffeur={{ it.driver_id }}">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
 {% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
 {% elif view == 'parc' %}
+{% set docs_due = o.fleet|selectattr('doc_level', 'in', ['critical', 'warning'])|list|length %}{% set maint_due = o.fleet|selectattr('maint_level', 'in', ['critical', 'warning'])|list|length %}
+{{ stats([("Véhicules actifs", o.fleet|length, "suivis par l'assistant", ""),
+          ("Avec chauffeur", o.vehicles_with_driver, (o.fleet|length - o.vehicles_with_driver) ~ " sans chauffeur attribué", ""),
+          ("Documents à renouveler", docs_due, "échéance sous 15 jours ou dépassée", "critical" if docs_due else "good"),
+          ("Entretiens à faire", maint_due, "en retard ou à planifier", "warning" if maint_due else "good")]) }}
 <section class="panel" id="parc"><div class="panel-head"><h2>Parc</h2><span>{{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }} actif{{ 's' if o.fleet|length > 1 }} · {{ o.vehicles_with_driver }} avec chauffeur</span></div>
 <div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Compteur (km)</th><th class="num">Km {{ o.month.noun }}</th><th>Prochain document</th><th>Entretien</th><th class="num">Dépenses {{ o.month.noun }}</th></tr></thead><tbody>
 {% for v in o.fleet %}<tr><td><b>{{ v.label }}</b>{% if v.plate and v.plate not in v.label %}<br><small class="m">{{ v.plate }}</small>{% endif %}</td><td>{{ v.drivers }}</td>
@@ -221,6 +232,11 @@ HOME = """{% extends "base" %}{% from "period" import bar %}{% block crumb %}{{ 
 <td class="num">{{ fcfa(v.spent) if v.spent else '—' }}</td></tr>{% endfor %}</tbody></table></div>
 <p class="note">Km {{ o.month.noun }} : écart entre le premier et le dernier plein de la période dont le reçu porte le compteur.</p></section>
 {% elif view == 'consommation' %}
+{% set measured = o.consumption|selectattr('l_100km')|list %}{% set over = o.consumption|selectattr('over')|list|length %}
+{{ stats([("Moyenne de la flotte", (number(o.fleet_l_100km, 1) ~ " L/100") if o.fleet_l_100km else "—", "pondérée par les kilomètres", ""),
+          ("Litres achetés", number(o.consumption|sum(attribute='liters')) ~ " L", o.month.label, ""),
+          ("Au-dessus de la référence", over, "écart de plus de " ~ gap_pct ~ " %", "critical" if over else "good"),
+          ("Véhicules mesurés", measured|length ~ " sur " ~ o.consumption|length, "deux pleins avec compteur", "")]) }}
 <section class="panel" id="consommation"><div class="panel-head"><h2>Consommation par véhicule</h2><span>{{ o.month.label }} · L/100 km, plein à plein</span></div>
 {% if o.consumption %}{% if o.consumption|selectattr('l_100km')|list %}<div class="chartbox narrow">{{ charts.hbars(cons_rows, label="Consommation de chaque véhicule comparée à sa référence") }}</div>
 <p class="note">Barre : consommation {{ o.month.noun }} (rouge si elle dépasse le seuil d'alerte). Trait noir : référence du véhicule.</p>{% endif %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th class="num">Litres</th><th class="num">Km</th><th class="num">L/100 km</th><th class="num">Référence</th><th class="num">Écart</th></tr></thead><tbody>
@@ -233,10 +249,20 @@ HOME = """{% extends "base" %}{% from "period" import bar %}{% block crumb %}{{ 
 <p class="note">Moyenne de la flotte pondérée par les kilomètres, calculée plein à plein sur les reçus portant le compteur.</p>
 {% else %}<p class="empty">Pas encore assez de pleins avec compteur pour tracer la consommation.</p>{% endif %}</section>
 {% elif view == 'echeances' %}
+{% set d_crit = o.deadlines|selectattr('level', 'equalto', 'critical')|list|length %}{% set d_warn = o.deadlines|selectattr('level', 'equalto', 'warning')|list|length %}
+{{ stats([("Urgentes", d_crit, "dépassées ou sous 7 jours", "critical" if d_crit else "good"),
+          ("Bientôt", d_warn, "sous 15 jours", "warning" if d_warn else ""),
+          ("Plus tard", o.deadlines|length - d_crit - d_warn, "d'ici 60 jours", ""),
+          ("Total", o.deadlines|length, "documents et entretiens", "")]) }}
 <section class="panel" id="echeances"><div class="panel-head"><h2>Échéances des 60 prochains jours</h2><span>documents et entretiens</span></div>
 {% if o.deadlines %}<ul class="timeline">{% for d in o.deadlines %}<li><span class="d">{{ d.when }}</span><span><b>{{ d.vehicle }}</b><br><small class="m">{{ d.what }}</small></span><span class="chip {{ d.level }}">{{ d.chip }}</span></li>{% endfor %}</ul>
 {% else %}<p class="empty">Aucune échéance dans les 60 prochains jours.</p>{% endif %}</section>
 {% elif view == 'avances' %}
+{% set late = o.advances|selectattr('late')|list|length %}
+{{ stats([("Avancé", fcfa(o.advances|sum(attribute='advanced')), o.advances|length ~ " chauffeur" ~ ('s' if o.advances|length > 1 else '') ~ " avec une avance ouverte", ""),
+          ("Justifié par les reçus", fcfa(o.advances|sum(attribute='justified')), "reçus de carburant comptés", ""),
+          ("Reste à justifier", fcfa(o.advances|sum(attribute='remaining')), "à couvrir par des reçus", "warning" if o.advances|sum(attribute='remaining') else "good"),
+          ("En retard", late, "avance non justifiée dans le délai", "critical" if late else "good")]) }}
 <section class="panel" id="avances"><div class="panel-head"><h2>Avances carburant</h2><span>rapprochement avec les reçus</span></div>
 {% if o.advances %}<div class="tablewrap"><table><thead><tr><th>Chauffeur</th><th class="num">Avancé</th><th class="num">Justifié</th><th class="num">Reste</th><th>Plus ancienne ouverte</th></tr></thead><tbody>
 {% for a in o.advances %}<tr><td>{{ a.driver }}</td><td class="num">{{ fcfa(a.advanced) }}</td><td class="num">{{ fcfa(a.justified) }}</td><td class="num"><b>{{ fcfa(a.remaining) }}</b></td>
@@ -267,10 +293,10 @@ EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %
 <div class="months">{{ bar(month, today, kinds, base ~ '/depenses', '&filtre=' ~ filtre) }}
 <a class="btn primary" href="{{ base }}/depenses.csv?mois={{ month.key }}">Télécharger (CSV)</a></div></div>
 <div class="kpis compact">
-<a class="kpi" href="{{ base }}/depenses?mois={{ month.key }}"><span class="label">Total compté</span><span class="value">{{ fcfa(total) }}</span><span class="sub">{{ counted }} pièce{{ 's' if counted > 1 }} enregistrée{{ 's' if counted > 1 }} ou validée{{ 's' if counted > 1 }}</span></a>
-<a class="kpi" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=carburant"><span class="label">Carburant</span><span class="value">{{ fcfa(groups.carburant) }}</span><span class="sub">{{ number(liters) }} L achetés</span></a>
-<a class="kpi" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=entretien"><span class="label">Entretien et réparations</span><span class="value">{{ fcfa(groups.entretien) }}</span><span class="sub">péages, amendes, autres : {{ fcfa(groups.autres) }}</span></a>
-<a class="kpi {{ 'warning' if pending else 'good' }}" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=a_verifier"><span class="label">À vérifier</span><span class="value">{{ pending }}</span><span class="sub">{{ fcfa(pending_amount) }} non comptés</span></a>
+<a class="kpi {{ 'on' if not filtre }}" href="{{ base }}/depenses?mois={{ month.key }}"><span class="label">Total compté</span><span class="value">{{ fcfa(total) }}</span><span class="sub">{{ counted }} pièce{{ 's' if counted > 1 }} enregistrée{{ 's' if counted > 1 }} ou validée{{ 's' if counted > 1 }}</span></a>
+<a class="kpi {{ 'on' if filtre == 'carburant' }}" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=carburant"><span class="label">Carburant</span><span class="value">{{ fcfa(groups.carburant) }}</span><span class="sub">{{ number(liters) }} L achetés</span></a>
+<a class="kpi {{ 'on' if filtre == 'entretien' }}" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=entretien"><span class="label">Entretien et réparations</span><span class="value">{{ fcfa(groups.entretien) }}</span><span class="sub">péages, amendes, autres : {{ fcfa(groups.autres) }}</span></a>
+<a class="kpi {{ 'warning' if pending else 'good' }} {{ 'on' if filtre == 'a_verifier' }}" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=a_verifier"><span class="label">À vérifier</span><span class="value">{{ pending }}</span><span class="sub">{{ fcfa(pending_amount) }} non comptés</span></a>
 </div>
 <section class="panel"><div class="panel-head"><h2>{{ shown|length }} pièce{{ 's' if shown|length > 1 }}{% if filtre %} · {{ expense_filters[filtre]|lower }}{% endif %}</h2><span>Total compté : {{ fcfa(total) }}CFA</span></div>
 {% if shown %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Véhicule</th><th>Chauffeur</th><th>Catégorie</th><th class="num">Montant</th><th class="num">Litres</th><th class="num">Compteur</th><th>Fournisseur</th><th>Statut</th><th>Contrôles</th><th></th></tr></thead><tbody>
