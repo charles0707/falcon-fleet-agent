@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 import hashlib
 import hmac
+from types import SimpleNamespace
 from typing import Callable
 from uuid import UUID
 from zoneinfo import available_timezones
@@ -24,7 +25,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import DictLoader, Environment, select_autoescape
 
-from . import ui
+from . import admin_conso, ui
 from .admin_store import VEHICLE_FIELDS, AdminStore
 from .espace import admin_session, client_summary
 from .maintenance import maintenance_due, maintenance_next_text
@@ -100,7 +101,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 .fgrid>button,form.stack>button.btn{justify-self:start;align-self:flex-start}
 input.s{width:72px}input.m{width:136px}td select{max-width:170px}.muted{color:var(--muted)}
 .panel-head .btns{margin-left:auto}.pagehead .btn{white-space:nowrap}
-</style></head><body>
+{{ extra_css|safe if extra_css }}</style></head><body>
 {% if admin %}<div class="app"><aside class="side">
 <a class="logo" href="/admin"><b>F</b><span><strong>Falcon Fleet</strong><small>Administration</small></span></a>
 <div class="org"><small>Espace</small><strong>FALCON · tous les clients</strong></div>
@@ -109,6 +110,7 @@ input.s{width:72px}input.m{width:136px}td select{max-width:170px}.muted{color:va
 <a href="/admin" class="{{ 'on' if nav == 'home' }}">{{ icon('clients') }}Clients</a>
 {% if t %}<a href="/admin/clients/{{ t.slug }}" class="on">{{ icon('settings') }}{{ t.name }}</a>
 <a href="/admin/clients/{{ t.slug }}/espace">{{ icon('overview') }}Son tableau de bord</a>{% endif %}
+<a href="/admin/consommation" class="{{ 'on' if nav == 'conso' }}">{{ icon('gauge') }}Consommation Claude</a>
 <a href="/admin/compte" class="{{ 'on' if nav == 'compte' }}">{{ icon('user') }}Mon compte</a></nav>
 <div class="me"><span class="avatar">{{ initials(admin) }}</span><div><strong>{{ admin }}</strong><small>Administrateur FALCON</small></div>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button title="Se déconnecter" aria-label="Se déconnecter">{{ icon('logout') }}</button></form></div>
@@ -182,7 +184,9 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <label>Écart de consommation toléré (%)<input name="fuel_gap" inputmode="decimal" value="{{ fuel_gap }}"></label>
 <label>Écart de prix au litre toléré (%)<input name="price_tolerance" inputmode="decimal" value="{{ price_tol }}"></label>
 <label>Délai de justification d'une avance (jours)<input name="advance_days" inputmode="numeric" value="{{ advance_days }}"></label>
+<label>Quota mensuel de lectures de photos (vide : illimité)<input name="ai_quota" inputmode="numeric" value="{{ ai_quota or '' }}" placeholder="ex. {{ quota_hint }}"></label>
 </div>
+<p class="note">Quota : nombre de photos que le bot lit avec Claude chaque mois pour ce client (≈ 16 par véhicule). Au-delà, le bot continue ; le client et ses référents sont prévenus à 80 % puis à 100 %, et le dépassement apparaît dans Consommation Claude.</p>
 <p class="note">Le plus simple : chaque utilisateur de l'espace client crée son lien d'alertes dans Gestion > Équipe (aucun identifiant à recopier). Sinon, un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button class="btn primary">Enregistrer</button></form></section>
 
 <section class="panel" id="vehicules"><div class="panel-head"><h2>Véhicules</h2></div><div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>L/100 km</th><th>L/h ralenti</th><th>Contrôle</th><th>Unité Wialon</th><th>Actif</th><th></th></tr></thead><tbody>
@@ -262,7 +266,7 @@ ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% blo
 <button class="big">Changer</button></form></section>{% endblock %}"""
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "home": HOME, "client": CLIENT,
-                                             "account": ACCOUNT}),
+                                             "account": ACCOUNT, "conso": admin_conso.CONSO}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
 ACCESS_ROLES = [("lecture", "Consultation"), ("gestion", "Gestion")]
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
@@ -519,6 +523,8 @@ def build_router(deps: AdminDeps) -> APIRouter:
                     fuel_gap=_fmt(round(rules.fuel_gap_ratio * 100, 1)),
                     price_tol=_fmt(round(rules.fuel_price_tolerance_ratio * 100, 1)),
                     advance_days=rules.advance_justify_days, controls=CONTROLS,
+                    ai_quota=t.settings.get("ai_quota_readings"),
+                    quota_hint=admin_conso.DEFAULT_READINGS * max(1, sum(1 for v in st.vehicle_rows(t.id) if v["active"])),
                     vehicles=st.vehicle_rows(t.id), drivers=st.driver_rows(t.id),
                     plans=[_plan_row(m, datetime.now(t.tz).date(), rules) for m in st.maintenance_rows(t.id)],
                     users=st.users(t.id), roles=ACCESS_ROLES,
@@ -529,7 +535,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
                       timezone: str = Form(...), referents: str = Form(""), direction: str = Form(""),
                       price_super: str = Form(""), price_gasoil: str = Form(""),
                       document_alert_days: str = Form(""), fuel_gap: str = Form(""),
-                      price_tolerance: str = Form(""), advance_days: str = Form("")):
+                      price_tolerance: str = Form(""), advance_days: str = Form(""), ai_quota: str = Form("")):
         s = require(request)
         check_csrf(s, csrf)
         t, _ = tenant_or_404(slug)
@@ -566,6 +572,11 @@ def build_router(deps: AdminDeps) -> APIRouter:
             else:
                 rules.pop("advance_justify_days", None)
             settings["rules"] = rules
+            quota = _num(ai_quota, int)
+            if quota:
+                settings["ai_quota_readings"] = quota
+            else:
+                settings.pop("ai_quota_readings", None)
         except ValueError:
             return back(slug, err="champ")
         st.update_tenant(t.id, name=name.strip() or t.name, timezone=timezone.strip(), settings=settings)
@@ -802,4 +813,5 @@ def build_router(deps: AdminDeps) -> APIRouter:
                  {"role": role, "actif": active == "1", "mot_de_passe": bool(password)})
         return back(slug, ok="acces_modifie", anchor="#acces")
 
+    admin_conso.add_routes(r, SimpleNamespace(store=st, require=require, check_csrf=check_csrf, page=page))
     return r

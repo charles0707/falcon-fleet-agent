@@ -99,7 +99,7 @@ def espace(pg):
     with psycopg.connect(admin_dsn, autocommit=True) as c:
         for slug in ("espace-a", "espace-b"):
             tid = ids[slug]
-            for table in ("client_users", "audit_log", "fuel_advances", "incidents", "expenses", "stored_files",
+            for table in ("ai_usage", "alerts_sent", "client_users", "audit_log", "fuel_advances", "incidents", "expenses", "stored_files",
                           "maintenance_plans", "vehicle_documents", "messages", "drivers", "vehicles"):
                 c.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tid,))
             c.execute("DELETE FROM tenants WHERE id = %s", (tid,))
@@ -563,3 +563,20 @@ def test_tableau_de_bord_par_semaine_et_par_jour(espace):
     day = client.get(f"/espace/espace-a/rapport?mois={TODAY:%Y-%m-%d}").text
     assert "Rapport des coûts" in day and 'class="on">Jour</a>' in day
     assert 'class="on">Jour</a>' in client.get(f"/espace/espace-a/depenses?mois={TODAY:%Y-%m-%d}").text
+
+
+def test_quota_de_lectures_visible_dans_l_espace(espace, pg):
+    app, ids, _ = espace
+    client = connect(app, "espace-a", "direction@a.example")
+    assert "Lectures de photos" not in client.get("/espace/espace-a").text     # pas de quota : rien à afficher
+    with psycopg.connect(pg[0], autocommit=True) as c:
+        c.execute("""UPDATE tenants SET settings = settings || '{"ai_quota_readings": 4}'::jsonb WHERE id = %s""",
+                  (ids["espace-a"],))
+        for _ in range(3):
+            c.execute("INSERT INTO ai_usage (tenant_id, model, purpose, ok, cost_usd) VALUES (%s, 'claude-opus-5-5', "
+                      "'recu_carburant', true, 0.05)", (ids["espace-a"],))
+    page = client.get("/espace/espace-a").text
+    assert "Lectures de photos par l'assistant" in page and "75 %" in page and "sur 4" in page
+    assert "reste <strong>1</strong>" in page
+    other = connect(app, "espace-b", "direction@b.example")
+    assert "Lectures de photos" not in other.get("/espace/espace-b").text

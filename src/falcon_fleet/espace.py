@@ -31,6 +31,7 @@ from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, KINDS, STATUS_L
                         build_overview, fcfa, number)
 from . import charts, espace_carte, espace_gestion, ui
 from .espace_store import EspaceStore
+from .extraction import quota_of, quota_state
 from .store import PostgresStore
 from .vault import Vault, check_password, hash_password
 
@@ -152,6 +153,10 @@ HOME = """{% extends "base" %}{% block crumb %}{{ titles[view][0] }}{% endblock 
 {% if view == 'synthese' %}
 <div class="kpis">{% for k in o.kpis %}<a class="kpi {{ k.tone }}" href="{{ base }}/{{ k.href }}?mois={{ mois }}"><span class="label">{{ k.label }}</span><span class="value">{{ k.value }}</span>
 <span class="sub">{{ k.sub }}</span>{% if k.delta %}<span class="delta {{ k.delta_tone }}">{{ k.delta }}</span>{% endif %}</a>{% endfor %}</div>
+{% if ai.quota %}<section class="panel"><div class="panel-head"><h2>Lectures de photos par l'assistant</h2><span>quota du mois attribué par FALCON</span></div>
+<div class="quota"><p><strong>{{ number(ai.used) }}</strong> sur {{ number(ai.quota) }} · reste <strong>{{ number([ai.quota - ai.used, 0]|max) }}</strong></p>
+<div class="meter" role="img" aria-label="{{ ai.pct }} % du quota utilisés"><span class="{{ ai.state }}" style="width:{{ [ai.pct, 100]|min }}%"></span></div><span class="chip {{ ai.state }}">{{ ai.pct }} %</span></div>
+<p class="note">Chaque reçu, compteur ou document envoyé au bot compte pour une lecture. Au-delà du quota, l'assistant continue de lire vos photos ; le dépassement est facturé par FALCON.</p></section>{% endif %}
 
 <div class="grid21" id="analyses">
 <section class="panel"><div class="panel-head"><h2>Évolution des dépenses</h2><span>{{ o.trend|length }} {{ o.month.trend_unit }} · FCFA</span></div>
@@ -454,7 +459,16 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                     month_total=sum(a for _, _, a in o.month_groups),
                     trend_l100=[(p.label, p.l_100km) for p in o.trend],
                     cons_rows=[(c.label, c.l_100km, c.reference, c.over) for c in o.consumption],
-                    now=f"{now:%d/%m/%Y à %H h %M}", gap_pct=round(t.rules.fuel_gap_ratio * 100))
+                    now=f"{now:%d/%m/%Y à %H h %M}", gap_pct=round(t.rules.fuel_gap_ratio * 100),
+                    ai=ai_quota(t, now) if view == "synthese" else {})
+
+    def ai_quota(t, now) -> dict:
+        quota = quota_of(t)
+        if not quota:
+            return {}
+        used = st.count_ai_usage(t.id, now.replace(day=1, hour=0, minute=0, second=0, microsecond=0))
+        pct = round(100 * used / quota)
+        return {"quota": quota, "used": used, "pct": pct, "state": quota_state(pct)}
 
     @r.get("", response_class=HTMLResponse)
     def home(request: Request, slug: str, mois: str | None = None):
