@@ -102,12 +102,17 @@ section.panel>:first-child:not(.panel-head){margin-top:18px}
 
 /* -- à traiter ------------------------------------------------------------------------------- */
 .queue{list-style:none;margin-left:0!important;margin-right:0!important;padding:0;display:flex;flex-direction:column}
-.queue li{display:grid;grid-template-columns:96px 1fr auto;gap:8px 16px;align-items:center;padding:12px 20px;border-top:1px solid var(--grid);position:relative}
+.queue li{display:grid;grid-template-columns:84px minmax(0,1fr) auto;gap:4px 14px;align-items:center;padding:8px 20px;border-top:1px solid var(--grid);position:relative}
 .queue li:first-child{border-top:0}
-.queue li::before{content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:0 3px 3px 0;background:var(--line)}
+.queue li::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:3px;border-radius:0 3px 3px 0;background:var(--line)}
 .queue li.critical::before{background:var(--critical)}.queue li.warning::before{background:var(--warning)}.queue li.info::before{background:var(--info)}
 .queue li .chip{justify-self:start}
-.queue .txt{min-width:0}.queue .txt b{display:block;font-weight:600;color:var(--ink)}.queue .txt small{color:var(--muted);font-size:12px}
+.queue .txt{min-width:0}.queue .txt b{display:block;font-weight:600;color:var(--ink)}.queue .txt small{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.queue .btns{gap:6px}.queue .btn{padding:4px 10px;font-size:12.5px}
+details.more{margin:0!important;border-top:1px solid var(--grid)}
+details.more>summary{padding:10px 20px;font-size:13px;list-style-position:inside}
+details.more>.queue{border-top:1px solid var(--grid)}
+section.panel:has(.queue)>details.more:last-child{margin-bottom:0!important}
 section.panel:has(.queue)>.queue:last-child{margin-bottom:0}
 .empty{color:var(--muted);margin:0}
 
@@ -202,7 +207,7 @@ code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-bre
 .content{padding:16px 16px 48px;gap:16px}
 }
 @media (max-width:560px){
-.queue li{grid-template-columns:1fr}.btns{justify-content:flex-start}
+.queue li{grid-template-columns:1fr}.queue .txt small{white-space:normal}details.more>summary{padding:10px 16px}.btns{justify-content:flex-start}
 .timeline li{grid-template-columns:80px 1fr}.timeline li .chip{grid-column:2;justify-self:start}
 section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{padding:12px 16px}.queue li,.timeline li{padding:12px 16px}
 }

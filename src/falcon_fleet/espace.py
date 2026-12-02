@@ -123,8 +123,11 @@ HOME = """{% extends "base" %}{% block body %}
 {% if o.month.next.start <= o.today %}<a class="btn" href="{{ base }}?mois={{ o.month.next.key }}">{{ o.month.next.label }} ›</a>{% endif %}
 <span class="stamp">Données du {{ now }}</span></div></div>
 
-<section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{{ o.queue|length }} élément{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
-{% if o.queue %}<ul class="queue">{% for it in o.queue %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
+<div class="kpis">{% for k in o.kpis %}<div class="kpi"><span class="label">{{ k[0] }}</span><span class="value">{{ k[1] }}</span><span class="sub">{{ k[2] }}</span></div>{% endfor %}</div>
+
+{% set crit = o.queue|selectattr('level', 'equalto', 'critical')|list|length %}{% set shown = 5 %}
+<section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{% if crit %}<span class="chip critical">{{ crit }} urgent{{ 's' if crit > 1 }}</span> {% endif %}{{ o.queue|length }} point{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
+{% if o.queue %}<ul class="queue">{% for it in o.queue[:shown] %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
 <div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
 <div class="btns">{% if it.expense_id %}{% if it.has_photo %}<a class="btn" href="{{ base }}/pieces/{{ it.expense_id }}" target="_blank" rel="noopener">Voir la photo</a>{% endif %}
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
@@ -134,9 +137,17 @@ HOME = """{% extends "base" %}{% block body %}
 {% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
 {% if it.document %}<a class="btn primary" href="{{ base }}/gestion?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}#documents">Saisir le nouveau document</a>{% endif %}
 {% if it.driver_id %}<a class="btn" href="{{ base }}/gestion?chauffeur={{ it.driver_id }}#avances">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
+{% if o.queue|length > shown %}<details class="more"><summary>Voir les {{ o.queue|length - shown }} autres points</summary><ul class="queue">{% for it in o.queue[shown:] %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
+<div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
+<div class="btns">{% if it.expense_id %}{% if it.has_photo %}<a class="btn" href="{{ base }}/pieces/{{ it.expense_id }}" target="_blank" rel="noopener">Voir la photo</a>{% endif %}
+{% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
+<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}
+{% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
+<a class="btn" href="{{ base }}/gestion#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
+{% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
+{% if it.document %}<a class="btn primary" href="{{ base }}/gestion?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}#documents">Saisir le nouveau document</a>{% endif %}
+{% if it.driver_id %}<a class="btn" href="{{ base }}/gestion?chauffeur={{ it.driver_id }}#avances">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul></details>{% endif %}
 {% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
-
-<div class="kpis">{% for k in o.kpis %}<div class="kpi"><span class="label">{{ k[0] }}</span><span class="value">{{ k[1] }}</span><span class="sub">{{ k[2] }}</span></div>{% endfor %}</div>
 
 <section class="panel" id="parc"><div class="panel-head"><h2>Parc</h2><span>{{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }} actif{{ 's' if o.fleet|length > 1 }}</span></div>
 <div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Compteur (km)</th><th class="num">Km du mois</th><th>Prochain document</th><th>Entretien</th><th class="num">Dépenses du mois</th></tr></thead><tbody>
