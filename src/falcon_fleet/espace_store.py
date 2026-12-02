@@ -6,11 +6,24 @@ connecté : la base elle-même empêche un utilisateur de voir les données d'un
 
 from __future__ import annotations
 
+import secrets
 from datetime import date
 from uuid import UUID
 
 from .controls import COUNTED_ADVANCES, advance_balance
-from .store import COUNTED_EXPENSES, PostgresStore
+from .store import COUNTED_EXPENSES, PostgresStore, _set_contact
+
+VEHICLE_FIELDS = {
+    "label": str, "plate": str, "category": str, "fuel_type": str, "tank_capacity_l": float,
+    "fuel_reference_l_100km": float, "fuel_reference_l_h": float, "fuel_control": str,
+    "wialon_unit_id": int, "odometer_km": float, "active": bool,
+}
+
+
+def new_link_code() -> str:
+    """Code d'activation d'un chauffeur, à usage unique (lien t.me/<bot>?start=<code>)."""
+    return secrets.token_urlsafe(9)
+
 
 EXPENSE_COLUMNS = """e.id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.created_at, e.amount_fcfa,
                      e.liters, e.odometer_km, e.vendor, e.status, e.anomalies, e.receipt_file_key,
@@ -28,6 +41,12 @@ class EspaceStore(PostgresStore):
     def get_user(self, tenant_id: UUID, user_id: UUID) -> dict | None:
         with self._tx(tenant_id) as c:
             return c.execute("SELECT * FROM client_users WHERE id = %s AND active", (user_id,)).fetchone()
+
+    def admin_user(self, admin_id: UUID) -> dict | None:
+        """Administrateur FALCON actif (compte unique qui gère tous les clients)."""
+        with self._tx() as c:
+            return c.execute("SELECT id, email, password_hash FROM admin_users WHERE id = %s AND active",
+                             (admin_id,)).fetchone()
 
     def touch_user_login(self, tenant_id: UUID, user_id: UUID) -> None:
         with self._tx(tenant_id) as c:
@@ -51,8 +70,51 @@ class EspaceStore(PostgresStore):
                 (tenant_id, email.strip().lower(), full_name, role, password_hash)).fetchone() is not None
 
     def update_user(self, tenant_id: UUID, user_id: UUID, *, role: str, active: bool) -> None:
+        """Rôle et activation d'un accès. Les alertes Telegram suivent : un accès désactivé ne les reçoit
+        plus, un changement de rôle le fait passer de la liste des référents à celle de la direction."""
         with self._tx(tenant_id) as c:
-            c.execute("UPDATE client_users SET role = %s, active = %s WHERE id = %s", (role, active, user_id))
+            row = c.execute("UPDATE client_users SET role = %s, active = %s WHERE id = %s RETURNING telegram_chat_id",
+                            (role, active, user_id)).fetchone()
+            if row and row["telegram_chat_id"]:
+                _set_contact(c, tenant_id, row["telegram_chat_id"], role if active else None)
+                if not active:
+                    c.execute("UPDATE client_users SET telegram_chat_id = NULL WHERE id = %s", (user_id,))
+
+    # -- alertes Telegram des utilisateurs (référents, direction) -----------------------------------
+
+    def new_telegram_code(self, tenant_id: UUID, user_id: UUID) -> str:
+        code = "a" + secrets.token_urlsafe(9)
+        with self._tx(tenant_id) as c:
+            c.execute("UPDATE client_users SET telegram_link_code = %s WHERE id = %s AND active", (code, user_id))
+        return code
+
+    def stop_telegram(self, tenant_id: UUID, user_id: UUID) -> None:
+        with self._tx(tenant_id) as c:
+            row = c.execute("SELECT telegram_chat_id FROM client_users WHERE id = %s FOR UPDATE", (user_id,)).fetchone()
+            c.execute("UPDATE client_users SET telegram_chat_id = NULL, telegram_link_code = NULL WHERE id = %s",
+                      (user_id,))
+            if row and row["telegram_chat_id"]:
+                _set_contact(c, tenant_id, row["telegram_chat_id"], None)
+
+    # -- actions de gestion --------------------------------------------------------------------------
+
+    def close_incident(self, tenant_id: UUID, incident_id: UUID, cost_fcfa: float | None) -> bool:
+        with self._tx(tenant_id) as c:
+            return c.execute("""UPDATE incidents SET status = 'clos', cost_fcfa = coalesce(%s, cost_fcfa)
+                                WHERE id = %s AND status <> 'clos' RETURNING id""",
+                             (cost_fcfa, incident_id)).fetchone() is not None
+
+    def maintenance_done(self, tenant_id: UUID, plan_id: UUID, km: float | None, on: date) -> dict | None:
+        """Entretien fait : le cycle repart du kilométrage et de la date donnés (compteur actuel par défaut)."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """UPDATE maintenance_plans p SET last_done_on = %s,
+                       last_done_km = coalesce(%s, (SELECT odometer_km FROM vehicles v WHERE v.id = p.vehicle_id))
+                   WHERE p.id = %s RETURNING p.operation, p.vehicle_id""", (on, km, plan_id)).fetchone()
+
+    def driver(self, tenant_id: UUID, driver_id: UUID) -> dict | None:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT * FROM drivers WHERE id = %s AND active", (driver_id,)).fetchone()
 
     # -- tableau de bord ------------------------------------------------------------------------------
 
@@ -63,10 +125,6 @@ class EspaceStore(PostgresStore):
     def vehicle_rows(self, tenant_id: UUID) -> list[dict]:
         with self._tx(tenant_id) as c:
             return c.execute("SELECT * FROM vehicles ORDER BY label").fetchall()
-
-    def driver_rows(self, tenant_id: UUID) -> list[dict]:
-        with self._tx(tenant_id) as c:
-            return c.execute("SELECT id, full_name, vehicle_id, active FROM drivers ORDER BY full_name").fetchall()
 
     def expenses_between(self, tenant_id: UUID, start: date, end: date) -> list[dict]:
         with self._tx(tenant_id) as c:
@@ -116,6 +174,82 @@ class EspaceStore(PostgresStore):
     def stored_file(self, tenant_id: UUID, key: str) -> dict | None:
         with self._tx(tenant_id) as c:
             return c.execute("SELECT media_type, content FROM stored_files WHERE key = %s", (key,)).fetchone()
+
+    # -- gestion du parc (partagée avec l'espace d'administration) ---------------------------------
+
+    def update_vehicle(self, tenant_id: UUID, vehicle_id: UUID, values: dict) -> None:
+        cols = [k for k in values if k in VEHICLE_FIELDS]
+        if not cols:
+            return
+        from psycopg import sql
+
+        query = sql.SQL("UPDATE vehicles SET {} WHERE id = %s").format(
+            sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in cols))
+        with self._tx(tenant_id) as c:
+            c.execute(query, [values[k] for k in cols] + [vehicle_id])
+
+    # -- entretiens ---------------------------------------------------------------------------------
+
+    def maintenance_rows(self, tenant_id: UUID) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT p.*, v.label, v.odometer_km FROM maintenance_plans p
+                                JOIN vehicles v ON v.id = p.vehicle_id
+                                ORDER BY v.label, p.operation""").fetchall()
+
+    def add_maintenance(self, tenant_id: UUID, vehicle_id: UUID, values: dict) -> UUID:
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """INSERT INTO maintenance_plans (tenant_id, vehicle_id, operation, interval_km,
+                       interval_months, last_done_km, last_done_on) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (tenant_id, vehicle_id, values["operation"], values["interval_km"], values["interval_months"],
+                 values["last_done_km"], values["last_done_on"])).fetchone()["id"]
+
+    def update_maintenance(self, tenant_id: UUID, plan_id: UUID, values: dict) -> None:
+        with self._tx(tenant_id) as c:
+            c.execute("""UPDATE maintenance_plans SET operation = %s, interval_km = %s, interval_months = %s,
+                             last_done_km = %s, last_done_on = %s WHERE id = %s""",
+                      (values["operation"], values["interval_km"], values["interval_months"],
+                       values["last_done_km"], values["last_done_on"], plan_id))
+
+    def delete_maintenance(self, tenant_id: UUID, plan_id: UUID) -> None:
+        with self._tx(tenant_id) as c:
+            c.execute("DELETE FROM maintenance_plans WHERE id = %s", (plan_id,))
+
+    # -- chauffeurs ---------------------------------------------------------------------------------
+
+    def driver_rows(self, tenant_id: UUID) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """SELECT d.*, v.label AS vehicle_label FROM drivers d
+                   LEFT JOIN vehicles v ON v.id = d.vehicle_id
+                   ORDER BY d.active DESC, d.full_name""").fetchall()
+
+    def active_driver_named(self, tenant_id: UUID, full_name: str) -> bool:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT 1 FROM drivers WHERE active AND lower(full_name) = lower(%s)",
+                             (full_name,)).fetchone() is not None
+
+    def add_driver(self, tenant_id: UUID, full_name: str, vehicle_id: UUID | None) -> str:
+        code = new_link_code()
+        with self._tx(tenant_id) as c:
+            c.execute("INSERT INTO drivers (tenant_id, full_name, vehicle_id, link_code) VALUES (%s, %s, %s, %s)",
+                      (tenant_id, full_name, vehicle_id, code))
+        return code
+
+    def update_driver(self, tenant_id: UUID, driver_id: UUID, *, vehicle_id: UUID | None, active: bool) -> None:
+        with self._tx(tenant_id) as c:
+            c.execute("UPDATE drivers SET vehicle_id = %s, active = %s WHERE id = %s",
+                      (vehicle_id, active, driver_id))
+
+    def new_driver_code(self, tenant_id: UUID, driver_id: UUID) -> str | None:
+        """Nouveau lien d'activation (téléphone changé ou perdu) : l'ancien compte Telegram est détaché.
+        None si le chauffeur est inactif (le lien serait refusé à l'activation)."""
+        code = new_link_code()
+        with self._tx(tenant_id) as c:
+            row = c.execute("""UPDATE drivers SET link_code = %s, telegram_user_id = NULL, telegram_chat_id = NULL
+                               WHERE id = %s AND active RETURNING id""", (code, driver_id)).fetchone()
+        return code if row else None
+
 
 
 __all__ = ["EspaceStore", "COUNTED_EXPENSES"]

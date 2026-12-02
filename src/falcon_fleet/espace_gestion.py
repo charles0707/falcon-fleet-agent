@@ -1,0 +1,473 @@
+"""Espace client, page « Gestion » : le client tient lui-même son parc, sans passer par FALCON ni par
+des commandes Telegram (rôle Gestion uniquement).
+
+Documents, entretiens, chauffeurs et liens d'activation, véhicules, avances, incidents, accès de son
+équipe et alertes Telegram par simple lien. Chaque écriture se fait sous la Row Level Security du
+client et est inscrite au journal d'audit.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import date, datetime
+from types import SimpleNamespace
+from uuid import UUID
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import RedirectResponse
+
+from .dashboard import INCIDENT_LABELS
+from .deadlines import DOC_LABELS, document_status
+from .maintenance import maintenance_due, maintenance_next_text
+from .vault import hash_password
+
+log = logging.getLogger("falcon_fleet")
+
+DOC_TYPES = list(DOC_LABELS.items())
+METHODS = [("especes", "Espèces"), ("mobile_money", "Mobile Money"), ("autre", "Autre")]
+METHOD_TEXT = {"especes": "en espèces", "mobile_money": "par Mobile Money", "autre": ""}
+EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
+MIN_PASSWORD = 12
+
+MESSAGES = {
+    "document": "Document enregistré : les alertes repartent sur la nouvelle échéance.",
+    "entretien_fait": "Entretien noté comme fait : le prochain est recalculé.",
+    "entretien": "Entretien ajouté.",
+    "chauffeur": "Chauffeur ajouté : envoyez-lui son lien d'activation (bouton « Copier » ou par SMS/WhatsApp).",
+    "chauffeur_modifie": "Chauffeur mis à jour.",
+    "lien": "Nouveau lien d'activation créé : l'ancien téléphone est détaché.",
+    "vehicule": "Véhicule mis à jour.",
+    "avance": "Avance enregistrée.",
+    "avance_prevenu": "Avance enregistrée : le chauffeur doit confirmer la réception sur Telegram.",
+    "incident": "Incident clos.",
+    "acces": "Accès créé : transmettez l'adresse, l'e-mail et le mot de passe provisoire à la personne.",
+    "acces_modifie": "Accès mis à jour.",
+    "telegram": "Lien créé : ouvrez-le sur le téléphone qui doit recevoir les alertes.",
+    "telegram_arret": "Vous ne recevez plus les alertes sur Telegram.",
+}
+ERRORS = {
+    "champ": "Valeur invalide ou manquante dans le formulaire.",
+    "date": "Date invalide.",
+    "entretien": "Indiquez l'opération et au moins un intervalle (km ou mois).",
+    "chauffeur_existe": "Un chauffeur actif porte déjà ce nom.",
+    "chauffeur_inactif": "Réactivez d'abord ce chauffeur.",
+    "acces": f"Accès incomplet : nom, e-mail valide et mot de passe provisoire de {MIN_PASSWORD} caractères au moins.",
+    "acces_existe": "Un accès existe déjà pour cet e-mail.",
+    "soi_meme": "Vous ne pouvez pas retirer votre propre rôle Gestion ni désactiver votre propre accès.",
+    "bot": "Le bot Telegram de votre flotte n'est pas encore configuré : contactez FALCON.",
+}
+
+GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block body %}
+<div class="pagehead"><h1>Gestion de la flotte</h1><p>Tout se règle ici ; les chauffeurs continuent d'utiliser l'assistant Telegram.</p></div>
+<nav class="subnav" aria-label="Rubriques"><a href="#documents">Documents</a><a href="#entretiens">Entretiens</a><a href="#chauffeurs">Chauffeurs</a>
+<a href="#avances">Avances</a><a href="#incidents">Incidents</a><a href="#vehicules">Véhicules</a><a href="#equipe">Équipe et alertes</a></nav>
+
+<section class="panel" id="documents"><div class="panel-head"><h2>Documents des véhicules</h2><span>assurance, visite technique, vignette…</span></div>
+<form method="post" action="{{ base }}/gestion/documents" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Véhicule<select name="vehicle_id" required>{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id|string == pre_vehicle }}>{{ v.label }}</option>{% endfor %}</select></label>
+<label>Document<select name="doc_type">{% for k, l in doc_types %}<option value="{{ k }}" {{ 'selected' if k == pre_type }}>{{ l|capitalize }}</option>{% endfor %}</select></label>
+<label>Valable jusqu'au<input name="expires_on" type="date" required></label>
+<label>Numéro (facultatif)<input name="number"></label>
+<button class="btn primary">Enregistrer</button></form>
+<p class="note">Le nouveau document remplace le précédent du même type. Les chauffeurs peuvent aussi envoyer la photo à l'assistant, qui lit la date.</p>
+{% if documents %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Document</th><th>Échéance</th><th>Statut</th></tr></thead><tbody>
+{% for d in documents %}<tr><td>{{ d.vehicle_label }}</td><td>{{ d.label }}</td><td>{{ d.expires_on.strftime('%d/%m/%Y') if d.expires_on else '—' }}</td><td><span class="chip {{ d.level }}">{{ d.status }}</span></td></tr>{% endfor %}</tbody></table></div>{% endif %}</section>
+
+<section class="panel" id="entretiens"><div class="panel-head"><h2>Entretiens</h2><span>prochaine échéance au premier atteint : km ou date</span></div>
+{% if plans %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Opération</th><th>Fréquence</th><th>Prochaine échéance</th><th>Statut</th><th>Fait le / à</th></tr></thead><tbody>
+{% for m in plans %}<tr id="plan-{{ m.id }}"><td>{{ m.label }}</td><td>{{ m.operation }}</td><td>{{ m.every }}</td><td>{{ m.next }}</td><td><span class="chip {{ m.level }}">{{ m.status }}</span></td>
+<td><form method="post" action="{{ base }}/gestion/entretiens/{{ m.id }}/fait" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}">
+<input name="done_on" type="date" value="{{ today.isoformat() }}" aria-label="Date"><input name="done_km" inputmode="numeric" placeholder="km (compteur actuel)" aria-label="Kilométrage" class="km">
+<button class="btn primary">Fait</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<details><summary>Ajouter un entretien à suivre</summary>
+<form method="post" action="{{ base }}/gestion/entretiens" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Véhicule<select name="vehicle_id" required>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
+<label>Opération<input name="operation" value="Vidange" required></label>
+<label>Tous les (km)<input name="interval_km" inputmode="numeric" placeholder="10000"></label>
+<label>Tous les (mois)<input name="interval_months" inputmode="numeric" placeholder="6"></label>
+<label>Dernière fois le<input name="last_done_on" type="date"></label>
+<label>Dernière fois à (km)<input name="last_done_km" inputmode="numeric"></label>
+<button class="btn primary">Ajouter</button></form></details></section>
+
+<section class="panel" id="chauffeurs"><div class="panel-head"><h2>Chauffeurs</h2><span>{{ drivers|selectattr('active')|list|length }} actifs</span></div>
+<div class="tablewrap"><table><thead><tr><th>Nom</th><th>Véhicule</th><th>Assistant Telegram</th><th>Actif</th><th></th></tr></thead><tbody>
+{% for d in drivers %}{% set f = 'd-' ~ d.id %}<tr><td>{{ d.full_name }}</td>
+<td><select form="{{ f }}" name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == d.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select></td>
+<td class="wrap-text">{% if d.telegram_user_id %}<span class="chip good">activé</span>{% elif d.link_code and bot %}<span class="chip warning">à activer</span><br><code>https://t.me/{{ bot }}?start={{ d.link_code }}</code>{% elif d.link_code %}<span class="chip muted">bot non configuré</span>{% endif %}</td>
+<td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if d.active }} aria-label="Actif"></td>
+<td><form id="{{ f }}" method="post" action="{{ base }}/gestion/chauffeurs/{{ d.id }}" class="btns"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
+{% if d.active %}<button class="btn" formaction="{{ base }}/gestion/chauffeurs/{{ d.id }}/lien">Nouveau lien</button>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
+<form method="post" action="{{ base }}/gestion/chauffeurs" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Nouveau chauffeur<input name="full_name" required placeholder="Nom et prénom"></label>
+<label>Véhicule<select name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
+<button class="btn primary">Ajouter</button></form>
+<p class="note">Le chauffeur ouvre son lien sur son téléphone : l'assistant le reconnaît aussitôt. Téléphone perdu ou changé : « Nouveau lien ».</p></section>
+
+<section class="panel" id="avances"><div class="panel-head"><h2>Avances carburant</h2><span>remplace la commande /avance</span></div>
+<form method="post" action="{{ base }}/gestion/avances" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Chauffeur<select name="driver_id" required>{% for d in drivers if d.active %}<option value="{{ d.id }}" {{ 'selected' if d.id|string == pre_driver }}>{{ d.full_name }}</option>{% endfor %}</select></label>
+<label>Montant (FCFA)<input name="amount" inputmode="numeric" required placeholder="50000"></label>
+<label>Remise<select name="method">{% for k, l in methods %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
+<label>Le<input name="given_on" type="date" value="{{ today.isoformat() }}" required></label>
+<button class="btn primary">Enregistrer l'avance</button></form>
+<p class="note">Le chauffeur confirme la réception sur Telegram ; ses reçus de carburant justifient ensuite l'avance. Le solde par chauffeur est sur la <a href="{{ base }}#avances">vue d'ensemble</a>.</p></section>
+
+<section class="panel" id="incidents"><div class="panel-head"><h2>Incidents ouverts</h2><span>pannes, accidents, amendes signalés par les chauffeurs</span></div>
+{% if incidents %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Véhicule</th><th>Type</th><th>Description</th><th>Clore</th></tr></thead><tbody>
+{% for i in incidents %}<tr id="incident-{{ i.id }}"><td>{{ (i.occurred_at or i.created_at).strftime('%d/%m/%Y') }}</td><td>{{ vehicle_labels.get(i.vehicle_id, '—') }}</td><td>{{ incident_labels.get(i.kind, i.kind) }}</td><td class="wrap-text">{{ i.description or '' }}</td>
+<td><form method="post" action="{{ base }}/gestion/incidents/{{ i.id }}/clore" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="cost" inputmode="numeric" placeholder="coût FCFA (facultatif)" class="km" aria-label="Coût"><button class="btn primary">Clore</button></form></td></tr>{% endfor %}</tbody></table></div>
+{% else %}<p class="empty">Aucun incident ouvert.</p>{% endif %}</section>
+
+<section class="panel" id="vehicules"><div class="panel-head"><h2>Véhicules</h2><span>données utilisées par les contrôles du carburant</span></div>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>Référence (L/100 km)</th><th></th></tr></thead><tbody>
+{% for v in vehicles if v.active %}{% set f = 'v-' ~ v.id %}<tr><td>{{ v.label }}</td>
+<td><input form="{{ f }}" name="plate" value="{{ v.plate or '' }}" class="km" aria-label="Immatriculation"></td>
+<td><select form="{{ f }}" name="fuel_type" aria-label="Carburant"><option value=""></option>{% for ft in ['super', 'gasoil'] %}<option {{ 'selected' if v.fuel_type == ft }}>{{ ft }}</option>{% endfor %}</select></td>
+<td><input form="{{ f }}" name="tank_capacity_l" value="{{ num(v.tank_capacity_l) }}" class="s" inputmode="decimal" aria-label="Réservoir"></td>
+<td><input form="{{ f }}" name="fuel_reference_l_100km" value="{{ num(v.fuel_reference_l_100km) }}" class="s" inputmode="decimal" aria-label="Référence"></td>
+<td><form id="{{ f }}" method="post" action="{{ base }}/gestion/vehicules/{{ v.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button></form></td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Ajout ou retrait d'un véhicule : contactez FALCON (il est relié à sa balise de suivi).</p></section>
+
+<section class="panel" id="equipe"><div class="panel-head"><h2>Équipe et alertes Telegram</h2><span>qui consulte ce tableau de bord, qui reçoit les alertes</span></div>
+{% if not user.falcon %}<div class="callout"><b>Recevoir les alertes sur mon téléphone</b>
+{% if user.telegram_chat_id %}<p>Vous les recevez déjà sur Telegram.</p>
+<form method="post" action="{{ base }}/gestion/equipe/telegram/arret"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Ne plus les recevoir</button></form>
+{% elif my_link %}<p>Ouvrez ce lien sur votre téléphone (Telegram installé) : <a href="{{ my_link }}" rel="noopener">{{ my_link }}</a></p>
+{% else %}<p>Un clic, puis ouvrez le lien sur votre téléphone : aucun identifiant à recopier.</p>
+<form method="post" action="{{ base }}/gestion/equipe/telegram"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Créer mon lien</button></form>{% endif %}</div>{% endif %}
+<div class="tablewrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Alertes Telegram</th><th>Dernière connexion</th><th>Actif</th><th>Mot de passe provisoire</th><th></th></tr></thead><tbody>
+{% for u in users %}{% set f = 'u-' ~ u.id %}<tr><td>{{ u.full_name }}</td><td>{{ u.email }}</td>
+<td><select form="{{ f }}" name="role" aria-label="Rôle">{% for k, l in roles.items() %}<option value="{{ k }}" {{ 'selected' if u.role == k }}>{{ l }}</option>{% endfor %}</select></td>
+<td>{% if u.telegram_chat_id %}<span class="chip good">oui</span>{% elif u.telegram_link_code and bot %}<span class="chip warning">lien envoyé</span><br><code>https://t.me/{{ bot }}?start={{ u.telegram_link_code }}</code>{% else %}<span class="chip muted">non</span>{% endif %}</td>
+<td>{{ u.last_login_at.strftime('%d/%m/%Y') if u.last_login_at else 'jamais' }}</td>
+<td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if u.active }} aria-label="Actif"></td>
+<td><input form="{{ f }}" name="password" type="password" autocomplete="new-password" placeholder="inchangé" class="km" aria-label="Nouveau mot de passe provisoire"></td>
+<td><form id="{{ f }}" method="post" action="{{ base }}/gestion/equipe/{{ u.id }}" class="btns"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
+{% if u.active and not u.telegram_chat_id and u.id != user.id %}<button class="btn" formaction="{{ base }}/gestion/equipe/{{ u.id }}/telegram">Lien d'alertes</button>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
+<form method="post" action="{{ base }}/gestion/equipe" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Nom<input name="full_name" required></label><label>E-mail<input name="email" type="email" required></label>
+<label>Rôle<select name="role">{% for k, l in roles.items() %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
+<label>Mot de passe provisoire<input name="password" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
+<button class="btn primary">Donner l'accès</button></form>
+<p class="note">Consultation : voit le tableau de bord ; sur Telegram, reçoit les alertes importantes (documents à moins de 7 jours ou expirés). Gestion : tient la flotte ici et reçoit toutes les alertes et les reçus à vérifier.</p></section>
+{% endblock %}"""
+
+CSS = """
+.subnav{display:flex;gap:6px;flex-wrap:wrap}.subnav a{font-size:13px;text-decoration:none;padding:4px 10px;border:1px solid var(--line);border-radius:99px;color:var(--ink);background:var(--surface)}
+.formrow{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.formrow label{flex:1 1 170px}
+.formrow select,.formrow input,form.inline input,td select,td input{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;margin-top:4px;max-width:100%}
+.formrow select{display:block;width:100%}td input,td select,form.inline input{margin:0;display:inline-block;width:auto}
+td input.km,form.inline input.km{width:150px}td input.s{width:80px}
+form.inline{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0}
+details summary{cursor:pointer;color:var(--accent);font-weight:600}details[open] summary{margin-bottom:10px}
+.callout{background:var(--surface-2);border-radius:10px;padding:12px 14px}.callout p{margin:4px 0 8px}
+code{font-size:12px;word-break:break-all;white-space:normal}
+"""
+
+
+def _num(raw: str | None, kind=float):
+    raw = (raw or "").replace(" ", "").replace(" ", "").replace(",", ".")
+    if raw == "":
+        return None
+    value = kind(float(raw))
+    if value < 0:
+        raise ValueError(raw)
+    return value
+
+
+def _date(raw: str | None) -> date | None:
+    raw = (raw or "").strip()
+    if not raw:
+        return None
+    m = re.fullmatch(r"(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})", raw)
+    return date(int(m[3]), int(m[2]), int(m[1])) if m else date.fromisoformat(raw)
+
+
+def _uuid(raw) -> UUID | None:
+    try:
+        return UUID(str(raw)) if raw else None
+    except ValueError:
+        return None
+
+
+def _fmt(x) -> str:
+    return "" if x is None else f"{float(x):g}".replace(".", ",")
+
+
+def _every(m: dict) -> str:
+    parts = []
+    if m["interval_km"]:
+        parts.append(f"{m['interval_km']:,} km".replace(",", " "))
+    if m["interval_months"]:
+        parts.append(f"{m['interval_months']} mois")
+    return " ou ".join(parts)
+
+
+def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
+    """Routes de la page Gestion. h : outils du routeur de l'espace (store, tenant_or_404, require,
+    check_csrf, page, notify, environnement des gabarits)."""
+    st = h.store
+
+    def manager(request: Request, slug: str, csrf: str | None = None):
+        t = h.tenant_or_404(slug)
+        user = h.require(request, t)
+        if user["role"] != "gestion":
+            raise HTTPException(status_code=403)
+        if csrf is not None:
+            h.check_csrf(user, csrf)
+        return t, user
+
+    def back(slug: str, anchor: str, *, ok: str | None = None, err: str | None = None, extra: str = "",
+             home: bool = False):
+        q = f"ok={ok}" if ok else f"err={err}"
+        if home:  # action lancée depuis la liste « À traiter » de la vue d'ensemble
+            return RedirectResponse(f"/espace/{slug}?{q}#a-traiter", status_code=303)
+        return RedirectResponse(f"/espace/{slug}/gestion?{q}{extra}#{anchor}", status_code=303)
+
+    async def form_of(request: Request) -> dict:
+        return {k: str(v) for k, v in (await request.form()).items()}
+
+    @r.get("/gestion")
+    def gestion(request: Request, slug: str, vehicule: str = "", type: str = "", chauffeur: str = "",
+                lien: str = ""):
+        t, user = manager(request, slug)
+        row = st.tenant_active(slug)
+        bot = row.get("telegram_bot_username")
+        today = datetime.now(t.tz).date()
+        vehicles = st.vehicle_rows(t.id)
+        docs = []
+        for d in st.current_documents(t.id):
+            status = document_status(d.expires_on, today)
+            docs.append({"vehicle_label": d.vehicle_label, "label": DOC_LABELS.get(d.doc_type, d.doc_type).capitalize(),
+                         "expires_on": d.expires_on, "status": status.value,
+                         "level": {"EXPIRÉ": "critical", "J-7": "critical", "J-15": "warning", "J-30": "info",
+                                   "OK": "good"}.get(status.value, "muted")})
+        plans = []
+        for m in st.maintenance_rows(t.id):
+            due = maintenance_due(interval_km=m["interval_km"], interval_months=m["interval_months"],
+                                  last_done_km=float(m["last_done_km"]) if m["last_done_km"] is not None else None,
+                                  last_done_on=m["last_done_on"],
+                                  current_km=float(m["odometer_km"]) if m["odometer_km"] is not None else None,
+                                  today=today, rules=t.rules)
+            plans.append({**m, "every": _every(m), "next": maintenance_next_text(due) or "à saisir",
+                          "status": due.status.value,
+                          "level": {"EN RETARD": "critical", "À PLANIFIER": "warning", "OK": "good"}.get(
+                              due.status.value, "muted")})
+        my_link = f"https://t.me/{bot}?start={user['telegram_link_code']}" if (
+            bot and user.get("telegram_link_code") and lien == "moi") else None
+        return h.page("gestion", request, t, user, page="gestion", mois="", today=today, vehicles=vehicles,
+                      documents=docs, plans=plans, drivers=st.driver_rows(t.id), users=st.users(t.id), bot=bot,
+                      incidents=st.open_incidents(t.id), vehicle_labels={v["id"]: v["label"] for v in vehicles},
+                      incident_labels=INCIDENT_LABELS, doc_types=DOC_TYPES, methods=METHODS, num=_fmt,
+                      pre_vehicle=vehicule, pre_type=type, pre_driver=chauffeur, my_link=my_link)
+
+    # -- documents, entretiens --------------------------------------------------------------------------
+
+    @r.post("/gestion/documents")
+    async def add_document(request: Request, slug: str):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        vehicle_id, doc_type = _uuid(f.get("vehicle_id")), f.get("doc_type")
+        try:
+            expires_on = _date(f.get("expires_on"))
+        except ValueError:
+            return back(slug, "documents", err="date")
+        if vehicle_id is None or doc_type not in DOC_LABELS or expires_on is None:
+            return back(slug, "documents", err="champ")
+        if st.get_vehicle(t.id, vehicle_id) is None:
+            raise HTTPException(status_code=404)
+        doc_id = st.add_document(t.id, vehicle_id, doc_type=doc_type, number=(f.get("number") or "").strip() or None,
+                                 expires_on=expires_on, file_key=None)
+        st.audit(t.id, user["actor"], "document_saisi", "vehicle_document", doc_id,
+                 {"type": doc_type, "echeance": expires_on.isoformat()})
+        return back(slug, "documents", ok="document")
+
+    @r.post("/gestion/entretiens/{plan_id}/fait")
+    async def maintenance_done(request: Request, slug: str, plan_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        try:
+            km = _num(f.get("done_km"))
+            on = _date(f.get("done_on")) or datetime.now(t.tz).date()
+        except ValueError:
+            return back(slug, "entretiens", err="champ", home=f.get("retour") == "accueil")
+        if st.maintenance_done(t.id, plan_id, km, on) is None:
+            raise HTTPException(status_code=404)
+        st.audit(t.id, user["actor"], "entretien_fait", "maintenance_plan", plan_id,
+                 {"km": km, "date": on.isoformat()})
+        return back(slug, "entretiens", ok="entretien_fait", home=f.get("retour") == "accueil")
+
+    @r.post("/gestion/entretiens")
+    async def add_maintenance(request: Request, slug: str):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        try:
+            values = {"operation": (f.get("operation") or "").strip(),
+                      "interval_km": _num(f.get("interval_km"), int),
+                      "interval_months": _num(f.get("interval_months"), int),
+                      "last_done_km": _num(f.get("last_done_km")), "last_done_on": _date(f.get("last_done_on"))}
+        except ValueError:
+            return back(slug, "entretiens", err="entretien")
+        vehicle_id = _uuid(f.get("vehicle_id"))
+        if not values["operation"] or not (values["interval_km"] or values["interval_months"]) or vehicle_id is None:
+            return back(slug, "entretiens", err="entretien")
+        if st.get_vehicle(t.id, vehicle_id) is None:
+            raise HTTPException(status_code=404)
+        plan_id = st.add_maintenance(t.id, vehicle_id, values)
+        st.audit(t.id, user["actor"], "entretien_ajoute", "maintenance_plan", plan_id, None)
+        return back(slug, "entretiens", ok="entretien")
+
+    # -- chauffeurs, véhicules ------------------------------------------------------------------------
+
+    @r.post("/gestion/chauffeurs")
+    async def add_driver(request: Request, slug: str):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        name = (f.get("full_name") or "").strip()
+        vehicle_id = _uuid(f.get("vehicle_id"))
+        if not name or (vehicle_id and st.get_vehicle(t.id, vehicle_id) is None):
+            return back(slug, "chauffeurs", err="champ")
+        if st.active_driver_named(t.id, name):
+            return back(slug, "chauffeurs", err="chauffeur_existe")
+        st.add_driver(t.id, name, vehicle_id)
+        st.audit(t.id, user["actor"], "chauffeur_ajoute", "driver", None, {"nom": name})
+        return back(slug, "chauffeurs", ok="chauffeur")
+
+    @r.post("/gestion/chauffeurs/{driver_id}")
+    async def update_driver(request: Request, slug: str, driver_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        vehicle_id = _uuid(f.get("vehicle_id"))
+        if vehicle_id and st.get_vehicle(t.id, vehicle_id) is None:
+            return back(slug, "chauffeurs", err="champ")
+        st.update_driver(t.id, driver_id, vehicle_id=vehicle_id, active=f.get("active") == "1")
+        st.audit(t.id, user["actor"], "chauffeur_modifie", "driver", driver_id, None)
+        return back(slug, "chauffeurs", ok="chauffeur_modifie")
+
+    @r.post("/gestion/chauffeurs/{driver_id}/lien")
+    async def new_link(request: Request, slug: str, driver_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        if not st.new_driver_code(t.id, driver_id):
+            return back(slug, "chauffeurs", err="chauffeur_inactif")
+        st.audit(t.id, user["actor"], "nouveau_lien", "driver", driver_id, None)
+        return back(slug, "chauffeurs", ok="lien")
+
+    @r.post("/gestion/vehicules/{vehicle_id}")
+    async def update_vehicle(request: Request, slug: str, vehicle_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        try:
+            values = {"plate": (f.get("plate") or "").strip() or None, "fuel_type": f.get("fuel_type") or None,
+                      "tank_capacity_l": _num(f.get("tank_capacity_l")),
+                      "fuel_reference_l_100km": _num(f.get("fuel_reference_l_100km"))}
+        except ValueError:
+            return back(slug, "vehicules", err="champ")
+        if values["fuel_type"] not in (None, "super", "gasoil") or values["tank_capacity_l"] == 0 or \
+                st.get_vehicle(t.id, vehicle_id) is None:
+            return back(slug, "vehicules", err="champ")
+        st.update_vehicle(t.id, vehicle_id, values)
+        st.audit(t.id, user["actor"], "vehicule_modifie", "vehicle", vehicle_id, None)
+        return back(slug, "vehicules", ok="vehicule")
+
+    # -- avances, incidents ------------------------------------------------------------------------------
+
+    @r.post("/gestion/avances")
+    async def add_advance(request: Request, slug: str):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        try:
+            amount = _num(f.get("amount"), int)
+            given_on = _date(f.get("given_on")) or datetime.now(t.tz).date()
+        except ValueError:
+            return back(slug, "avances", err="champ")
+        driver = st.driver(t.id, _uuid(f.get("driver_id"))) if _uuid(f.get("driver_id")) else None
+        method = f.get("method") if f.get("method") in METHOD_TEXT else "especes"
+        if not amount or driver is None or given_on > datetime.now(t.tz).date():
+            return back(slug, "avances", err="champ")
+        advance_id = st.add_advance(t.id, driver["id"], amount, given_on, method, None)
+        st.audit(t.id, user["actor"], "avance_creee", "fuel_advance", advance_id,
+                 {"montant": amount, "mode": method})
+        if driver["telegram_chat_id"] and h.notify:
+            text = (f"Le référent a enregistré une avance carburant de {amount:,} FCFA {METHOD_TEXT[method]} le "
+                    f"{given_on:%d/%m/%Y}. L'avez-vous bien reçue ? Répondez OUI ou NON.").replace(",", " ").replace("  ", " ")
+            try:
+                h.notify(t, driver["telegram_chat_id"], text)
+                return back(slug, "avances", ok="avance_prevenu")
+            except Exception:
+                log.exception("Chauffeur non prévenu d'une avance (%s)", slug)
+        return back(slug, "avances", ok="avance")
+
+    @r.post("/gestion/incidents/{incident_id}/clore")
+    async def close_incident(request: Request, slug: str, incident_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        try:
+            cost = _num(f.get("cost"))
+        except ValueError:
+            return back(slug, "incidents", err="champ", home=f.get("retour") == "accueil")
+        if st.close_incident(t.id, incident_id, cost):
+            st.audit(t.id, user["actor"], "incident_clos", "incident", incident_id, {"cout": cost})
+        return back(slug, "incidents", ok="incident", home=f.get("retour") == "accueil")
+
+    # -- équipe et alertes ---------------------------------------------------------------------------------
+
+    @r.post("/gestion/equipe")
+    async def add_user(request: Request, slug: str):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        email = (f.get("email") or "").strip().lower()
+        name, role, password = (f.get("full_name") or "").strip(), f.get("role"), f.get("password") or ""
+        if not name or not EMAIL.fullmatch(email) or len(password) < MIN_PASSWORD or role not in h.roles:
+            return back(slug, "equipe", err="acces")
+        if not st.add_user(t.id, email=email, full_name=name, role=role, password_hash=hash_password(password)):
+            return back(slug, "equipe", err="acces_existe")
+        st.audit(t.id, user["actor"], "acces_cree", "client_user", None, {"email": email, "role": role})
+        return back(slug, "equipe", ok="acces")
+
+    @r.post("/gestion/equipe/telegram")
+    async def my_telegram(request: Request, slug: str):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        if user["falcon"]:
+            raise HTTPException(status_code=403)
+        if not st.tenant_active(slug).get("telegram_bot_username"):
+            return back(slug, "equipe", err="bot")
+        st.new_telegram_code(t.id, user["id"])
+        return back(slug, "equipe", ok="telegram", extra="&lien=moi")
+
+    @r.post("/gestion/equipe/telegram/arret")
+    async def stop_telegram(request: Request, slug: str):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        if user["falcon"]:
+            raise HTTPException(status_code=403)
+        st.stop_telegram(t.id, user["id"])
+        st.audit(t.id, user["actor"], "alertes_telegram_arret", "client_user", user["id"], None)
+        return back(slug, "equipe", ok="telegram_arret")
+
+    @r.post("/gestion/equipe/{user_id}/telegram")
+    async def user_telegram(request: Request, slug: str, user_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        if not st.tenant_active(slug).get("telegram_bot_username"):
+            return back(slug, "equipe", err="bot")
+        st.new_telegram_code(t.id, user_id)
+        return back(slug, "equipe", ok="telegram")
+
+    @r.post("/gestion/equipe/{user_id}")
+    async def update_user(request: Request, slug: str, user_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        role, active, password = f.get("role"), f.get("active") == "1", f.get("password") or ""
+        if role not in h.roles or (password and len(password) < MIN_PASSWORD):
+            return back(slug, "equipe", err="acces")
+        if user_id == user["id"] and (role != "gestion" or not active):
+            return back(slug, "equipe", err="soi_meme")
+        st.update_user(t.id, user_id, role=role, active=active)
+        if password:
+            st.set_user_password(t.id, user_id, hash_password(password), provisional=True)
+        st.audit(t.id, user["actor"], "acces_modifie", "client_user", user_id,
+                 {"role": role, "actif": active, "mot_de_passe": bool(password)})
+        return back(slug, "equipe", ok="acces_modifie")

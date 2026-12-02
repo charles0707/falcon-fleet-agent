@@ -91,6 +91,18 @@ def test_wrong_code_is_rejected(world):
     assert "pas valable" in tg.texts(DRIVER_CHAT)[0]
 
 
+def test_lien_dalertes_dun_utilisateur_de_lespace(world):
+    """Un référent ouvre le lien créé dans l'espace client : plus d'identifiant Telegram à recopier."""
+    store, tenant, *_ = world
+    store.contact_codes[(tenant.id, "acode1")] = {"full_name": "Awa Koné", "role": "gestion"}
+    agent, tg = make_agent(store)
+    agent.handle(tenant, msg(1, text="/start acode1", user=555))
+    assert 555 in tenant.referent_chat_ids
+    assert "Bonjour Awa Koné" in tg.texts(555)[0] and "/avance" in tg.texts(555)[0]
+    agent.handle(tenant, msg(2, text="/start acode1", user=556))  # lien à usage unique
+    assert "pas valable" in tg.texts(556)[0]
+
+
 def activated(world, reader=None):
     store, tenant, vehicle, driver = world
     driver.telegram_user_id = driver.telegram_chat_id = DRIVER_CHAT

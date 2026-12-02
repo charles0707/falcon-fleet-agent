@@ -25,6 +25,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import DictLoader, Environment, select_autoescape
 
 from .admin_store import VEHICLE_FIELDS, AdminStore
+from .espace import admin_session, client_summary
 from .maintenance import maintenance_due, maintenance_next_text
 from .runtime import ENV, Runtime
 from .telegram import TelegramClient
@@ -133,7 +134,15 @@ LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block 
 
 HOME = """{% extends "base" %}{% block body %}
 <h1>Clients</h1>
-<section class="scroll"><table><tr><th>Client</th><th>Bot Telegram</th><th>Wialon</th><th>Véhicules</th><th>Chauffeurs activés</th></tr>
+<section class="scroll"><h2>Tableaux de bord</h2><table><tr><th>Client</th><th>Critique</th><th>À surveiller</th><th>Reçus à vérifier</th><th>Dépenses du mois</th><th>Premier point à traiter</th><th></th></tr>
+{% for o in clients if o.summary %}<tr><td><strong>{{ o.tenant.name }}</strong></td>
+<td>{% if o.summary.critical %}<span class="tag err">{{ o.summary.critical }}</span>{% else %}<span class="tag ok">0</span>{% endif %}</td>
+<td>{% if o.summary.warning %}<span class="tag warn">{{ o.summary.warning }}</span>{% else %}0{% endif %}</td>
+<td>{{ o.summary.pending }}</td><td>{{ o.summary.spent }}</td><td class="muted">{{ o.summary.top[:90] }}</td>
+<td><a href="/admin/clients/{{ o.tenant.slug }}/espace"><button type="button">Ouvrir le tableau de bord</button></a></td></tr>
+{% else %}<tr><td colspan="7" class="muted">Aucun client actif.</td></tr>{% endfor %}</table>
+<p class="muted">Votre compte FALCON ouvre le tableau de bord de chaque client avec les droits Gestion, sans identifiant propre au client.</p></section>
+<section class="scroll"><h2>Paramétrage</h2><table><tr><th>Client</th><th>Bot Telegram</th><th>Wialon</th><th>Véhicules</th><th>Chauffeurs activés</th></tr>
 {% for o in clients %}<tr><td><a href="/admin/clients/{{ o.tenant.slug }}">{{ o.tenant.name }}</a> <span class="muted">{{ o.tenant.slug }}</span></td>
 <td>{% if o.bot_username %}<span class="tag ok">@{{ o.bot_username }}</span>{% elif o.env_bot %}<span class="tag ok">variable Render</span>{% else %}<span class="tag">à configurer</span>{% endif %}</td>
 <td>{% if 'wialon_token' in o.secrets or o.env_wialon %}<span class="tag ok">connecté</span>{% else %}<span class="tag">à configurer</span>{% endif %}</td>
@@ -146,7 +155,7 @@ HOME = """{% extends "base" %}{% block body %}
 <p class="muted">L'identifiant apparaît dans l'adresse du bot et ne peut plus être changé.</p></section>{% endblock %}"""
 
 CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% block body %}
-<h1>{{ t.name }} <span class="muted">· {{ t.slug }}</span></h1>
+<h1>{{ t.name }} <span class="muted">· {{ t.slug }}</span> <a href="/admin/clients/{{ t.slug }}/espace"><button type="button">Ouvrir son tableau de bord</button></a></h1>
 
 <section><h2>Bot Telegram</h2>
 {% if env_bot %}<p><span class="tag ok">défini par variable Render</span> Le jeton saisi ici ne sera utilisé que si la variable est vidée.</p>{% endif %}
@@ -176,7 +185,7 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <label>Écart de consommation toléré (%)<input name="fuel_gap" inputmode="decimal" value="{{ fuel_gap }}"></label>
 <label>Écart de prix au litre toléré (%)<input name="price_tolerance" inputmode="decimal" value="{{ price_tol }}"></label>
 <label>Délai de justification d'une avance (jours)<input name="advance_days" inputmode="numeric" value="{{ advance_days }}"></label>
-</div><p class="muted">Un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button>Enregistrer</button></form></section>
+</div><p class="muted">Le plus simple : chaque utilisateur de l'espace client crée son lien d'alertes dans Gestion > Équipe (aucun identifiant à recopier). Sinon, un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button>Enregistrer</button></form></section>
 
 <section id="vehicules"><h2>Véhicules</h2><div class="scroll"><table>
 <tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>L/100 km</th><th>L/h ralenti</th><th>Contrôle</th><th>Unité Wialon</th><th>Actif</th><th></th></tr>
@@ -448,7 +457,34 @@ def build_router(deps: AdminDeps) -> APIRouter:
         for o in clients:
             o.env_bot = bool(ENV["telegram_bot_token"](o.tenant.slug))
             o.env_wialon = bool(ENV["wialon_token"](o.tenant.slug))
+            o.summary = None
+            if o.active:
+                try:
+                    o.summary = client_summary(st, o.tenant, datetime.now(o.tenant.tz).date())
+                except Exception:
+                    log.exception("Synthèse du client %s impossible", o.tenant.slug)
         return page("home", request, s, clients=clients)
+
+    def open_espace(request: Request, slug: str):
+        s = require(request)
+        t, row = tenant_or_404(slug)
+        if not row["active"]:
+            raise HTTPException(status_code=404)
+        admin = st.find_admin(s["email"])
+        name, cookie = admin_session(deps.vault, admin, t)
+        resp = RedirectResponse(f"/espace/{slug}", status_code=303)
+        resp.set_cookie(name, secure=deps.secure_cookie, **cookie)
+        st.audit(t.id, f"admin:{s['email']}", "ouverture_espace", "tenant", t.id, None)
+        return resp
+
+    @r.get("/clients/{slug}/espace")
+    def open_client_espace(request: Request, slug: str):
+        """Compte FALCON unique : ouvre le tableau de bord du client (droits Gestion)."""
+        return open_espace(request, slug)
+
+    @r.get("/espace")
+    def switch_client(request: Request, client: str = ""):
+        return open_espace(request, client.strip().lower())
 
     @r.post("/clients")
     def create_client(request: Request, csrf: str = Form(""), slug: str = Form(...), name: str = Form(...)):

@@ -53,6 +53,7 @@ class Store(Protocol):
     def justified_fuel_fcfa(self, tenant_id: UUID, driver_id: UUID, since: date) -> float: ...
     def declared_fuel_liters(self, tenant_id: UUID, vehicle_id: UUID, start: date, end: date) -> float: ...
     def get_secret(self, tenant_id: UUID, kind: str) -> str | None: ...
+    def link_contact(self, tenant_id: UUID, code: str, chat_id: int) -> dict | None: ...
 
 
 COUNTED_EXPENSES = ("enregistre", "valide")
@@ -323,6 +324,31 @@ class PostgresStore:
                    WHERE vehicle_id = %s AND category = 'carburant' AND status <> 'rejete'
                    AND spent_on BETWEEN %s AND %s""", (vehicle_id, start, end)).fetchone()["s"])
 
+    def link_contact(self, tenant_id, code, chat_id):
+        """Lien t.me/<bot>?start=<code> ouvert par un utilisateur de l'espace : son compte Telegram est
+        ajouté aux référents (rôle Gestion) ou à la direction (Consultation), sans identifiant à recopier."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("""UPDATE client_users SET telegram_chat_id = %s, telegram_link_code = NULL
+                               WHERE telegram_link_code = %s AND active RETURNING full_name, role""",
+                            (chat_id, code)).fetchone()
+            if row:
+                _set_contact(c, tenant_id, chat_id, row["role"])
+            return row
+
+
+def _set_contact(conn, tenant_id: UUID, chat_id: int, role: str | None) -> None:
+    """Range un identifiant Telegram dans les référents (gestion) ou la direction (lecture) du client,
+    et le retire de l'autre liste ; role None le retire des deux. Verrouille la ligne du client."""
+    row = conn.execute("SELECT settings FROM tenants WHERE id = %s FOR UPDATE", (tenant_id,)).fetchone()
+    settings = dict(row["settings"] or {})
+    for key, wanted in (("referent_telegram_chat_ids", role == "gestion"),
+                        ("direction_telegram_chat_ids", role == "lecture")):
+        ids = [int(x) for x in settings.get(key, []) if int(x) != int(chat_id)]
+        if wanted:
+            ids.append(int(chat_id))
+        settings[key] = ids
+    conn.execute("UPDATE tenants SET settings = %s WHERE id = %s", (json.dumps(settings), tenant_id))
+
 
 # ------------------------------------------------------------------------------------------------
 # Mémoire (tests et démonstrations)
@@ -341,6 +367,7 @@ class MemoryStore:
         self.audit_log: list[dict] = []
         self.fuel_advances: list[tuple[UUID, Advance]] = []
         self.secrets: dict[tuple[UUID, str], str] = {}
+        self.contact_codes: dict[tuple[UUID, str], dict] = {}
 
     # Aides de construction pour les tests
     def add_tenant(self, slug: str, name: str, settings: dict | None = None) -> Tenant:
@@ -505,6 +532,15 @@ class MemoryStore:
         return float(sum(e.liters or 0 for _, e in self._expenses(tenant_id)
                          if e.vehicle_id == vehicle_id and e.category == "carburant"
                          and e.status != "rejete" and e.spent_on and start <= e.spent_on <= end))
+
+    def link_contact(self, tenant_id, code, chat_id):
+        contact = self.contact_codes.pop((tenant_id, code), None)
+        if contact is None:
+            return None
+        t = self.tenants[tenant_id]
+        key = "referent_telegram_chat_ids" if contact["role"] == "gestion" else "direction_telegram_chat_ids"
+        t.settings.setdefault(key, []).append(chat_id)
+        return contact
 
     def get_secret(self, tenant_id, kind):
         return self.secrets.get((tenant_id, kind))

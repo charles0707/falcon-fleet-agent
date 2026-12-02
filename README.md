@@ -81,6 +81,19 @@ Chaque client consulte sa flotte à l'adresse `https://<service>/espace/<identif
   à 60 jours, avances carburant, rapport mensuel des coûts.
 - **Dépenses et reçus** : toutes les pièces du mois avec leur statut, leurs contrôles et la photo ;
   export CSV ouvert directement par Excel.
+- **Gestion** (rôle Gestion) : le client tient lui-même sa flotte, sans passer par FALCON ni par des
+  commandes Telegram : documents (nouvelle échéance), entretiens (« Fait »), chauffeurs et liens
+  d'activation, véhicules (immatriculation, carburant, réservoir, référence), avances (le chauffeur
+  confirme sur Telegram comme avec `/avance`), clôture des incidents, accès de son équipe. Les
+  éléments « À traiter » de la vue d'ensemble ont leur bouton d'action.
+- **Compte FALCON unique** : depuis `/admin`, le tableau « Tableaux de bord » résume chaque client
+  (points critiques, à surveiller, reçus à vérifier, dépenses du mois) et « Ouvrir le tableau de
+  bord » ouvre son espace avec les droits Gestion, sans identifiant propre au client. Un sélecteur
+  en haut de l'espace passe d'un client à l'autre. Les actions sont tracées au nom de
+  l'administrateur ; changer son mot de passe ferme les espaces ouverts.
+- **Alertes Telegram sans identifiant** : chaque utilisateur crée son lien d'alertes (Gestion >
+  Équipe) et l'ouvre sur son téléphone ; il est ajouté aux référents (Gestion) ou à la direction
+  (Consultation). Désactiver l'accès retire le téléphone des destinataires.
 - **Cloisonnement** : l'adresse et le cookie de session sont propres au client, et chaque lecture
   passe par la Row Level Security de son client (`tests/test_espace.py` le vérifie).
 
