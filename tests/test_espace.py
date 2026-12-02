@@ -398,7 +398,7 @@ def test_compte_falcon_ouvre_tous_les_clients(espace, pg):
     assert "Tableaux de bord" in home and "Transports A" in home and "/admin/clients/espace-a/espace" in home
 
     page = falcon.get("/admin/clients/espace-a/espace")  # suit la redirection vers /espace/espace-a
-    assert page.status_code == 200 and "Compte FALCON" in page.text and "Transports A" in page.text
+    assert page.status_code == 200 and "Administrateur FALCON" in page.text and "Transports A" in page.text
     assert falcon.get("/espace/espace-a/gestion").status_code == 200
     # Droits Gestion : validation d'un reçu, tracée au nom de l'administrateur.
     csrf = re.search(r'name="csrf" value="([0-9a-f]+)"', page.text)[1]

@@ -24,6 +24,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import DictLoader, Environment, select_autoescape
 
+from . import ui
 from .admin_store import VEHICLE_FIELDS, AdminStore
 from .espace import admin_session, client_summary
 from .maintenance import maintenance_due, maintenance_next_text
@@ -93,88 +94,84 @@ class AdminDeps:
 BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Administration{% endblock %} · Falcon Fleet</title>
-<style>
-:root{--bg:#eef1f0;--surface:#fff;--ink:#18211f;--muted:#5b6764;--line:#d5dcda;--brand:#0f6b5c;--ok:#1d7a3e;--err:#b3261e}
-@media (prefers-color-scheme:dark){:root{--bg:#111716;--surface:#182120;--ink:#e5ecea;--muted:#9aa8a4;--line:#2b3735;--brand:#3fb9a1;--ok:#5cc983;--err:#f2867e}}
-*{box-sizing:border-box}body{margin:0;font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--ink)}
-header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--line)}
-header a{color:var(--ink);text-decoration:none}header .brand{font-weight:700}header .sp{flex:1}
-main{max-width:1240px;margin:0 auto;padding:20px 16px 60px}
-h1{font-size:22px;margin:4px 0 16px}h2{font-size:17px;margin:0 0 12px}
-section{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:16px}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
-th{font-size:12px;text-transform:uppercase;color:var(--muted);letter-spacing:.03em}
-.scroll{overflow-x:auto}
-input,select{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:6px 8px;max-width:100%}
-input.s{width:64px}input.m{width:128px}td select{max-width:150px}
-.row>label{flex:1 1 200px;min-width:0}
-button{font:inherit;border:0;border-radius:8px;padding:7px 12px;background:var(--brand);color:#fff;cursor:pointer}
-button.ghost{background:transparent;color:var(--brand);border:1px solid var(--line)}
-.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px}
-label{display:block;font-size:13px;color:var(--muted)}label input,label select{display:block;width:100%;margin-top:4px}
-.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}
-.flash{padding:10px 12px;border-radius:8px;margin-bottom:14px;border:1px solid var(--line)}
-.flash.ok{color:var(--ok)}.flash.err{color:var(--err)}
-.tag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
-.tag.ok{color:var(--ok);border-color:currentColor}.tag.err{color:var(--err);border-color:currentColor}.tag.warn{color:#9a5b00;border-color:currentColor}.muted{color:var(--muted)}code{font-size:13px;word-break:break-all}
+<style>{{ ui_css|safe }}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;align-items:end}
+.fgrid label input,.fgrid label select{display:block;width:100%;margin-top:6px}
+.fgrid>button,form.stack>button.btn{justify-self:start;align-self:flex-start}
+input.s{width:72px}input.m{width:136px}td select{max-width:170px}.muted{color:var(--muted)}
+.panel-head .btns{margin-left:auto}.pagehead .btn{white-space:nowrap}
 </style></head><body>
-{% if admin %}<header><a class="brand" href="/admin">Falcon Fleet · Administration</a><span class="sp"></span>
-<a href="/admin/compte">{{ admin }}</a>
-<form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Se déconnecter</button></form></header>{% endif %}
-<main>{% if ok %}<div class="flash ok">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err">{{ err }}</div>{% endif %}
-{% block body %}{% endblock %}</main></body></html>"""
+{% if admin %}<div class="app"><aside class="side">
+<a class="logo" href="/admin"><b>F</b><span><strong>Falcon Fleet</strong><small>Administration</small></span></a>
+<div class="org"><small>Espace</small><strong>FALCON · tous les clients</strong></div>
+<div class="navlabel">Administration</div>
+<nav aria-label="Menu">
+<a href="/admin" class="{{ 'on' if nav == 'home' }}">{{ icon('clients') }}Clients</a>
+{% if t %}<a href="/admin/clients/{{ t.slug }}" class="on">{{ icon('settings') }}{{ t.name }}</a>
+<a href="/admin/clients/{{ t.slug }}/espace">{{ icon('overview') }}Son tableau de bord</a>{% endif %}
+<a href="/admin/compte" class="{{ 'on' if nav == 'compte' }}">{{ icon('user') }}Mon compte</a></nav>
+<div class="me"><span class="avatar">{{ initials(admin) }}</span><div><strong>{{ admin }}</strong><small>Administrateur FALCON</small></div>
+<form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button title="Se déconnecter" aria-label="Se déconnecter">{{ icon('logout') }}</button></form></div>
+</aside><main class="main"><div class="content">
+<div class="crumbs"><a href="/admin">Administration</a><span>/</span><span>{% block crumb %}Clients{% endblock %}</span></div>
+{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
+{% block body %}{% endblock %}</div></main></div>
+{% else %}<div class="single">{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
+{% block single %}{% endblock %}</div>{% endif %}</body></html>"""
 
-LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block body %}
-<section style="max-width:380px;margin:60px auto"><h1>Administration</h1>
-<form method="post" action="/admin/login" class="grid" style="grid-template-columns:1fr">
+LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block single %}
+<section class="panel narrow"><div class="login-head"><span class="logo-mark">F</span><h1>Administration</h1><p class="m">Falcon Fleet · accès réservé à FALCON</p></div>
+<form method="post" action="/admin/login" class="stack">
 <input type="hidden" name="csrf" value="{{ login_csrf }}">
 <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
 <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>
-<button>Se connecter</button></form></section>{% endblock %}"""
+<button class="big">Se connecter</button></form></section>{% endblock %}"""
 
 HOME = """{% extends "base" %}{% block body %}
-<h1>Clients</h1>
-<section class="scroll"><h2>Tableaux de bord</h2><table><tr><th>Client</th><th>Critique</th><th>À surveiller</th><th>Reçus à vérifier</th><th>Dépenses du mois</th><th>Premier point à traiter</th><th></th></tr>
+<div class="pagehead"><div><h1>Clients</h1><p>{{ clients|length }} client{{ 's' if clients|length > 1 }} · un seul compte FALCON pour tous les tableaux de bord</p></div></div>
+<section class="panel"><div class="panel-head"><h2>Tableaux de bord</h2><span>situation du jour, droits Gestion</span></div><div class="tablewrap"><table><thead><tr><th>Client</th><th>Critique</th><th>À surveiller</th><th>Reçus à vérifier</th><th>Dépenses du mois</th><th>Premier point à traiter</th><th></th></tr></thead><tbody>
 {% for o in clients if o.summary %}<tr><td><strong>{{ o.tenant.name }}</strong></td>
-<td>{% if o.summary.critical %}<span class="tag err">{{ o.summary.critical }}</span>{% else %}<span class="tag ok">0</span>{% endif %}</td>
-<td>{% if o.summary.warning %}<span class="tag warn">{{ o.summary.warning }}</span>{% else %}0{% endif %}</td>
-<td>{{ o.summary.pending }}</td><td>{{ o.summary.spent }}</td><td class="muted">{{ o.summary.top[:90] }}</td>
-<td><a href="/admin/clients/{{ o.tenant.slug }}/espace"><button type="button">Ouvrir le tableau de bord</button></a></td></tr>
-{% else %}<tr><td colspan="7" class="muted">Aucun client actif.</td></tr>{% endfor %}</table>
-<p class="muted">Votre compte FALCON ouvre le tableau de bord de chaque client avec les droits Gestion, sans identifiant propre au client.</p></section>
-<section class="scroll"><h2>Paramétrage</h2><table><tr><th>Client</th><th>Bot Telegram</th><th>Wialon</th><th>Véhicules</th><th>Chauffeurs activés</th></tr>
+<td>{% if o.summary.critical %}<span class="chip critical">{{ o.summary.critical }}</span>{% else %}<span class="chip good">0</span>{% endif %}</td>
+<td>{% if o.summary.warning %}<span class="chip warning">{{ o.summary.warning }}</span>{% else %}0{% endif %}</td>
+<td>{{ o.summary.pending }}</td><td>{{ o.summary.spent }}</td><td class="muted wrap-text">{{ o.summary.top[:90] }}</td>
+<td><a class="btn primary" href="/admin/clients/{{ o.tenant.slug }}/espace">Ouvrir le tableau de bord</a></td></tr>
+{% else %}<tr><td colspan="7" class="muted">Aucun client actif.</td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Votre compte FALCON ouvre le tableau de bord de chaque client avec les droits Gestion, sans identifiant propre au client.</p></section>
+<section class="panel"><div class="panel-head"><h2>Paramétrage</h2><span>bot, Wialon et activation des chauffeurs</span></div><div class="tablewrap"><table><thead><tr><th>Client</th><th>Bot Telegram</th><th>Wialon</th><th>Véhicules</th><th>Chauffeurs activés</th></tr></thead><tbody>
 {% for o in clients %}<tr><td><a href="/admin/clients/{{ o.tenant.slug }}">{{ o.tenant.name }}</a> <span class="muted">{{ o.tenant.slug }}</span></td>
-<td>{% if o.bot_username %}<span class="tag ok">@{{ o.bot_username }}</span>{% elif o.env_bot %}<span class="tag ok">variable Render</span>{% else %}<span class="tag">à configurer</span>{% endif %}</td>
-<td>{% if 'wialon_token' in o.secrets or o.env_wialon %}<span class="tag ok">connecté</span>{% else %}<span class="tag">à configurer</span>{% endif %}</td>
-<td>{{ o.vehicles }}</td><td>{{ o.drivers_linked }} / {{ o.drivers }}</td></tr>{% endfor %}</table></section>
-<section><h2>Nouveau client</h2><form method="post" action="/admin/clients" class="row">
+<td>{% if o.bot_username %}<span class="chip good">@{{ o.bot_username }}</span>{% elif o.env_bot %}<span class="chip good">variable Render</span>{% else %}<span class="chip muted">à configurer</span>{% endif %}</td>
+<td>{% if 'wialon_token' in o.secrets or o.env_wialon %}<span class="chip good">connecté</span>{% else %}<span class="chip muted">à configurer</span>{% endif %}</td>
+<td>{{ o.vehicles }}</td><td>{{ o.drivers_linked }} / {{ o.drivers }}</td></tr>{% endfor %}</tbody></table></div></section>
+<section class="panel"><div class="panel-head"><h2>Nouveau client</h2></div><form method="post" action="/admin/clients" class="formrow">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nom<input name="name" required placeholder="Transports Kouassi"></label>
 <label>Identifiant<input name="slug" required pattern="[a-z0-9-]{3,30}" placeholder="kouassi"></label>
-<button>Créer</button></form>
-<p class="muted">L'identifiant apparaît dans l'adresse du bot et ne peut plus être changé.</p></section>{% endblock %}"""
+<button class="btn primary">Créer</button></form>
+<p class="note">L'identifiant apparaît dans l'adresse du bot et ne peut plus être changé.</p></section>{% endblock %}"""
 
-CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% block body %}
-<h1>{{ t.name }} <span class="muted">· {{ t.slug }}</span> <a href="/admin/clients/{{ t.slug }}/espace"><button type="button">Ouvrir son tableau de bord</button></a></h1>
+CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% block crumb %}{{ t.name }}{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>{{ t.name }}</h1><p>Identifiant {{ t.slug }} · paramétrage du client</p></div>
+<div class="actions"><a class="btn primary" href="/admin/clients/{{ t.slug }}/espace">Ouvrir son tableau de bord</a></div></div>
+<nav class="subnav" aria-label="Rubriques"><a href="#bot">Bot Telegram</a><a href="#wialon">Wialon</a><a href="#parametres">Paramètres</a><a href="#vehicules">Véhicules</a><a href="#entretiens">Entretiens</a><a href="#chauffeurs">Chauffeurs</a><a href="#acces">Accès</a></nav>
 
-<section><h2>Bot Telegram</h2>
-{% if env_bot %}<p><span class="tag ok">défini par variable Render</span> Le jeton saisi ici ne sera utilisé que si la variable est vidée.</p>{% endif %}
+<section class="panel" id="bot"><div class="panel-head"><h2>Bot Telegram</h2></div>
+{% if env_bot %}<p><span class="chip good">défini par variable Render</span> Le jeton saisi ici ne sera utilisé que si la variable est vidée.</p>{% endif %}
 {% if bot %}<p>Bot actuel : <strong>@{{ bot }}</strong></p>{% endif %}
-<form method="post" action="/admin/clients/{{ t.slug }}/telegram" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label style="flex:1">Jeton donné par @BotFather<input name="token" type="password" autocomplete="off" required placeholder="{{ 'Remplacer le jeton enregistré' if has_bot else '123456:ABC…' }}"></label>
-<button>Vérifier et enregistrer</button></form></section>
+<form method="post" action="/admin/clients/{{ t.slug }}/telegram" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Jeton donné par @BotFather<input name="token" type="password" autocomplete="off" required placeholder="{{ 'Remplacer le jeton enregistré' if has_bot else '123456:ABC…' }}"></label>
+<button class="btn primary">Vérifier et enregistrer</button></form></section>
 
-<section><h2>Wialon</h2>
-{% if env_wialon %}<p><span class="tag ok">défini par variable Render</span></p>{% elif has_wialon %}<p><span class="tag ok">jeton enregistré</span></p>{% endif %}
-<form method="post" action="/admin/clients/{{ t.slug }}/wialon" class="row"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label style="flex:1">Jeton en lecture seule<input name="token" type="password" autocomplete="off" required></label>
-<button>Enregistrer</button></form>
-<form method="post" action="/admin/clients/{{ t.slug }}/wialon/import" class="row" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label style="flex:1">Importer les véhicules d'un groupe Wialon<input name="group" required placeholder="Nom exact du groupe, ex. FALCON"></label>
-<button class="ghost">Importer</button></form></section>
+<section class="panel" id="wialon"><div class="panel-head"><h2>Wialon</h2></div>
+{% if env_wialon %}<p><span class="chip good">défini par variable Render</span></p>{% elif has_wialon %}<p><span class="chip good">jeton enregistré</span></p>{% endif %}
+<form method="post" action="/admin/clients/{{ t.slug }}/wialon" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Jeton en lecture seule<input name="token" type="password" autocomplete="off" required></label>
+<button class="btn primary">Enregistrer</button></form>
+<form method="post" action="/admin/clients/{{ t.slug }}/wialon/import" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Importer les véhicules d'un groupe Wialon<input name="group" required placeholder="Nom exact du groupe, ex. FALCON"></label>
+<button class="btn">Importer</button></form></section>
 
-<section><h2>Paramètres</h2><form method="post" action="/admin/clients/{{ t.slug }}/parametres"><input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="grid">
+<section class="panel" id="parametres"><div class="panel-head"><h2>Paramètres</h2></div><form method="post" action="/admin/clients/{{ t.slug }}/parametres" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="fgrid">
 <label>Nom<input name="name" value="{{ t.name }}" required></label>
 <label>Fuseau horaire<input name="timezone" value="{{ t.timezone }}" required></label>
 <label>Référents (identifiants Telegram)<input name="referents" value="{{ referents }}" placeholder="123456789, 987654321"></label>
@@ -185,10 +182,10 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <label>Écart de consommation toléré (%)<input name="fuel_gap" inputmode="decimal" value="{{ fuel_gap }}"></label>
 <label>Écart de prix au litre toléré (%)<input name="price_tolerance" inputmode="decimal" value="{{ price_tol }}"></label>
 <label>Délai de justification d'une avance (jours)<input name="advance_days" inputmode="numeric" value="{{ advance_days }}"></label>
-</div><p class="muted">Le plus simple : chaque utilisateur de l'espace client crée son lien d'alertes dans Gestion > Équipe (aucun identifiant à recopier). Sinon, un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button>Enregistrer</button></form></section>
+</div>
+<p class="note">Le plus simple : chaque utilisateur de l'espace client crée son lien d'alertes dans Gestion > Équipe (aucun identifiant à recopier). Sinon, un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button class="btn primary">Enregistrer</button></form></section>
 
-<section id="vehicules"><h2>Véhicules</h2><div class="scroll"><table>
-<tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>L/100 km</th><th>L/h ralenti</th><th>Contrôle</th><th>Unité Wialon</th><th>Actif</th><th></th></tr>
+<section class="panel" id="vehicules"><div class="panel-head"><h2>Véhicules</h2></div><div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>L/100 km</th><th>L/h ralenti</th><th>Contrôle</th><th>Unité Wialon</th><th>Actif</th><th></th></tr></thead><tbody>
 {% for v in vehicles %}{% set f = 'v-' ~ v.id %}<tr>
 <td><input form="{{ f }}" name="label" value="{{ v.label }}" class="m"></td>
 <td><input form="{{ f }}" name="plate" value="{{ v.plate or '' }}" class="m"></td>
@@ -199,14 +196,13 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <td><select form="{{ f }}" name="fuel_control">{% for k, l in controls %}<option value="{{ k }}" {{ 'selected' if v.fuel_control == k }}>{{ l }}</option>{% endfor %}</select></td>
 <td><input form="{{ f }}" name="wialon_unit_id" value="{{ v.wialon_unit_id or '' }}" class="m"></td>
 <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if v.active }}></td>
-<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/vehicules/{{ v.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Enregistrer</button></form></td></tr>{% endfor %}</table></div>
-<form method="post" action="/admin/clients/{{ t.slug }}/vehicules" class="row" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label>Ajouter un véhicule<input name="label" required placeholder="2183 LP 01 · L200"></label><button class="ghost">Ajouter</button></form></section>
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/vehicules/{{ v.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button></form></td></tr>{% endfor %}</tbody></table></div>
+<form method="post" action="/admin/clients/{{ t.slug }}/vehicules" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Ajouter un véhicule<input name="label" required placeholder="2183 LP 01 · L200"></label><button class="btn">Ajouter</button></form></section>
 
-<section id="entretiens"><h2>Entretiens</h2>
-<p class="muted">Prochaine échéance au premier atteint : kilométrage (dernier fait + intervalle) ou date (dernière fois + nombre de mois). Après une intervention, mettez à jour « dernier fait » : les alertes repartent sur le nouveau cycle.</p>
-<div class="scroll"><table>
-<tr><th>Véhicule</th><th>Opération</th><th>Tous les (km)</th><th>Tous les (mois)</th><th>Dernier fait (km)</th><th>Dernier fait (date)</th><th>Prochaine échéance</th><th>Statut</th><th></th></tr>
+<section class="panel" id="entretiens"><div class="panel-head"><h2>Entretiens</h2></div>
+<p class="note">Prochaine échéance au premier atteint : kilométrage (dernier fait + intervalle) ou date (dernière fois + nombre de mois). Après une intervention, mettez à jour « dernier fait » : les alertes repartent sur le nouveau cycle.</p>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Opération</th><th>Tous les (km)</th><th>Tous les (mois)</th><th>Dernier fait (km)</th><th>Dernier fait (date)</th><th>Prochaine échéance</th><th>Statut</th><th></th></tr></thead><tbody>
 {% for m in plans %}{% set f = 'm-' ~ m.id %}<tr>
 <td>{{ m.label }}</td>
 <td><input form="{{ f }}" name="operation" value="{{ m.operation }}" class="m"></td>
@@ -214,57 +210,56 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <td><input form="{{ f }}" name="interval_months" value="{{ m.interval_months or '' }}" class="s" inputmode="numeric"></td>
 <td><input form="{{ f }}" name="last_done_km" value="{{ fmt(m.last_done_km) }}" class="s" inputmode="numeric"></td>
 <td><input form="{{ f }}" name="last_done_on" value="{{ m.last_done_on.strftime('%d/%m/%Y') if m.last_done_on else '' }}" class="m" placeholder="JJ/MM/AAAA"></td>
-<td>{{ m.next }}</td><td><span class="tag {{ m.tag }}">{{ m.status }}</span></td>
-<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/entretiens/{{ m.id }}" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Enregistrer</button>
-<button class="ghost" formaction="/admin/clients/{{ t.slug }}/entretiens/{{ m.id }}/supprimer">Supprimer</button></form></td></tr>{% endfor %}</table></div>
-<form method="post" action="/admin/clients/{{ t.slug }}/entretiens" class="grid" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<td>{{ m.next }}</td><td><span class="chip {{ m.tag }}">{{ m.status }}</span></td>
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/entretiens/{{ m.id }}" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
+<button class="btn" formaction="/admin/clients/{{ t.slug }}/entretiens/{{ m.id }}/supprimer">Supprimer</button></form></td></tr>{% endfor %}</tbody></table></div>
+<form method="post" action="/admin/clients/{{ t.slug }}/entretiens" class="fgrid"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Véhicule<select name="vehicle_id" required>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
 <label>Opération<input name="operation" required value="Vidange"></label>
 <label>Tous les (km)<input name="interval_km" inputmode="numeric" placeholder="5000"></label>
 <label>Tous les (mois)<input name="interval_months" inputmode="numeric" placeholder="6"></label>
 <label>Dernier fait à (km)<input name="last_done_km" inputmode="numeric"></label>
 <label>Dernier fait le<input name="last_done_on" placeholder="JJ/MM/AAAA"></label>
-<button class="ghost">Ajouter</button></form></section>
+<button class="btn">Ajouter</button></form></section>
 
-<section id="chauffeurs"><h2>Chauffeurs</h2><div class="scroll"><table>
-<tr><th>Nom</th><th>Véhicule</th><th>Telegram</th><th>Actif</th><th></th></tr>
+<section class="panel" id="chauffeurs"><div class="panel-head"><h2>Chauffeurs</h2></div><div class="tablewrap"><table><thead><tr><th>Nom</th><th>Véhicule</th><th>Telegram</th><th>Actif</th><th></th></tr></thead><tbody>
 {% for d in drivers %}{% set f = 'd-' ~ d.id %}<tr>
 <td>{{ d.full_name }}</td>
 <td><select form="{{ f }}" name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == d.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select></td>
-<td>{% if d.telegram_user_id %}<span class="tag ok">activé</span>{% elif d.link_code %}{% if bot %}<code>https://t.me/{{ bot }}?start={{ d.link_code }}</code>{% else %}code <code>{{ d.link_code }}</code>{% endif %}{% endif %}</td>
+<td>{% if d.telegram_user_id %}<span class="chip good">activé</span>{% elif d.link_code %}{% if bot %}<code>https://t.me/{{ bot }}?start={{ d.link_code }}</code>{% else %}code <code>{{ d.link_code }}</code>{% endif %}{% endif %}</td>
 <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if d.active }}></td>
-<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/chauffeurs/{{ d.id }}" class="row"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Enregistrer</button>
-<button class="ghost" formaction="/admin/clients/{{ t.slug }}/chauffeurs/{{ d.id }}/lien">Nouveau lien</button></form></td></tr>{% endfor %}</table></div>
-<form method="post" action="/admin/clients/{{ t.slug }}/chauffeurs" class="row" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/chauffeurs/{{ d.id }}" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
+<button class="btn" formaction="/admin/clients/{{ t.slug }}/chauffeurs/{{ d.id }}/lien">Nouveau lien</button></form></td></tr>{% endfor %}</tbody></table></div>
+<form method="post" action="/admin/clients/{{ t.slug }}/chauffeurs" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nom du chauffeur<input name="full_name" required></label>
 <label>Véhicule<select name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
-<button class="ghost">Ajouter</button></form></section>
+<button class="btn">Ajouter</button></form></section>
 
-<section id="acces"><h2>Accès au tableau de bord</h2>
-<p class="muted">Adresse à transmettre au client : <code>{{ espace_url }}</code>. La personne choisit son mot de passe
+<section class="panel" id="acces"><div class="panel-head"><h2>Accès au tableau de bord</h2></div>
+<p class="note">Adresse à transmettre au client : <code>{{ espace_url }}</code>. La personne choisit son mot de passe
 personnel à la première connexion. « Gestion » permet aussi de valider ou rejeter les reçus à vérifier.</p>
-{% if users %}<div class="scroll"><table>
-<tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Dernière connexion</th><th>Actif</th><th>Nouveau mot de passe provisoire</th><th></th></tr>
+{% if users %}<div class="tablewrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Dernière connexion</th><th>Actif</th><th>Nouveau mot de passe provisoire</th><th></th></tr></thead><tbody>
 {% for u in users %}{% set f = 'u-' ~ u.id %}<tr>
 <td>{{ u.full_name }}</td><td>{{ u.email }}</td>
 <td><select form="{{ f }}" name="role">{% for k, l in roles %}<option value="{{ k }}" {{ 'selected' if u.role == k }}>{{ l }}</option>{% endfor %}</select></td>
-<td>{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') if u.last_login_at else 'jamais' }}{% if u.must_change_password %} <span class="tag warn">provisoire</span>{% endif %}</td>
+<td>{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') if u.last_login_at else 'jamais' }}{% if u.must_change_password %} <span class="chip warning">provisoire</span>{% endif %}</td>
 <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if u.active }}></td>
 <td><input form="{{ f }}" name="password" type="password" autocomplete="new-password" class="m" placeholder="inchangé"></td>
-<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/acces/{{ u.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="ghost">Enregistrer</button></form></td></tr>{% endfor %}</table></div>{% endif %}
-<form method="post" action="/admin/clients/{{ t.slug }}/acces" class="grid" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/acces/{{ u.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<form method="post" action="/admin/clients/{{ t.slug }}/acces" class="fgrid"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nom<input name="full_name" required placeholder="Awa Koné"></label>
 <label>E-mail<input name="email" type="email" required></label>
 <label>Rôle<select name="role">{% for k, l in roles %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
 <label>Mot de passe provisoire (12 caractères au moins)<input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
-<button class="ghost">Créer l'accès</button></form></section>{% endblock %}"""
+<button class="btn">Créer l'accès</button></form></section>{% endblock %}"""
 
-ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block body %}
-<h1>Mon compte</h1><section style="max-width:420px"><h2>Changer de mot de passe</h2>
-<form method="post" action="/admin/compte" class="grid" style="grid-template-columns:1fr"><input type="hidden" name="csrf" value="{{ csrf }}">
+ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block crumb %}Mon compte{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>Mon compte</h1><p>{{ admin }} · Administrateur FALCON</p></div></div>
+<section class="panel narrow"><div class="panel-head"><h2>Changer de mot de passe</h2></div>
+<form method="post" action="/admin/compte" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Mot de passe actuel<input name="current" type="password" autocomplete="current-password" required></label>
 <label>Nouveau mot de passe (12 caractères au moins)<input name="new" type="password" autocomplete="new-password" minlength="12" required></label>
-<button>Changer</button></form></section>{% endblock %}"""
+<button class="big">Changer</button></form></section>{% endblock %}"""
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "home": HOME, "client": CLIENT,
                                              "account": ACCOUNT}),
@@ -329,7 +324,7 @@ def _plan_row(m: dict, today: date, rules) -> dict:
                           current_km=float(m["odometer_km"]) if m["odometer_km"] is not None else None,
                           today=today, rules=rules)
     return {**m, "next": maintenance_next_text(due) or "—", "status": due.status.value,
-            "tag": {"OK": "ok", "À PLANIFIER": "warn", "EN RETARD": "err"}.get(due.status.value, "")}
+            "tag": {"OK": "good", "À PLANIFIER": "warning", "EN RETARD": "critical"}.get(due.status.value, "muted")}
 
 
 def build_router(deps: AdminDeps) -> APIRouter:
@@ -383,7 +378,8 @@ def build_router(deps: AdminDeps) -> APIRouter:
         ok = MESSAGES.get(request.query_params.get("ok", ""))
         err = ERRORS.get(request.query_params.get("err", ""))
         html = ENVIRONMENT.get_template(name).render(
-            admin=s and s["email"], csrf=s and deps.vault.csrf(s["token"]), ok=ok, err=err, fmt=_fmt, **ctx)
+            admin=s and s["email"], csrf=s and deps.vault.csrf(s["token"]), ok=ok, err=err, fmt=_fmt,
+            ui_css=ui.CSS, icon=ui.icon, initials=ui.initials, nav=name, **ctx)
         return HTMLResponse(html, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                                            "Referrer-Policy": "no-referrer"})
 

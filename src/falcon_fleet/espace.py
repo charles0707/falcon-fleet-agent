@@ -29,7 +29,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
-from . import espace_gestion
+from . import espace_gestion, ui
 from .espace_store import EspaceStore
 from .store import PostgresStore
 from .vault import Vault, check_password, hash_password
@@ -75,129 +75,53 @@ class EspaceDeps:
 
 BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Tableau de bord{% endblock %} · {{ t.name }}</title>
-<style>
-:root{--bg:#eef1f0;--surface:#fff;--surface-2:#f5f7f6;--ink:#18211f;--muted:#5b6764;--line:#d5dcda;--grid:#e6ebe9;
---accent:#0d6b5a;--accent-soft:#d9ece7;--s-carburant:#257de0;--s-entretien:#f47230;--s-autres:#00b894;
---critical:#c62828;--critical-soft:#fde7e7;--warning:#9a5b00;--warning-soft:#fbeedb;--good:#1b7f3b;--good-soft:#e3f3e7;--info:#3c5a99;--info-soft:#e6ecf8;color-scheme:light}
-@media (prefers-color-scheme:dark){:root{--bg:#111716;--surface:#182120;--surface-2:#1d2827;--ink:#e5ecea;--muted:#9aa8a4;--line:#2b3735;--grid:#24302e;
---accent:#5cc4ab;--accent-soft:#1d3832;--s-carburant:#338ced;--s-entretien:#e76624;--s-autres:#00a888;
---critical:#ff8a80;--critical-soft:#3d1f1f;--warning:#f0b35c;--warning-soft:#3a2d1a;--good:#6fd38d;--good-soft:#1c3324;--info:#9db4ec;--info-soft:#1f2a42;color-scheme:dark}}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
-a{color:var(--accent)}
-.topbar{position:sticky;top:0;z-index:5;background:var(--surface);border-bottom:1px solid var(--line)}
-.topbar-in{max-width:1240px;margin:0 auto;padding:10px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 20px}
-.brand{font-weight:700;font-size:16px;display:flex;align-items:center;gap:8px;color:var(--ink);text-decoration:none}
-.brand i{width:24px;height:24px;border-radius:7px;background:var(--accent);display:inline-block}
-nav{display:flex;gap:4px;flex-wrap:wrap}
-nav a{color:var(--muted);text-decoration:none;font-weight:500;padding:5px 10px;border-radius:7px}
-nav a:hover,nav a:focus-visible,nav a.on{background:var(--accent-soft);color:var(--ink);outline:none}
-.who{margin-left:auto;font-size:13px;color:var(--muted);display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.wrap{max-width:1240px;margin:0 auto;padding:20px 16px 56px;display:flex;flex-direction:column;gap:18px}
-.pagehead{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px 16px}
-h1{font-size:clamp(21px,3vw,27px);margin:0}h2{font-size:17px;margin:0}
-.pagehead p{margin:0;color:var(--muted)}
-.months{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:16px;display:flex;flex-direction:column;gap:12px;min-width:0;scroll-margin-top:70px}
-.panel-head{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 12px}
-.panel-head span{color:var(--muted);font-size:13px}
-.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:18px}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
-.kpi{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:2px}
-.kpi .label{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;font-weight:600}
-.kpi .value{font-size:23px;font-weight:650;font-variant-numeric:tabular-nums}
-.kpi .sub{font-size:12px;color:var(--muted)}
-.queue{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
-.queue li{display:grid;grid-template-columns:auto 1fr auto;gap:10px 12px;align-items:center;padding:10px 12px;border-radius:10px;background:var(--surface-2);border-left:4px solid var(--line)}
-.queue li.critical{border-left-color:var(--critical)}.queue li.warning{border-left-color:var(--warning)}.queue li.info{border-left-color:var(--info)}
-.queue .txt{min-width:0}.queue .txt b{display:block}.queue .txt small{color:var(--muted)}
-.empty{color:var(--muted);margin:0}
-.chip{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:2px 8px;border-radius:99px;white-space:nowrap;display:inline-block}
-.chip.critical{background:var(--critical-soft);color:var(--critical)}.chip.warning{background:var(--warning-soft);color:var(--warning)}
-.chip.info{background:var(--info-soft);color:var(--info)}.chip.good{background:var(--good-soft);color:var(--good)}
-.chip.muted{background:var(--surface-2);color:var(--muted);border:1px solid var(--line)}
-.btns{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}.btns form{margin:0}
-.btn{font:600 12px/1.4 inherit;font-family:inherit;border-radius:7px;padding:5px 10px;cursor:pointer;border:1px solid var(--line);background:var(--surface);color:var(--ink);text-decoration:none;display:inline-block}
-.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--surface)}
-.btn:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
-.tablewrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap;vertical-align:top}
-td.wrap-text{white-space:normal;min-width:220px}
-th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);font-weight:600}
-td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
-tfoot td{font-weight:700;border-bottom:0}
-small.m,.m{color:var(--muted)}
-.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12px;color:var(--muted)}
-.legend span{display:inline-flex;align-items:center;gap:6px}.legend i{width:10px;height:10px;border-radius:3px;display:inline-block}
-.bars{display:flex;flex-direction:column;gap:10px}
-.bar{display:grid;grid-template-columns:minmax(90px,170px) 1fr;gap:10px;align-items:center}
-.bar .name{font-size:12px;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.bar .track{display:flex;align-items:center;gap:8px;min-width:0}
-.bar .fill{display:flex;gap:2px;height:18px;flex:none}
-.bar .fill span{height:100%;min-width:2px}.bar .fill span:first-child{border-radius:4px 0 0 4px}.bar .fill span:last-child{border-radius:0 4px 4px 0}
-.bar .fill span:only-child{border-radius:4px}
-.bar .total{font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
-.axis{display:grid;grid-template-columns:minmax(90px,170px) 1fr;gap:10px;font-size:11px;color:var(--muted)}
-.axis div{display:flex;justify-content:space-between}
-.timeline{list-style:none;margin:0;padding:0}
-.timeline li{display:grid;grid-template-columns:96px 1fr auto;gap:10px;align-items:center;padding:7px 0;border-bottom:1px solid var(--grid)}
-.timeline .d{font-variant-numeric:tabular-nums;font-weight:600}
-.report{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
-.report div{background:var(--surface-2);border-radius:10px;padding:10px 12px}
-.report b{display:block;font-size:18px;font-variant-numeric:tabular-nums}
-.report small{color:var(--muted)}
-.note{font-size:12px;color:var(--muted);margin:0}
-.flash{padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface)}
-.flash.ok{color:var(--good)}.flash.err{color:var(--critical)}
-form.stack{display:flex;flex-direction:column;gap:12px}
-label{display:block;font-size:13px;color:var(--muted)}
-input{display:block;width:100%;margin-top:4px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
-button.big{font:inherit;font-weight:600;border:0;border-radius:8px;padding:9px 14px;background:var(--accent);color:var(--surface);cursor:pointer}
-.narrow{max-width:400px;width:100%;margin:40px auto}
-{{ gestion_css|safe }}
-.switch{display:flex;gap:6px;align-items:center;margin:0}.switch select{font:inherit;font-size:13px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:4px 6px}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
-@media (max-width:560px){.queue li{grid-template-columns:1fr}.btns{justify-content:flex-start}.timeline li{grid-template-columns:80px 1fr}.timeline li .chip{grid-column:2}}
-</style></head><body>
-{% if user %}<header class="topbar"><div class="topbar-in">
-<a class="brand" href="{{ base }}"><i aria-hidden="true"></i>Falcon Fleet</a>
-<nav aria-label="Sections">
-<a href="{{ base }}?mois={{ mois }}" class="{{ 'on' if page == 'home' }}">Vue d'ensemble</a>
-<a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' }}">Dépenses et reçus</a>
-{% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' }}">Gestion</a>{% endif %}
-<a href="{{ base }}/compte" class="{{ 'on' if page == 'compte' }}">Mon compte</a></nav>
-<div class="who">{% if user.falcon %}<span class="chip info">Compte FALCON</span>
-<form method="get" action="/admin/espace" class="switch"><label class="sr">Client</label><select name="client" aria-label="Changer de client">{% for c in clients %}<option value="{{ c.slug }}" {{ 'selected' if c.slug == t.slug }}>{{ c.name }}</option>{% endfor %}</select><button class="btn">Ouvrir</button></form>
-<a class="btn" href="/admin">Administration</a>{% else %}<span>{{ t.name }} · {{ user.full_name }}</span>{% endif %}
-<form method="post" action="{{ base }}/deconnexion" style="margin:0"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Se déconnecter</button></form></div>
-</div></header>{% endif %}
-<div class="wrap">{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
-{% block body %}{% endblock %}</div></body></html>"""
+<title>{% block title %}Tableau de bord{% endblock %} · {{ t.name }} · Falcon Fleet</title>
+<style>{{ ui_css|safe }}</style></head><body>
+{% if user %}<div class="app"><aside class="side">
+<a class="logo" href="{{ base }}"><b>F</b><span><strong>Falcon Fleet</strong><small>Gestion de flotte</small></span></a>
+<div class="org">{% if user.falcon %}<small>Client</small>
+<form method="get" action="/admin/espace"><select name="client" aria-label="Changer de client">{% for c in clients %}<option value="{{ c.slug }}" {{ 'selected' if c.slug == t.slug }}>{{ c.name }}</option>{% endfor %}</select><button>Ouvrir</button></form>
+{% else %}<small>Entreprise</small><strong>{{ t.name }}</strong>{% endif %}</div>
+<div class="navlabel">Pilotage</div>
+<nav aria-label="Menu">
+<a href="{{ base }}?mois={{ mois }}" class="{{ 'on' if page == 'home' }}">{{ icon('overview') }}Vue d'ensemble</a>
+<a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' }}">{{ icon('receipt') }}Dépenses et reçus</a>
+{% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' }}">{{ icon('fleet') }}Gestion de la flotte</a>{% endif %}
+<a href="{{ base }}/compte" class="{{ 'on' if page == 'compte' }}">{{ icon('user') }}Mon compte</a>
+{% if user.falcon %}<a href="/admin">{{ icon('clients') }}Tous les clients</a>{% endif %}</nav>
+<div class="me"><span class="avatar">{{ initials(user.full_name) }}</span><div><strong>{{ user.full_name if not user.falcon else user.email }}</strong>
+<small>{{ 'Administrateur FALCON' if user.falcon else roles[user.role] }}</small></div>
+<form method="post" action="{{ base }}/deconnexion"><input type="hidden" name="csrf" value="{{ csrf }}"><button title="Se déconnecter" aria-label="Se déconnecter">{{ icon('logout') }}</button></form></div>
+</aside><main class="main"><div class="content">
+<div class="crumbs"><a href="{{ base }}">{{ t.name }}</a><span>/</span><span>{% block crumb %}Tableau de bord{% endblock %}</span></div>
+{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
+{% block body %}{% endblock %}</div></main></div>
+{% else %}<div class="single">{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
+{% block single %}{% endblock %}</div>{% endif %}</body></html>"""
 
-LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block body %}
-<section class="panel narrow"><div><h1>{{ t.name }}</h1><p class="m" style="margin:4px 0 0">Tableau de bord de la flotte</p></div>
+LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block single %}
+<section class="panel narrow"><div class="login-head"><span class="logo-mark">F</span><h1>{{ t.name }}</h1><p class="m">Connexion au tableau de bord de la flotte</p></div>
 <form method="post" action="{{ base }}/connexion" class="stack"><input type="hidden" name="csrf" value="{{ login_csrf }}">
 <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
 <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>
 <button class="big">Se connecter</button></form>
-<p class="note">Accès fourni par FALCON. Mot de passe oublié : contactez votre interlocuteur FALCON.</p></section>{% endblock %}"""
+<p class="note">Accès fourni par votre administrateur ou par FALCON. Mot de passe oublié : contactez-le.</p></section>
+<p class="note powered">Falcon Fleet · gestion de flotte</p>{% endblock %}"""
 
-ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block body %}
-<section class="panel narrow"><h1>Mon compte</h1>{% if user.falcon %}
-<p>Vous consultez cet espace avec votre compte FALCON. Votre mot de passe se change dans <a href="/admin/compte">l'administration</a>.</p></section>{% else %}
-<p class="m" style="margin:0">{{ user.full_name }} · {{ user.email }} · {{ roles[user.role] }}</p>
+ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block crumb %}Mon compte{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>Mon compte</h1><p>{{ user.email }} · {{ 'Administrateur FALCON' if user.falcon else roles[user.role] }}</p></div></div>
+<section class="panel narrow"><div class="panel-head"><h2>Mot de passe</h2></div>{% if user.falcon %}
+<p>Vous consultez cet espace avec votre compte FALCON. Votre mot de passe se change dans <a href="/admin/compte">l'administration</a>.</p>{% else %}
 <form method="post" action="{{ base }}/compte" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Mot de passe actuel{% if user.must_change_password %} (provisoire){% endif %}<input name="current" type="password" autocomplete="current-password" required></label>
 <label>Nouveau mot de passe ({{ min_password }} caractères au moins)<input name="new" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
-<button class="big">Changer le mot de passe</button></form></section>{% endif %}{% endblock %}"""
+<button class="big">Changer le mot de passe</button></form>{% endif %}</section>{% endblock %}"""
 
 HOME = """{% extends "base" %}{% block body %}
-<div class="pagehead"><h1>Vue d'ensemble · {{ o.month.label }}</h1>
+<div class="pagehead"><div><h1>Vue d'ensemble</h1><p>{{ o.month.label|capitalize }} · {{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }}</p></div>
 <div class="months"><a class="btn" href="{{ base }}?mois={{ o.month.previous.key }}">‹ {{ o.month.previous.label }}</a>
 {% if o.month.next.start <= o.today %}<a class="btn" href="{{ base }}?mois={{ o.month.next.key }}">{{ o.month.next.label }} ›</a>{% endif %}
-<span class="m">Données du {{ now }}</span></div></div>
+<span class="stamp">Données du {{ now }}</span></div></div>
 
 <section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{{ o.queue|length }} élément{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
 {% if o.queue %}<ul class="queue">{% for it in o.queue %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
@@ -257,8 +181,8 @@ HOME = """{% extends "base" %}{% block body %}
 <div class="report">{% for r in o.report %}<div><small>{{ r[0] }}</small><b>{{ r[1] }}</b><small>{{ r[2] }}</small></div>{% endfor %}</div></section>
 {% endblock %}"""
 
-EXPENSES = """{% extends "base" %}{% block title %}Dépenses{% endblock %}{% block body %}
-<div class="pagehead"><h1>Dépenses et reçus · {{ month.label }}</h1>
+EXPENSES = """{% extends "base" %}{% block title %}Dépenses{% endblock %}{% block crumb %}Dépenses et reçus{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>Dépenses et reçus</h1><p>{{ month.label|capitalize }}</p></div>
 <div class="months"><a class="btn" href="{{ base }}/depenses?mois={{ month.previous.key }}">‹ {{ month.previous.label }}</a>
 {% if month.next.start <= today %}<a class="btn" href="{{ base }}/depenses?mois={{ month.next.key }}">{{ month.next.label }} ›</a>{% endif %}
 <a class="btn primary" href="{{ base }}/depenses.csv?mois={{ month.key }}">Télécharger (CSV)</a></div></div>
@@ -346,7 +270,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         html = ENVIRONMENT.get_template(name).render(
             t=t, user=user, base=f"/espace/{t.slug}", csrf=user and deps.vault.csrf(user["token"]),
             ok=ALL_MESSAGES.get(request.query_params.get("ok", "")),
-            err=ALL_ERRORS.get(request.query_params.get("err", "")), gestion_css=espace_gestion.CSS,
+            err=ALL_ERRORS.get(request.query_params.get("err", "")), ui_css=ui.CSS, icon=ui.icon, initials=ui.initials,
             fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD,
             clients=st.list_tenants() if user and user.get("falcon") else [], **ctx)
         return HTMLResponse(html, headers=HEADERS)
