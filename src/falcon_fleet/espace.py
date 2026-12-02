@@ -350,7 +350,12 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             err=ALL_ERRORS.get(request.query_params.get("err", "")), ui_css=ui.LIGHT_CSS, icon=ui.icon, initials=ui.initials,
             fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD,
             clients=st.list_tenants() if user and user.get("falcon") else [], expense_filters=EXPENSE_FILTERS, kinds=KINDS, **ctx)
-        headers = {**HEADERS, "Content-Security-Policy": ctx["csp"]} if ctx.get("csp") else HEADERS
+        headers = HEADERS
+        if ctx.get("csp"):
+            # Page Carte : les serveurs de tuiles (OpenStreetMap…) exigent de connaître le site appelant ;
+            # seule l'origine est envoyée, jamais l'adresse complète de la page.
+            headers = {**HEADERS, "Content-Security-Policy": ctx["csp"],
+                       "Referrer-Policy": "strict-origin-when-cross-origin"}
         return HTMLResponse(html, headers=headers)
 
     def failure_state(key) -> tuple[int, float]:
