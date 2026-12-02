@@ -17,6 +17,14 @@ MODEL = "claude-opus-5-5"
 # milliers de jetons de réflexion avant la réponse JSON.
 MAX_TOKENS = 16000
 
+# Prix publics en dollars US par million de jetons : entrée, sortie, écriture en cache (5 min),
+# lecture du cache. Le modèle de secours (en cas d'indisponibilité) peut coûter un peu plus.
+PRICES = {
+    "claude-opus-5-5": (4.0, 20.0, 5.0, 0.20),
+    "claude-opus-5": (5.0, 25.0, 6.25, 0.50),
+    "claude-opus-4-8": (5.0, 25.0, 6.25, 0.50),
+}
+
 KINDS = [
     "recu_carburant", "recu_peage", "facture_reparation", "amende",
     "tableau_de_bord", "document_vehicule", "photo_vehicule", "autre",
@@ -103,6 +111,7 @@ class Extraction:
     doc_number: str | None = None
     expires_on: date | None = None
     unreadable_fields: list[str] = field(default_factory=list)
+    usage: "Usage | None" = None
 
     @classmethod
     def from_json(cls, data: dict) -> "Extraction":
@@ -159,8 +168,60 @@ class Extraction:
         return [f for f in need if getattr(self, f) in (None, "")]
 
 
+@dataclass
+class Usage:
+    """Jetons consommés par un appel à Claude, et leur coût estimé d'après les prix publics."""
+    model: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_creation_tokens: int = 0
+    cache_read_tokens: int = 0
+    fallback: bool = False
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens + self.cache_creation_tokens + self.cache_read_tokens
+
+    @property
+    def cost_usd(self) -> float:
+        p_in, p_out, p_write, p_read = PRICES.get(self.model) or PRICES.get(
+            next((k for k in PRICES if self.model.startswith(k + "-")), ""), PRICES[MODEL])
+        return (self.input_tokens * p_in + self.output_tokens * p_out + self.cache_creation_tokens * p_write
+                + self.cache_read_tokens * p_read) / 1_000_000
+
+    @classmethod
+    def of(cls, response, requested: str) -> "Usage | None":
+        u = getattr(response, "usage", None)
+        if u is None:
+            return None
+        model = getattr(response, "model", None) or requested
+        return cls(model=model, input_tokens=getattr(u, "input_tokens", 0) or 0,
+                   output_tokens=getattr(u, "output_tokens", 0) or 0,
+                   cache_creation_tokens=getattr(u, "cache_creation_input_tokens", 0) or 0,
+                   cache_read_tokens=getattr(u, "cache_read_input_tokens", 0) or 0,
+                   fallback=model != requested and not model.startswith(requested + "-"))
+
+
+def quota_of(tenant) -> int | None:
+    """Quota mensuel de lectures attribué au client (None : illimité)."""
+    try:
+        q = int(tenant.settings.get("ai_quota_readings") or 0)
+    except (TypeError, ValueError):
+        return None
+    return q if q > 0 else None
+
+
+def quota_state(pct: int) -> str:
+    return "critical" if pct >= 100 else "warning" if pct >= 80 else "good"
+
+
+QUOTA_STAGES = (80, 100)   # % du quota mensuel auxquels le client est prévenu
+
+
 class ExtractionRefused(RuntimeError):
-    pass
+    def __init__(self, message: str, usage: Usage | None = None):
+        super().__init__(message)
+        self.usage = usage  # une réponse refusée ou tronquée est facturée quand même
 
 
 class Extractor:
@@ -188,11 +249,17 @@ class Extractor:
             output_config={"effort": "medium", "format": {"type": "json_schema", "schema": SCHEMA}},
             messages=[{"role": "user", "content": [block, {"type": "text", "text": prompt}]}],
         )
+        usage = Usage.of(response, self._model)
         if response.stop_reason == "refusal":
-            raise ExtractionRefused("Lecture refusée par le modèle")
+            raise ExtractionRefused("Lecture refusée par le modèle", usage)
         if response.stop_reason == "max_tokens":
-            raise ExtractionRefused(f"Réponse tronquée (max_tokens={MAX_TOKENS})")
+            raise ExtractionRefused(f"Réponse tronquée (max_tokens={MAX_TOKENS})", usage)
         text = next((b.text for b in response.content if b.type == "text"), None)
         if text is None:
-            raise ExtractionRefused(f"Réponse sans texte (stop_reason={response.stop_reason})")
-        return Extraction.from_json(json.loads(text))
+            raise ExtractionRefused(f"Réponse sans texte (stop_reason={response.stop_reason})", usage)
+        try:
+            ex = Extraction.from_json(json.loads(text))
+        except (ValueError, KeyError) as err:
+            raise ExtractionRefused(f"Réponse illisible : {err}", usage) from err
+        ex.usage = usage
+        return ex

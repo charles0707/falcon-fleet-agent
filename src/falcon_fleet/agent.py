@@ -11,13 +11,14 @@ import hashlib
 import logging
 import re
 import unicodedata
+import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry
 from .deadlines import DOC_LABELS, document_status
-from .extraction import Extraction, ExtractionRefused
+from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
 from .files import FileStore, media_type_for
 from .maintenance import maintenance_due, maintenance_next_text
 from .models import Driver, Expense, Incident, Tenant
@@ -245,12 +246,14 @@ class Agent:
         try:
             ex = self.reader.extract(content, media_type, context)
         except (ExtractionRefused, ValueError, KeyError) as err:
+            self._record_usage(tenant, getattr(err, "usage", None), ok=False)
             log.warning("Lecture de photo impossible (%s, pièce %s) : %s", tenant.slug, key, err)
             self.store.audit(tenant.id, "agent", "lecture_echec", "file", None, {"key": key, "err": str(err)})
             self.reply(tenant, msg.chat_id, "Je n'ai pas réussi à lire cette photo. Je la transmets au référent.", driver)
             self.notify_referents(tenant, f"Photo illisible envoyée par {driver.full_name} (pièce {key}).")
             return
 
+        self._record_usage(tenant, ex.usage, ok=True, kind=ex.kind)
         self.store.audit(tenant.id, "agent", "lecture", "file", None,
                          {"key": key, "kind": ex.kind, "confidence": ex.confidence})
         log.info("Photo lue (%s) : %s %s, confiance %.2f, manquants %s", tenant.slug, ex.kind,
@@ -266,6 +269,41 @@ class Agent:
             return self._vehicle_document(tenant, driver, vehicle, msg, ex, key, sure)
         self.reply(tenant, msg.chat_id, "Photo bien reçue, je la transmets au référent.", driver)
         self.notify_referents(tenant, f"Photo de {driver.full_name} : {ex.summary} (pièce {key}).")
+
+    def _record_usage(self, tenant: Tenant, usage, *, ok: bool, kind: str | None = None) -> None:
+        """Jetons consommés par la lecture : un échec d'enregistrement ne bloque jamais le chauffeur."""
+        if usage is None:
+            return
+        try:
+            self.store.record_ai_usage(tenant.id, usage, purpose=kind or "lecture", ok=ok)
+            self._check_quota(tenant)
+        except Exception:
+            log.exception("Consommation Claude non enregistrée (%s)", tenant.slug)
+
+    def _check_quota(self, tenant: Tenant) -> None:
+        """Quota mensuel de lectures attribué par FALCON : le bot continue de lire au-delà, mais les
+        référents sont prévenus une fois à 80 % et une fois à 100 % (le dépassement est facturé)."""
+        quota = quota_of(tenant)
+        if not quota:
+            return
+        now = datetime.now(tenant.tz)
+        month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        used = self.store.count_ai_usage(tenant.id, month_start)
+        ref = uuid.uuid5(uuid.NAMESPACE_URL, f"falcon-fleet/quota-claude/{tenant.id}/{now:%Y-%m}")
+        sent = self.store.alerts_sent(tenant.id, "quota_claude", ref)
+        stage = next((s for s in sorted(QUOTA_STAGES, reverse=True) if used * 100 >= s * quota), None)
+        if stage is None or str(stage) in sent:
+            return
+        for s in QUOTA_STAGES:  # 100 % atteint d'un coup : on n'envoie pas l'alerte 80 % après coup
+            if s <= stage:
+                self.store.mark_alert_sent(tenant.id, "quota_claude", ref, str(s))
+        self.store.audit(tenant.id, "agent", "quota_claude", "tenant", tenant.id, {"utilise": used, "quota": quota})
+        if stage >= 100:
+            text = (f"Quota de lectures de photos du mois atteint : {used} sur {quota}. L'assistant continue de lire "
+                    "les photos ; le dépassement sera facturé par FALCON.")
+        else:
+            text = f"{stage} % du quota de lectures de photos du mois utilisés : {used} sur {quota}."
+        self.notify_referents(tenant, text)
 
     def _ask_back(self, ex: Extraction) -> str:
         missing = [FIELD_LABELS.get(f, f) for f in (ex.missing_required() or ex.unreadable_fields)]

@@ -45,6 +45,46 @@ class AdminStore(EspaceStore):
         with self._tx() as c:
             c.execute("UPDATE admin_users SET password_hash = %s WHERE id = %s", (password_hash, admin_id))
 
+    # -- réglages de la plateforme et consommation de Claude --------------------------------------
+
+    def platform_settings(self) -> dict:
+        with self._tx() as c:
+            return {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM platform_settings")}
+
+    def set_platform_setting(self, key: str, value) -> None:
+        with self._tx() as c:
+            c.execute("""INSERT INTO platform_settings (key, value) VALUES (%s, %s)
+                         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()""",
+                      (key, json.dumps(value)))
+
+    def ai_usage(self, tenant_id: UUID, *, month_start, day_start, since) -> dict:
+        """Lectures et jetons d'un client (sous sa Row Level Security) : aujourd'hui, ce mois-ci,
+        et sur la période glissante qui sert au simulateur ; véhicules actifs pour le ratio par véhicule."""
+        with self._tx(tenant_id) as c:
+            row = c.execute(
+                """SELECT count(*) FILTER (WHERE created_at >= %(m)s) AS calls,
+                          count(*) FILTER (WHERE created_at >= %(m)s AND NOT ok) AS failed,
+                          count(*) FILTER (WHERE created_at >= %(m)s AND fallback) AS fallback,
+                          coalesce(sum(input_tokens + cache_creation_tokens + cache_read_tokens)
+                                   FILTER (WHERE created_at >= %(m)s), 0) AS input_tokens,
+                          coalesce(sum(output_tokens) FILTER (WHERE created_at >= %(m)s), 0) AS output_tokens,
+                          coalesce(sum(cost_usd) FILTER (WHERE created_at >= %(m)s), 0) AS cost,
+                          count(*) FILTER (WHERE created_at >= %(d)s) AS calls_today,
+                          coalesce(sum(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens)
+                                   FILTER (WHERE created_at >= %(d)s), 0) AS tokens_today,
+                          coalesce(sum(cost_usd) FILTER (WHERE created_at >= %(d)s), 0) AS cost_today,
+                          count(*) FILTER (WHERE created_at >= %(s)s) AS calls_window,
+                          coalesce(sum(cost_usd) FILTER (WHERE created_at >= %(s)s), 0) AS cost_window,
+                          coalesce(sum(input_tokens + output_tokens + cache_creation_tokens + cache_read_tokens)
+                                   FILTER (WHERE created_at >= %(s)s), 0) AS tokens_window,
+                          min(created_at) AS first_at,
+                          (SELECT count(*) FROM vehicles WHERE active) AS vehicles
+                   FROM ai_usage WHERE created_at >= least(%(m)s, %(s)s)""",
+                {"m": month_start, "d": day_start, "s": since}).fetchone()
+            kinds = {r["purpose"]: r["n"] for r in c.execute(
+                "SELECT purpose, count(*) AS n FROM ai_usage WHERE created_at >= %s GROUP BY purpose", (month_start,))}
+        return {**{k: (float(v) if k.startswith("cost") else v) for k, v in row.items()}, "kinds": kinds}
+
     # -- clients -----------------------------------------------------------------------------------
 
     def overview(self) -> list[TenantOverview]:

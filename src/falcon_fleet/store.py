@@ -54,6 +54,8 @@ class Store(Protocol):
     def declared_fuel_liters(self, tenant_id: UUID, vehicle_id: UUID, start: date, end: date) -> float: ...
     def get_secret(self, tenant_id: UUID, kind: str) -> str | None: ...
     def link_contact(self, tenant_id: UUID, code: str, chat_id: int) -> dict | None: ...
+    def record_ai_usage(self, tenant_id: UUID, usage, *, purpose: str, ok: bool) -> None: ...
+    def count_ai_usage(self, tenant_id: UUID, since: datetime) -> int: ...
 
 
 COUNTED_EXPENSES = ("enregistre", "valide")
@@ -232,6 +234,18 @@ class PostgresStore:
             c.execute("""INSERT INTO alerts_sent (tenant_id, kind, ref_id, stage)
                          VALUES (%s,%s,%s,%s) ON CONFLICT DO NOTHING""", (tenant_id, kind, ref_id, stage))
 
+    def record_ai_usage(self, tenant_id, usage, *, purpose, ok):
+        with self._tx(tenant_id) as c:
+            c.execute("""INSERT INTO ai_usage (tenant_id, model, purpose, ok, fallback, input_tokens, output_tokens,
+                                               cache_creation_tokens, cache_read_tokens, cost_usd)
+                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                      (tenant_id, usage.model, purpose, ok, usage.fallback, usage.input_tokens, usage.output_tokens,
+                       usage.cache_creation_tokens, usage.cache_read_tokens, round(usage.cost_usd, 6)))
+
+    def count_ai_usage(self, tenant_id, since):
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT count(*) AS n FROM ai_usage WHERE created_at >= %s", (since,)).fetchone()["n"]
+
     def audit(self, tenant_id, actor, action, entity, entity_id, details=None):
         with self._tx(tenant_id) as c:
             c.execute("""INSERT INTO audit_log (tenant_id, actor, action, entity, entity_id, details)
@@ -368,6 +382,7 @@ class MemoryStore:
         self.fuel_advances: list[tuple[UUID, Advance]] = []
         self.secrets: dict[tuple[UUID, str], str] = {}
         self.contact_codes: dict[tuple[UUID, str], dict] = {}
+        self.ai_usage: list[dict] = []
 
     # Aides de construction pour les tests
     def add_tenant(self, slug: str, name: str, settings: dict | None = None) -> Tenant:
@@ -468,6 +483,13 @@ class MemoryStore:
 
     def mark_alert_sent(self, tenant_id, kind, ref_id, stage):
         self.sent.add((tenant_id, kind, ref_id, stage))
+
+    def record_ai_usage(self, tenant_id, usage, *, purpose, ok):
+        self.ai_usage.append({"tenant_id": tenant_id, "usage": usage, "purpose": purpose, "ok": ok,
+                              "at": datetime.now(timezone.utc)})
+
+    def count_ai_usage(self, tenant_id, since):
+        return sum(1 for u in self.ai_usage if u["tenant_id"] == tenant_id and u.get("at", since) >= since)
 
     def audit(self, tenant_id, actor, action, entity, entity_id, details=None):
         self.audit_log.append({"tenant_id": tenant_id, "actor": actor, "action": action,

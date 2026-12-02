@@ -385,3 +385,34 @@ def test_incoming_message_is_attributed_to_driver(world):
     agent.handle(tenant, msg(text="/aide"))
     incoming = [m for m in store.messages if m["direction"] == "in"]
     assert incoming[0]["driver_id"] == driver.id
+
+
+def test_consommation_claude_enregistree_et_quota_du_client(world):
+    """Chaque lecture est comptée pour le client ; à 80 % puis 100 % du quota, les référents sont prévenus
+    une seule fois, et le bot continue de lire au-delà."""
+    from falcon_fleet.extraction import Usage
+    store, tenant, *_ = world
+    tenant.settings["ai_quota_readings"] = 5
+    reader = FakeReader()
+    reader.result.usage = Usage("claude-opus-5-5", 4000, 2000)
+    agent, tg = activated(world, reader)
+    for i in range(1, 8):
+        agent.handle(tenant, msg(i, photo=f"f{i}"))
+    assert len(store.ai_usage) == 7 and all(u["ok"] and u["purpose"] == "recu_carburant" for u in store.ai_usage)
+    alerts = [t for t in tg.texts(REFERENT) if "quota" in t.lower()]
+    assert len(alerts) == 2
+    assert alerts[0].startswith("80 %") and "4 sur 5" in alerts[0]
+    assert "atteint : 5 sur 5" in alerts[1] and "continue" in alerts[1]
+    assert len([t for t in tg.texts(DRIVER_CHAT) if "Reçu" in t or "reçu" in t]) >= 7   # lectures non bloquées
+
+
+def test_lecture_en_echec_comptee(world):
+    from falcon_fleet.extraction import ExtractionRefused, Usage
+
+    class Refusing:
+        def extract(self, image, media_type, context=""):
+            raise ExtractionRefused("Lecture refusée par le modèle", Usage("claude-opus-5-5", 3000, 100))
+    store, tenant, *_ = world
+    agent, tg = activated(world, Refusing())
+    agent.handle(tenant, msg(photo="f1"))
+    assert [u["ok"] for u in store.ai_usage] == [False]

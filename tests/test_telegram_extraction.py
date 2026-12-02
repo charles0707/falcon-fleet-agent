@@ -105,3 +105,33 @@ def test_extraction_is_defensive():
     ex = Extraction.from_json({**RECEIPT, "kind": "inconnu", "date": "le 28 novembre", "confidence": 3})
     assert ex.kind == "autre" and ex.date is None and ex.confidence == 1.0
     assert Extraction.from_json({**RECEIPT, "liters": None}).missing_required() == ["liters"]
+
+
+def _with_usage(fake, model="claude-opus-5-5", **tokens):
+    usage = SimpleNamespace(input_tokens=tokens.get("i", 4000), output_tokens=tokens.get("o", 2000),
+                            cache_creation_input_tokens=tokens.get("w", 0), cache_read_input_tokens=tokens.get("r", 0))
+    create = fake.beta.messages.create
+
+    class Messages:
+        def create(self, **kw):
+            r = create(**kw)
+            return SimpleNamespace(**vars(r), usage=usage, model=model)
+    fake.beta = SimpleNamespace(messages=Messages())
+    return fake
+
+
+def test_jetons_et_cout_de_chaque_lecture():
+    ex = Extractor(client=_with_usage(FakeAnthropic(RECEIPT))).extract(b"x", "image/jpeg")
+    u = ex.usage
+    assert (u.model, u.input_tokens, u.output_tokens, u.fallback) == ("claude-opus-5-5", 4000, 2000, False)
+    assert u.total_tokens == 6000
+    assert u.cost_usd == pytest.approx(4000 * 4 / 1e6 + 2000 * 20 / 1e6)   # 0,056 $
+    # Modèle de secours : facturé à son propre prix, et signalé.
+    u = Extractor(client=_with_usage(FakeAnthropic(RECEIPT), model="claude-opus-4-8")).extract(b"x", "image/jpeg").usage
+    assert u.fallback and u.cost_usd == pytest.approx(4000 * 5 / 1e6 + 2000 * 25 / 1e6)
+
+
+def test_une_lecture_refusee_est_comptee_quand_meme():
+    with pytest.raises(ExtractionRefused) as err:
+        Extractor(client=_with_usage(FakeAnthropic(None, stop_reason="max_tokens"), o=16000)).extract(b"x", "image/jpeg")
+    assert err.value.usage.output_tokens == 16000

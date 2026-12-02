@@ -306,3 +306,52 @@ def test_saisie_des_entretiens(admin_app):
     assert plan.last_done_km == 50100 and plan.current_km == 48200
     assert post(f"entretiens/{row['id']}/supprimer").endswith("ok=entretien_supprime#entretiens")
     assert deps.store.maintenance_rows(tenant.id) == []
+
+
+def test_consommation_claude_budget_quota_et_simulateur(admin_app):
+    from datetime import datetime, timezone
+
+    from falcon_fleet.extraction import Usage
+    client, deps, admin_dsn = admin_app
+    csrf = login(client)
+    client.post("/admin/clients", data={"csrf": csrf, "slug": "conso-a", "name": "Conso A"})
+    client.post("/admin/clients", data={"csrf": csrf, "slug": "conso-b", "name": "Conso B"})
+    a, b = deps.store.get_tenant("conso-a"), deps.store.get_tenant("conso-b")
+    deps.store.add_vehicle(a.id, "DOKKER")
+
+    # Quota attribué dans la fiche du client.
+    page = client.get("/admin/clients/conso-a").text
+    assert 'name="ai_quota"' in page
+    r = client.post("/admin/clients/conso-a/parametres", data={"csrf": csrf, "name": "Conso A", "timezone": "Africa/Abidjan",
+                                                               "ai_quota": "10"}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=parametres")
+    assert deps.store.get_tenant("conso-a").settings["ai_quota_readings"] == 10
+
+    for _ in range(8):
+        deps.store.record_ai_usage(a.id, Usage("claude-opus-5-5", 4000, 2000), purpose="recu_carburant", ok=True)
+    deps.store.record_ai_usage(a.id, Usage("claude-opus-4-8", 4000, 2000, fallback=True), purpose="lecture", ok=False)
+    month = datetime.now(timezone.utc).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    assert deps.store.count_ai_usage(a.id, month) == 9
+    assert deps.store.count_ai_usage(b.id, month) == 0          # Row Level Security : chaque client ses lignes
+
+    page = client.get("/admin/consommation").text
+    assert "Consommation Claude" in page and "Conso A" in page and "Conso B" in page
+    assert "90 %" in page and "sur 10" in page and "illimité" in page
+    assert "Reçus carburant" in page and "modèle de secours" in page
+    assert "fixez un budget mensuel" in page
+
+    # Budget et taux de change enregistrés ; le reste du budget s'affiche.
+    assert client.post("/admin/consommation", data={"csrf": "faux", "budget": "50", "rate": "600"}).status_code == 403
+    r = client.post("/admin/consommation", data={"csrf": csrf, "budget": "50", "rate": "610"}, follow_redirects=False)
+    assert r.headers["location"] == "/admin/consommation?ok=parametres"
+    assert deps.store.platform_settings() == {"claude_budget_usd": 50.0, "usd_fcfa": 610.0}
+    page = client.get("/admin/consommation").text
+    assert "Reste du budget" in page and "sur 50,00 $" in page and 'class="meter"' in page
+
+    # Simulateur : 20 véhicules x 16 lectures x 0,06 $ = 19,20 $ par mois.
+    page = client.get("/admin/consommation?flotte=20&lectures=16&cout=0.06&marge=100").text
+    assert "320" in page and "19,20 $" in page
+    assert "11\u202f712 F" in page and "140\u202f544 F par an" in page
+    # Prix conseillé par véhicule : 16 x 0,06 $ x 2 x 610 F = 1 171 F.
+    assert "1\u202f171 F" in page
+    assert client.get("/admin/consommation?flotte=abc&cout=-3").status_code == 200   # valeurs farfelues ignorées
