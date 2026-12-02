@@ -218,12 +218,13 @@ section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{pad
 .org{background:var(--accent-soft);border:1px solid var(--line)}.org strong{color:var(--accent)}
 .org select{background:var(--surface);color:var(--ink);border-color:var(--line)}.org button{border-color:var(--line);color:var(--ink-2)}
 .side nav a:hover{background:var(--side-2);color:var(--ink)}
-.side nav a.on{background:var(--accent-soft);color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.side nav a.on,.side nav a.on:hover{background:var(--accent);color:var(--on-accent);box-shadow:none}
+.side nav a:hover{background:var(--accent-soft);color:var(--accent)}
 .side .me{border-top-color:var(--line)}
 .avatar{background:var(--accent);color:var(--on-accent)}
 .me button:hover{background:var(--accent-soft);color:var(--accent)}
 .panel-head h2{color:var(--accent)}
-@media (max-width:900px){.side{border-right:0;border-bottom:1px solid var(--line)}}
+@media (max-width:900px){.side{border-right:0;border-bottom:1px solid var(--line)}.side nav a.on{box-shadow:none}}
 """
 
 
