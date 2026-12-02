@@ -6,7 +6,31 @@
   if (!box || !window.L) { return; }
   var COLORS = { route: "#1f6fcf", arret: "#05728f", signal: "#dc6803", aucune: "#98a2b3" };
   var map = L.map(box, { zoomControl: true, attributionControl: true }).setView([5.345, -4.024], 11);
-  L.tileLayer(box.dataset.tiles, { maxZoom: 19, attribution: box.dataset.attribution }).addTo(map);
+  var plan = L.tileLayer(box.dataset.tiles, { maxZoom: 19, attribution: box.dataset.attribution }).addTo(map);
+  if (box.dataset.satellite) {
+    var sat = L.tileLayer(box.dataset.satellite, { maxZoom: 19, attribution: box.dataset.satelliteAttribution });
+    var satellite = box.dataset.satelliteLabels
+      ? L.layerGroup([sat, L.tileLayer(box.dataset.satelliteLabels, { maxZoom: 19 })]) : sat;
+    var Switch = L.Control.extend({
+      options: { position: "topright" },
+      onAdd: function () {
+        var seg = L.DomUtil.create("div", "seg mapseg");
+        [["Plan", plan], ["Satellite", satellite]].forEach(function (pair, i) {
+          var btn = L.DomUtil.create("button", i === 0 ? "on" : "", seg);
+          btn.type = "button"; btn.textContent = pair[0];
+          L.DomEvent.on(btn, "click", function (e) {
+            L.DomEvent.stop(e);
+            map.removeLayer(pair[1] === plan ? satellite : plan);
+            pair[1].addTo(map);
+            Array.prototype.forEach.call(seg.children, function (c) { c.className = c === btn ? "on" : ""; });
+          });
+        });
+        L.DomEvent.disableClickPropagation(seg);
+        return seg;
+      }
+    });
+    new Switch().addTo(map);
+  }
   var markers = {};
   var fitted = false;
 

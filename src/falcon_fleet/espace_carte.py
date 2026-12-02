@@ -36,11 +36,33 @@ def tiles_attribution() -> str:
     return os.environ.get("MAP_TILES_ATTRIBUTION", "© contributeurs OpenStreetMap")
 
 
-def _tiles_origin() -> str:
-    url = tiles_url()
+def satellite_url() -> str:
+    return os.environ.get("MAP_SATELLITE_URL",
+                          "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}")
+
+
+def satellite_labels_url() -> str:
+    """Noms des rues et des lieux posés sur l'image satellite (vide : sans noms)."""
+    return os.environ.get("MAP_SATELLITE_LABELS_URL", "https://server.arcgisonline.com/ArcGIS/rest/services/"
+                          "Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}")
+
+
+def satellite_attribution() -> str:
+    return os.environ.get("MAP_SATELLITE_ATTRIBUTION", "Imagerie © Esri, Maxar, Earthstar Geographics")
+
+
+def _origin(url: str) -> str:
     scheme, _, rest = url.partition("://")
     host = rest.split("/", 1)[0].replace("{s}", "*")
     return f"{scheme}://{host}"
+
+
+def _tiles_origin() -> str:
+    origins = []
+    for url in (tiles_url(), satellite_url(), satellite_labels_url()):
+        if url and _origin(url) not in origins:
+            origins.append(_origin(url))
+    return " ".join(origins)
 
 
 def csp() -> str:
@@ -60,6 +82,7 @@ CARTE = """{% extends "base" %}{% block title %}Carte{% endblock %}{% block crum
 </div>
 <div class="grid21">
 <section class="panel mapbox"><div id="carte" data-feed="{{ base }}/carte.json" data-tiles="{{ tiles }}" data-attribution="{{ attribution }}" data-refresh="{{ refresh }}"
+ data-satellite="{{ satellite }}" data-satellite-labels="{{ satellite_labels }}" data-satellite-attribution="{{ satellite_attribution }}"
  role="region" aria-label="Carte des véhicules"><noscript><p class="empty">Activez JavaScript pour voir la carte ; la liste ci-contre reste à jour à chaque rechargement.</p></noscript></div></section>
 <section class="panel"><div class="panel-head"><h2>Véhicules</h2><span>{{ rows|length }} suivi{{ 's' if rows|length > 1 }}</span></div>
 {% if rows %}<ul class="vlist" id="carte-list">{% for v in rows %}<li data-id="{{ v.id }}"><span class="dot {{ v.state }}"></span><div><b>{{ v.label }}</b>
@@ -154,7 +177,8 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         rows, counts, error, stamp = build(t)
         return h.page("carte", request, t, user, page="carte", mois="", rows=rows, counts=counts, error=error,
                       fetched=stamp, refresh=REFRESH_S, moving=MOVING_KMH, stale=STALE_MIN, tiles=tiles_url(),
-                      attribution=tiles_attribution(), csp=csp())
+                      attribution=tiles_attribution(), satellite=satellite_url(),
+                      satellite_labels=satellite_labels_url(), satellite_attribution=satellite_attribution(), csp=csp())
 
     @r.get("/carte.json")
     def carte_json(request: Request, slug: str):

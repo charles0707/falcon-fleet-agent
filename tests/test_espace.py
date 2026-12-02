@@ -523,6 +523,7 @@ def test_carte_en_direct(espace, pg):
     assert "B-1" not in page.text
     csp = page.headers["content-security-policy"]
     assert "script-src 'self'" in csp and "https://tile.openstreetmap.org" in csp and "unsafe-eval" not in csp
+    assert "https://server.arcgisonline.com" in csp and 'data-satellite="https://server.arcgisonline.com' in page.text
     # Seules les unités du client sont demandées à Wialon ; les positions sont gardées 20 s.
     data = client.get("/espace/espace-a/carte.json").json()
     assert fake.asked == [[1001, 1002]]
@@ -533,3 +534,30 @@ def test_carte_en_direct(espace, pg):
     assert client.get("/espace/espace-a/assets/..%2Fespace.py").status_code == 404
     # Sans connexion : pas de positions.
     assert TestClient(app).get("/espace/espace-a/carte.json", follow_redirects=False).status_code in (303, 401, 403)
+
+
+def test_periodes_jour_semaine_mois():
+    today = date(2026, 12, 2)  # mercredi
+    m = Month.parse(None, today)
+    assert (m.kind, m.key, m.start, m.end) == ("mois", "2026-12", date(2026, 12, 1), date(2026, 12, 31))
+    w = Month.parse("2026-S49", today)
+    assert (w.kind, w.start, w.end, w.key) == ("semaine", date(2026, 11, 30), date(2026, 12, 6), "2026-S49")
+    assert w.label == "semaine du 30 nov. au 6 déc. 2026" and w.previous.key == "2026-S48" and w.short == "S49"
+    d = Month.parse("2026-12-01", today)
+    assert (d.kind, d.label, d.next.key, d.noun) == ("jour", "mardi 1 décembre 2026", "2026-12-02", "du jour")
+    assert m.switch("semaine", today) == "2026-S49" and m.switch("jour", today) == "2026-12-02"
+    assert Month.parse("2026-11", today).switch("jour", today) == "2026-11-30"
+    for bad in ("2026-12-03", "2026-S50", "2026-13", "2026-02-30", "2026-S99", "x"):
+        assert Month.parse(bad, today).key == "2026-12"   # futur ou illisible : mois en cours
+
+
+def test_tableau_de_bord_par_semaine_et_par_jour(espace):
+    app, _, _ = espace
+    client = connect(app, "espace-a", "direction@a.example")
+    week = Month.of(TODAY, "semaine")
+    html = client.get(f"/espace/espace-a?mois={week.key}").text
+    assert "Dépenses de la semaine" in html and week.label.capitalize() in html
+    assert 'class="on">Semaine</a>' in html and "dernières semaines" in html
+    day = client.get(f"/espace/espace-a/rapport?mois={TODAY:%Y-%m-%d}").text
+    assert "Rapport des coûts" in day and 'class="on">Jour</a>' in day
+    assert 'class="on">Jour</a>' in client.get(f"/espace/espace-a/depenses?mois={TODAY:%Y-%m-%d}").text
