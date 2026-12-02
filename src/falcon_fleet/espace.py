@@ -281,7 +281,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         html = ENVIRONMENT.get_template(name).render(
             t=t, user=user, base=f"/espace/{t.slug}", csrf=user and deps.vault.csrf(user["token"]),
             ok=ALL_MESSAGES.get(request.query_params.get("ok", "")),
-            err=ALL_ERRORS.get(request.query_params.get("err", "")), ui_css=ui.CSS, icon=ui.icon, initials=ui.initials,
+            err=ALL_ERRORS.get(request.query_params.get("err", "")), ui_css=ui.LIGHT_CSS, icon=ui.icon, initials=ui.initials,
             fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD,
             clients=st.list_tenants() if user and user.get("falcon") else [], **ctx)
         return HTMLResponse(html, headers=HEADERS)

@@ -32,13 +32,13 @@ def icon(name: str) -> Markup:
 
 CSS = """
 :root{--bg:#f4f6f8;--surface:#fff;--surface-2:#f7f8fa;--ink:#101828;--ink-2:#344054;--muted:#667085;--line:#e4e7ec;--grid:#eef0f3;
---side:#0f1b2d;--side-2:#16243a;--side-ink:#c7d0dd;--side-muted:#8592a6;--side-on:#ffffff;
+--side:#ffffff;--side-2:#f2f4f7;--side-ink:#344054;--side-muted:#667085;--side-on:#101828;
 --accent:#005a72;--accent-hover:#00475a;--on-accent:#fff;--accent-soft:#e3f0f4;--focus:#2e90fa;
 --s-carburant:#257de0;--s-entretien:#f47230;--s-autres:#00b894;
 --critical:#b42318;--critical-soft:#fef3f2;--warning:#93370d;--warning-soft:#fffaeb;--good:#067647;--good-soft:#ecfdf3;
 --info:#175cd3;--info-soft:#eff8ff;--shadow:0 1px 2px rgba(16,24,40,.06);color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#0c111d;--surface:#161b26;--surface-2:#1b2230;--ink:#f5f5f6;--ink-2:#cecfd2;--muted:#94969c;--line:#2a313f;--grid:#222937;
---side:#0a0f1a;--side-2:#151c2b;--side-ink:#c7d0dd;--side-muted:#7d899c;--side-on:#fff;
+--side:#121826;--side-2:#1b2433;--side-ink:#cecfd2;--side-muted:#94969c;--side-on:#f5f5f6;
 --accent:#4fb3cc;--accent-hover:#74c6da;--on-accent:#04222b;--accent-soft:#0f2a33;--focus:#53b1fd;
 --s-carburant:#338ced;--s-entretien:#e76624;--s-autres:#00a888;
 --critical:#f97066;--critical-soft:#3a1714;--warning:#fdb022;--warning-soft:#33240c;--good:#47cd89;--good-soft:#0f2e1f;
@@ -211,6 +211,19 @@ code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-bre
 .timeline li{grid-template-columns:80px 1fr}.timeline li .chip{grid-column:2;justify-self:start}
 section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{padding:12px 16px}.queue li,.timeline li{padding:12px 16px}
 }
+
+/* -- menu clair aux couleurs du logo ------------------------------------------------------------ */
+.side{border-right:1px solid var(--line)}
+.logo strong{color:var(--accent)}
+.org{background:var(--accent-soft);border:1px solid var(--line)}.org strong{color:var(--accent)}
+.org select{background:var(--surface);color:var(--ink);border-color:var(--line)}.org button{border-color:var(--line);color:var(--ink-2)}
+.side nav a:hover{background:var(--side-2);color:var(--ink)}
+.side nav a.on{background:var(--accent-soft);color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
+.side .me{border-top-color:var(--line)}
+.avatar{background:var(--accent);color:var(--on-accent)}
+.me button:hover{background:var(--accent-soft);color:var(--accent)}
+.panel-head h2{color:var(--accent)}
+@media (max-width:900px){.side{border-right:0;border-bottom:1px solid var(--line)}}
 """
 
 
@@ -219,21 +232,8 @@ def initials(name: str) -> str:
     return "".join(p[0] for p in parts[:2]).upper() or "?"
 
 
-# Administration : thème clair uniquement, menu clair aux couleurs du logo FALCON (bleu pétrole #005a72).
+
+# Thème clair uniquement (même si le système est en mode sombre), pour l'espace client et l'administration.
 _DARK_START = CSS.index("@media (prefers-color-scheme:dark){:root{")
 _DARK_END = CSS.index("color-scheme:dark}}", _DARK_START) + len("color-scheme:dark}}")
-ADMIN_CSS = CSS[:_DARK_START] + CSS[_DARK_END:] + """
-:root{--side:#ffffff;--side-2:#e3f0f4;--side-ink:#344054;--side-muted:#667085;--side-on:#101828;--bg:#f3f6f8}
-.side{border-right:1px solid var(--line)}
-.app{background:linear-gradient(to right,var(--side) 248px,transparent 248px)}
-.logo strong{color:var(--accent)}
-.org{background:var(--accent-soft);border:1px solid #c2dce5}.org strong{color:var(--accent)}
-.side nav a:hover{background:var(--surface-2);color:var(--ink)}
-.side nav a.on{background:var(--accent-soft);color:var(--accent);box-shadow:inset 3px 0 0 var(--accent)}
-.side .me{border-top-color:var(--line)}
-.avatar{background:var(--accent);color:#fff}
-.me button:hover{background:var(--accent-soft);color:var(--accent)}
-.pagehead h1{color:var(--ink)}.panel-head h2{color:var(--accent)}
-thead th{background:#f0f5f7}
-@media (max-width:900px){.app{background:none}.side{border-right:0;border-bottom:1px solid var(--line)}}
-"""
+LIGHT_CSS = CSS[:_DARK_START] + CSS[_DARK_END:] + "thead th{background:#f0f5f7}"
