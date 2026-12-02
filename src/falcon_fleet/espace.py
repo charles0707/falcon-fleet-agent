@@ -17,6 +17,7 @@ import mimetypes
 import secrets
 import time
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -28,6 +29,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
+from . import espace_gestion
 from .espace_store import EspaceStore
 from .store import PostgresStore
 from .vault import Vault, check_password, hash_password
@@ -38,7 +40,7 @@ COOKIE = "falcon_espace"
 SESSION_TTL_S = 12 * 3600
 MAX_FAILURES, LOCK_S, MAX_TRACKED = 5, 15 * 60, 10_000
 MIN_PASSWORD = 12
-ROLES = {"lecture": "Consultation", "gestion": "Gestion (valide les reçus)"}
+ROLES = {"lecture": "Consultation", "gestion": "Gestion"}
 
 MESSAGES = {
     "mot_de_passe": "Mot de passe changé.",
@@ -52,6 +54,9 @@ ERRORS = {
     "provisoire": "Choisissez votre mot de passe personnel avant de continuer.",
     "deja_traite": "Ce reçu a déjà été traité : rien n'a été changé.",
 }
+
+ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES}
+ALL_ERRORS = {**ERRORS, **espace_gestion.ERRORS}
 
 
 @dataclass
@@ -150,6 +155,7 @@ label{display:block;font-size:13px;color:var(--muted)}
 input{display:block;width:100%;margin-top:4px;font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
 button.big{font:inherit;font-weight:600;border:0;border-radius:8px;padding:9px 14px;background:var(--accent);color:var(--surface);cursor:pointer}
 .narrow{max-width:400px;width:100%;margin:40px auto}
+{{ gestion_css|safe }}
 @media (max-width:560px){.queue li{grid-template-columns:1fr}.btns{justify-content:flex-start}.timeline li{grid-template-columns:80px 1fr}.timeline li .chip{grid-column:2}}
 </style></head><body>
 {% if user %}<header class="topbar"><div class="topbar-in">
@@ -157,6 +163,7 @@ button.big{font:inherit;font-weight:600;border:0;border-radius:8px;padding:9px 1
 <nav aria-label="Sections">
 <a href="{{ base }}?mois={{ mois }}" class="{{ 'on' if page == 'home' }}">Vue d'ensemble</a>
 <a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' }}">Dépenses et reçus</a>
+{% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' }}">Gestion</a>{% endif %}
 <a href="{{ base }}/compte" class="{{ 'on' if page == 'compte' }}">Mon compte</a></nav>
 <div class="who"><span>{{ t.name }} · {{ user.full_name }}</span>
 <form method="post" action="{{ base }}/deconnexion" style="margin:0"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Se déconnecter</button></form></div>
@@ -191,7 +198,12 @@ HOME = """{% extends "base" %}{% block body %}
 <div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
 <div class="btns">{% if it.expense_id %}{% if it.has_photo %}<a class="btn" href="{{ base }}/pieces/{{ it.expense_id }}" target="_blank" rel="noopener">Voir la photo</a>{% endif %}
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
-<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
+<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}
+{% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
+<a class="btn" href="{{ base }}/gestion#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
+{% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
+{% if it.document %}<a class="btn primary" href="{{ base }}/gestion?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}#documents">Saisir le nouveau document</a>{% endif %}
+{% if it.driver_id %}<a class="btn" href="{{ base }}/gestion?chauffeur={{ it.driver_id }}#avances">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
 {% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
 
 <div class="kpis">{% for k in o.kpis %}<div class="kpi"><span class="label">{{ k[0] }}</span><span class="value">{{ k[1] }}</span><span class="sub">{{ k[2] }}</span></div>{% endfor %}</div>
@@ -257,7 +269,7 @@ EXPENSES = """{% extends "base" %}{% block title %}Dépenses{% endblock %}{% blo
 <p class="note">Un reçu « à vérifier » ou « rejeté » n'est pas compté dans les totaux.</p></section>{% endblock %}"""
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "account": ACCOUNT, "home": HOME,
-                                             "expenses": EXPENSES}),
+                                             "expenses": EXPENSES, "gestion": espace_gestion.GESTION}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff",
@@ -316,7 +328,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
     def page(name: str, request: Request, t, user: dict | None, **ctx) -> HTMLResponse:
         html = ENVIRONMENT.get_template(name).render(
             t=t, user=user, base=f"/espace/{t.slug}", csrf=user and deps.vault.csrf(user["token"]),
-            ok=MESSAGES.get(request.query_params.get("ok", "")), err=ERRORS.get(request.query_params.get("err", "")),
+            ok=ALL_MESSAGES.get(request.query_params.get("ok", "")),
+            err=ALL_ERRORS.get(request.query_params.get("err", "")), gestion_css=espace_gestion.CSS,
             fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD, **ctx)
         return HTMLResponse(html, headers=HEADERS)
 
@@ -487,6 +500,9 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             except Exception:
                 log.exception("Chauffeur non prévenu du rejet d'un reçu (%s)", slug)
         return RedirectResponse(back + f"ok={status}", status_code=303)
+
+    espace_gestion.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
+                                                 check_csrf=check_csrf, page=page, notify=deps.notify, roles=ROLES))
 
     @r.post("/depenses/{expense_id}/valider")
     def accept(request: Request, slug: str, expense_id: UUID, csrf: str = Form("")):

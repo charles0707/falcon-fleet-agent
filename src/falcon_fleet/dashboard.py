@@ -98,6 +98,10 @@ class Item:
     detail: str = ""
     expense_id: object = None  # reçu à vérifier : boutons Valider / Rejeter
     has_photo: bool = False
+    incident_id: object = None  # incident : bouton Clore
+    plan_id: object = None      # entretien : bouton Fait
+    document: tuple | None = None  # (véhicule, type) : saisir le nouveau document
+    driver_id: object = None    # avance : voir le chauffeur
 
 
 @dataclass
@@ -253,7 +257,8 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
                 title = f"{d.vehicle_label} : {what.lower()} expire dans {left} jour{'s' if left > 1 else ''}"
             o.queue.append(Item(level, "Expiré" if left < 0 else status.value, title,
                                 f"Échéance du {d.expires_on:%d/%m/%Y} · le chauffeur et le référent sont "
-                                "relancés par l'assistant jusqu'à réception du nouveau document"))
+                                "relancés par l'assistant jusqu'à réception du nouveau document",
+                                document=(d.vehicle_id, d.doc_type)))
         if d.expires_on and days_left(d.expires_on, today) <= 60:
             left = days_left(d.expires_on, today)
             o.deadlines.append(Deadline((0, d.expires_on.toordinal()), f"{d.expires_on:%d/%m/%Y}", d.vehicle_label,
@@ -265,7 +270,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
         if level:
             o.queue.append(Item(level, "Entretien", f"{p.vehicle_label} : {p.operation.lower()} "
                                 f"{'en retard' if level == 'critical' else 'à planifier'}",
-                                f"Échéance {nxt}" if nxt else ""))
+                                f"Échéance {nxt}" if nxt else "", plan_id=p.id))
         soon = (due.km_left is not None and due.km_left <= 2 * rules.maintenance_alert_km) or (
             due.days_left is not None and due.days_left <= 60)
         if soon:
@@ -281,7 +286,8 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
         o.queue.append(Item("info", "À saisir", f"{len(no_docs)} véhicule{'s' if len(no_docs) > 1 else ''} "
                             "sans aucun document enregistré",
                             ", ".join(no_docs[:6]) + (" …" if len(no_docs) > 6 else "")
-                            + " · les chauffeurs peuvent envoyer la photo des documents à l'assistant"))
+                            + " · saisissez les échéances ici, ou les chauffeurs envoient la photo à l'assistant",
+                            document=(None, None)))
 
     # -- reçus à vérifier, incidents, avances ---------------------------------------------------------
     for e in pending:
@@ -300,7 +306,8 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
                             INCIDENT_LABELS.get(i["kind"], "Incident"),
                             f"{labels.get(i['vehicle_id'], 'Véhicule non précisé')} : "
                             f"{(i['description'] or '').strip()[:140] or INCIDENT_LABELS.get(i['kind'], 'incident')}",
-                            f"Signalé le {when:%d/%m/%Y} · {'en cours' if i['status'] == 'en_cours' else 'ouvert'}"))
+                            f"Signalé le {when:%d/%m/%Y} · {'en cours' if i['status'] == 'en_cours' else 'ouvert'}",
+                            incident_id=i["id"]))
 
     total_remaining = 0.0
     for driver_id, b in balances.items():
@@ -314,7 +321,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
         if late:
             o.queue.append(Item("warning", "Avance", f"{name} : {fcfa(b.remaining)} d'avance carburant à justifier",
                                 f"Plus ancienne avance non justifiée : {oldest:%d/%m/%Y} · relances "
-                                "automatiques en cours"))
+                                "automatiques en cours", driver_id=driver_id))
     o.advances.sort(key=lambda a: -a.remaining)
 
     o.queue.sort(key=lambda it: LEVELS[it.level])

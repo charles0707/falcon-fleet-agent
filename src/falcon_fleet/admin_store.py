@@ -7,18 +7,11 @@ client se fait dans une transaction où app.tenant_id est fixé, donc sous la Ro
 from __future__ import annotations
 
 import json
-import secrets
 from dataclasses import dataclass, field
 from uuid import UUID
 
 from .models import Tenant
-from .espace_store import EspaceStore
-
-VEHICLE_FIELDS = {
-    "label": str, "plate": str, "category": str, "fuel_type": str, "tank_capacity_l": float,
-    "fuel_reference_l_100km": float, "fuel_reference_l_h": float, "fuel_control": str,
-    "wialon_unit_id": int, "odometer_km": float, "active": bool,
-}
+from .espace_store import VEHICLE_FIELDS, EspaceStore, new_link_code  # noqa: F401 (réexportés)
 
 
 @dataclass
@@ -32,9 +25,6 @@ class TenantOverview:
     drivers_linked: int = 0
 
 
-def new_link_code() -> str:
-    """Code d'activation d'un chauffeur, à usage unique (lien t.me/<bot>?start=<code>)."""
-    return secrets.token_urlsafe(9)
 
 
 class AdminStore(EspaceStore):
@@ -151,76 +141,3 @@ class AdminStore(EspaceStore):
         with self._tx(tenant_id) as c:
             return c.execute("INSERT INTO vehicles (tenant_id, label) VALUES (%s, %s) RETURNING id",
                              (tenant_id, label)).fetchone()["id"]
-
-    def update_vehicle(self, tenant_id: UUID, vehicle_id: UUID, values: dict) -> None:
-        cols = [k for k in values if k in VEHICLE_FIELDS]
-        if not cols:
-            return
-        from psycopg import sql
-
-        query = sql.SQL("UPDATE vehicles SET {} WHERE id = %s").format(
-            sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in cols))
-        with self._tx(tenant_id) as c:
-            c.execute(query, [values[k] for k in cols] + [vehicle_id])
-
-    # -- entretiens ---------------------------------------------------------------------------------
-
-    def maintenance_rows(self, tenant_id: UUID) -> list[dict]:
-        with self._tx(tenant_id) as c:
-            return c.execute("""SELECT p.*, v.label, v.odometer_km FROM maintenance_plans p
-                                JOIN vehicles v ON v.id = p.vehicle_id
-                                ORDER BY v.label, p.operation""").fetchall()
-
-    def add_maintenance(self, tenant_id: UUID, vehicle_id: UUID, values: dict) -> UUID:
-        with self._tx(tenant_id) as c:
-            return c.execute(
-                """INSERT INTO maintenance_plans (tenant_id, vehicle_id, operation, interval_km,
-                       interval_months, last_done_km, last_done_on) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                (tenant_id, vehicle_id, values["operation"], values["interval_km"], values["interval_months"],
-                 values["last_done_km"], values["last_done_on"])).fetchone()["id"]
-
-    def update_maintenance(self, tenant_id: UUID, plan_id: UUID, values: dict) -> None:
-        with self._tx(tenant_id) as c:
-            c.execute("""UPDATE maintenance_plans SET operation = %s, interval_km = %s, interval_months = %s,
-                             last_done_km = %s, last_done_on = %s WHERE id = %s""",
-                      (values["operation"], values["interval_km"], values["interval_months"],
-                       values["last_done_km"], values["last_done_on"], plan_id))
-
-    def delete_maintenance(self, tenant_id: UUID, plan_id: UUID) -> None:
-        with self._tx(tenant_id) as c:
-            c.execute("DELETE FROM maintenance_plans WHERE id = %s", (plan_id,))
-
-    # -- chauffeurs ---------------------------------------------------------------------------------
-
-    def driver_rows(self, tenant_id: UUID) -> list[dict]:
-        with self._tx(tenant_id) as c:
-            return c.execute(
-                """SELECT d.*, v.label AS vehicle_label FROM drivers d
-                   LEFT JOIN vehicles v ON v.id = d.vehicle_id
-                   ORDER BY d.active DESC, d.full_name""").fetchall()
-
-    def active_driver_named(self, tenant_id: UUID, full_name: str) -> bool:
-        with self._tx(tenant_id) as c:
-            return c.execute("SELECT 1 FROM drivers WHERE active AND lower(full_name) = lower(%s)",
-                             (full_name,)).fetchone() is not None
-
-    def add_driver(self, tenant_id: UUID, full_name: str, vehicle_id: UUID | None) -> str:
-        code = new_link_code()
-        with self._tx(tenant_id) as c:
-            c.execute("INSERT INTO drivers (tenant_id, full_name, vehicle_id, link_code) VALUES (%s, %s, %s, %s)",
-                      (tenant_id, full_name, vehicle_id, code))
-        return code
-
-    def update_driver(self, tenant_id: UUID, driver_id: UUID, *, vehicle_id: UUID | None, active: bool) -> None:
-        with self._tx(tenant_id) as c:
-            c.execute("UPDATE drivers SET vehicle_id = %s, active = %s WHERE id = %s",
-                      (vehicle_id, active, driver_id))
-
-    def new_driver_code(self, tenant_id: UUID, driver_id: UUID) -> str | None:
-        """Nouveau lien d'activation (téléphone changé ou perdu) : l'ancien compte Telegram est détaché.
-        None si le chauffeur est inactif (le lien serait refusé à l'activation)."""
-        code = new_link_code()
-        with self._tx(tenant_id) as c:
-            row = c.execute("""UPDATE drivers SET link_code = %s, telegram_user_id = NULL, telegram_chat_id = NULL
-                               WHERE id = %s AND active RETURNING id""", (code, driver_id)).fetchone()
-        return code if row else None

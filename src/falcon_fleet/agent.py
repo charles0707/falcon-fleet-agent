@@ -187,6 +187,16 @@ class Agent:
         if known:
             return self.reply(tenant, msg.chat_id, f"Bonjour {known.full_name}, vous êtes déjà inscrit.\n\n{HELP}", known)
         driver = self.store.link_driver(tenant.id, code, msg.user_id, msg.chat_id) if code else None
+        contact = self.store.link_contact(tenant.id, code, msg.chat_id) if code and driver is None else None
+        if contact:
+            # Utilisateur de l'espace client : il reçoit désormais les alertes sur ce compte Telegram.
+            self.store.audit(tenant.id, "espace", "alertes_telegram", "client_user", None,
+                             {"telegram_chat_id": msg.chat_id, "role": contact["role"]})
+            if contact["role"] == "gestion":
+                return self.reply(tenant, msg.chat_id, f"Bonjour {contact['full_name']}. Vous recevrez ici les "
+                                  f"alertes de la flotte {tenant.name} et les reçus à vérifier.\n\n" + REFERENT_HELP)
+            return self.reply(tenant, msg.chat_id, f"Bonjour {contact['full_name']}. Vous recevrez ici les alertes "
+                              f"importantes de la flotte {tenant.name} (documents à moins de 7 jours ou expirés).")
         if driver is None:
             return self.reply(tenant, msg.chat_id,
                               "Ce lien d'activation n'est pas valable. Demandez-en un nouveau au référent flotte.")

@@ -247,3 +247,125 @@ def test_acces_crees_par_ladmin(espace, pg):
     r = anon.post("/espace/espace-b/connexion", data={"email": "awa@b.example", "password": "encore-un-autre-mdp",
                                                      "csrf": csrf}, follow_redirects=False)
     assert r.headers["location"].endswith("err=connexion")
+
+
+# -- page Gestion -------------------------------------------------------------------------------------
+
+def gestion_csrf(client, slug="espace-a"):
+    page = client.get(f"/espace/{slug}/gestion")
+    assert page.status_code == 200
+    return page, re.search(r'name="csrf" value="([0-9a-f]+)"', page.text)[1]
+
+
+def test_gestion_reservee_au_role_gestion(espace):
+    app, _, _ = espace
+    lecteur = connect(app, "espace-a", "direction@a.example")
+    assert lecteur.get("/espace/espace-a/gestion").status_code == 403
+    assert 'href="/espace/espace-a/gestion"' not in lecteur.get("/espace/espace-a").text
+    csrf = csrf_of(lecteur, "espace-a")
+    assert lecteur.post("/espace/espace-a/gestion/chauffeurs", data={"csrf": csrf, "full_name": "X"}).status_code == 403
+
+
+def test_gestion_du_parc_par_le_client(espace, pg):
+    app, ids, sent = espace
+    admin_dsn = pg[0]
+    a = ids["espace-a"]
+    with psycopg.connect(admin_dsn) as c:
+        v1 = c.execute("SELECT id FROM vehicles WHERE tenant_id = %s AND label LIKE '4868%%'", (a,)).fetchone()[0]
+        plan = c.execute("SELECT id FROM maintenance_plans WHERE tenant_id = %s", (a,)).fetchone()[0]
+        incident = c.execute("SELECT id FROM incidents WHERE tenant_id = %s", (a,)).fetchone()[0]
+        d1 = c.execute("SELECT id FROM drivers WHERE tenant_id = %s", (a,)).fetchone()[0]
+    g = connect(app, "espace-a", "referent@a.example")
+    home = g.get("/espace/espace-a").text
+    assert "Fait aujourd'hui" in home and "Saisir le nouveau document" in home and ">Clore<" in home
+    page, csrf = gestion_csrf(g)
+    assert "KOUAKOU BRUNO" in page.text and "Batterie à plat" in page.text
+
+    # Nouveau document : remplace l'ancien, l'alerte J-7 disparaît.
+    nouvelle = TODAY + timedelta(days=365)
+    r = g.post("/espace/espace-a/gestion/documents", data={"csrf": csrf, "vehicle_id": str(v1),
+                                                         "doc_type": "visite_technique", "expires_on": nouvelle.isoformat()},
+               follow_redirects=False)
+    assert "ok=document" in r.headers["location"]
+    assert "visite technique expire dans 5 jours" not in g.get("/espace/espace-a").text
+
+    # Entretien fait depuis la vue d'ensemble : retour sur la vue d'ensemble, plus en retard.
+    r = g.post(f"/espace/espace-a/gestion/entretiens/{plan}/fait", data={"csrf": csrf, "retour": "accueil"},
+               follow_redirects=False)
+    assert r.headers["location"] == "/espace/espace-a?ok=entretien_fait#a-traiter"
+    assert "SUZUKI : vidange en retard" not in g.get("/espace/espace-a").text
+
+    # Incident clos avec son coût.
+    g.post(f"/espace/espace-a/gestion/incidents/{incident}/clore", data={"csrf": csrf, "cost": "45 000"})
+    assert "Batterie à plat" not in g.get("/espace/espace-a").text
+
+    # Avance : le chauffeur est invité à confirmer, comme avec /avance.
+    r = g.post("/espace/espace-a/gestion/avances", data={"csrf": csrf, "driver_id": str(d1), "amount": "50 000",
+                                                       "method": "mobile_money", "given_on": TODAY.isoformat()},
+               follow_redirects=False)
+    assert "ok=avance_prevenu" in r.headers["location"]
+    assert sent[-1][1] == 501 and "50 000 FCFA par Mobile Money" in sent[-1][2] and "OUI ou NON" in sent[-1][2]
+
+    # Chauffeur ajouté, avec son lien d'activation.
+    g.post("/espace/espace-a/gestion/chauffeurs", data={"csrf": csrf, "full_name": "Yao Serge", "vehicle_id": str(v1)})
+    with psycopg.connect(admin_dsn) as c:
+        code, cost, adv = c.execute(
+            """SELECT (SELECT link_code FROM drivers WHERE tenant_id = %(a)s AND full_name = 'Yao Serge'),
+                      (SELECT cost_fcfa FROM incidents WHERE tenant_id = %(a)s),
+                      (SELECT count(*) FROM fuel_advances WHERE tenant_id = %(a)s)""", {"a": a}).fetchone()
+    assert code and cost == 45000 and adv == 2
+    # Bot non configuré pour ce client : le code est indiqué sans lien t.me.
+    assert "bot non configuré" in g.get("/espace/espace-a/gestion").text
+
+    # Véhicule d'un autre client : refusé.
+    with psycopg.connect(admin_dsn) as c:
+        vb = c.execute("INSERT INTO vehicles (tenant_id, label) VALUES (%s, 'B-1') RETURNING id",
+                       (ids["espace-b"],)).fetchone()[0]
+    r = g.post("/espace/espace-a/gestion/documents", data={"csrf": csrf, "vehicle_id": str(vb),
+                                                         "doc_type": "assurance", "expires_on": nouvelle.isoformat()})
+    assert r.status_code == 404
+
+
+def test_equipe_et_alertes_telegram(espace, pg):
+    app, ids, _ = espace
+    admin_dsn, app_dsn = pg
+    a = ids["espace-a"]
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        c.execute("UPDATE tenants SET telegram_bot_username = 'a_flotte_bot' WHERE id = %s", (a,))
+    g = connect(app, "espace-a", "referent@a.example")
+    _, csrf = gestion_csrf(g)
+    # Le référent ne peut pas se retirer lui-même le rôle Gestion.
+    me = next(u for u in EspaceStore(app_dsn).users(a) if u["email"] == "referent@a.example")
+    r = g.post(f"/espace/espace-a/gestion/equipe/{me['id']}", data={"csrf": csrf, "role": "lecture", "active": "1"},
+               follow_redirects=False)
+    assert "err=soi_meme" in r.headers["location"]
+    # Invitation d'un collègue.
+    r = g.post("/espace/espace-a/gestion/equipe", data={"csrf": csrf, "full_name": "Comptable", "role": "lecture",
+                                                      "email": "compta@a.example", "password": PROVISOIRE},
+               follow_redirects=False)
+    assert "ok=acces" in r.headers["location"]
+    connect(app, "espace-a", "compta@a.example")
+
+    # Lien d'alertes : ouvert dans Telegram, il range le compte parmi les référents.
+    r = g.post("/espace/espace-a/gestion/equipe/telegram", data={"csrf": csrf}, follow_redirects=False)
+    page = g.get(r.headers["location"].split("#")[0]).text
+    link = re.search(r"https://t\.me/a_flotte_bot\?start=([\w-]+)", page)
+    assert link
+    store = PostgresStore(app_dsn)
+    assert store.link_contact(a, link[1], 7001)["role"] == "gestion"
+    assert store.link_contact(a, link[1], 7002) is None  # usage unique
+    assert 7001 in store.get_tenant("espace-a").referent_chat_ids
+    assert "Vous les recevez déjà" in g.get("/espace/espace-a/gestion").text
+    # Arrêt : retiré des destinataires.
+    g.post("/espace/espace-a/gestion/equipe/telegram/arret", data={"csrf": csrf})
+    assert 7001 not in store.get_tenant("espace-a").referent_chat_ids
+
+    # Un collègue en Consultation reçoit les alertes de la direction ; désactivé, il ne les reçoit plus.
+    compta = next(u for u in EspaceStore(app_dsn).users(a) if u["email"] == "compta@a.example")
+    g.post(f"/espace/espace-a/gestion/equipe/{compta['id']}/telegram", data={"csrf": csrf})
+    code = next(u for u in EspaceStore(app_dsn).users(a) if u["email"] == "compta@a.example")["telegram_link_code"]
+    store.link_contact(a, code, 7003)
+    t = store.get_tenant("espace-a")
+    assert 7003 in t.direction_chat_ids and 7003 not in t.referent_chat_ids
+    g.post(f"/espace/espace-a/gestion/equipe/{compta['id']}", data={"csrf": csrf, "role": "lecture"})
+    assert 7003 not in store.get_tenant("espace-a").direction_chat_ids

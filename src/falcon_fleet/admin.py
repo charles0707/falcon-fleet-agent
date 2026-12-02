@@ -176,7 +176,7 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <label>Écart de consommation toléré (%)<input name="fuel_gap" inputmode="decimal" value="{{ fuel_gap }}"></label>
 <label>Écart de prix au litre toléré (%)<input name="price_tolerance" inputmode="decimal" value="{{ price_tol }}"></label>
 <label>Délai de justification d'une avance (jours)<input name="advance_days" inputmode="numeric" value="{{ advance_days }}"></label>
-</div><p class="muted">Un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button>Enregistrer</button></form></section>
+</div><p class="muted">Le plus simple : chaque utilisateur de l'espace client crée son lien d'alertes dans Gestion > Équipe (aucun identifiant à recopier). Sinon, un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button>Enregistrer</button></form></section>
 
 <section id="vehicules"><h2>Véhicules</h2><div class="scroll"><table>
 <tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>L/100 km</th><th>L/h ralenti</th><th>Contrôle</th><th>Unité Wialon</th><th>Actif</th><th></th></tr>
