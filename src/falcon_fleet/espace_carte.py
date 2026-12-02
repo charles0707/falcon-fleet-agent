@@ -83,7 +83,9 @@ CARTE = """{% extends "base" %}{% block title %}Carte{% endblock %}{% block crum
 <div class="grid21">
 <section class="panel mapbox"><div id="carte" data-feed="{{ base }}/carte.json" data-tiles="{{ tiles }}" data-attribution="{{ attribution }}" data-refresh="{{ refresh }}"
  data-satellite="{{ satellite }}" data-satellite-labels="{{ satellite_labels }}" data-satellite-attribution="{{ satellite_attribution }}"
- role="region" aria-label="Carte des véhicules"><noscript><p class="empty">Activez JavaScript pour voir la carte ; la liste ci-contre reste à jour à chaque rechargement.</p></noscript></div></section>
+ role="region" aria-label="Carte des véhicules"><noscript><p class="empty">Activez JavaScript pour voir la carte ; la liste ci-contre reste à jour à chaque rechargement.</p></noscript></div>
+<div class="maplegend"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l7.5 18-7.5-4.2-7.5 4.2z"/></svg>En route : la flèche montre le sens de circulation</span>
+<span><i class="arret">P</i>À l'arrêt, stationné</span><span><i class="signal">!</i>Sans signal depuis {{ stale }} min</span></div></section>
 <section class="panel"><div class="panel-head"><h2>Véhicules</h2><span>{{ rows|length }} suivi{{ 's' if rows|length > 1 }}</span></div>
 {% if rows %}<ul class="vlist" id="carte-list">{% for v in rows %}<li data-id="{{ v.id }}"><span class="dot {{ v.state }}"></span><div><b>{{ v.label }}</b>
 <small>{{ v.driver or 'sans chauffeur attribué' }}</small></div><div class="vstate"><span class="chip {{ v.chip }}">{{ v.state_text }}</span><small>{{ v.when or 'aucune position' }}</small></div></li>{% endfor %}</ul>

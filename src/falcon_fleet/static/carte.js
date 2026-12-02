@@ -4,7 +4,6 @@
   "use strict";
   var box = document.getElementById("carte");
   if (!box || !window.L) { return; }
-  var COLORS = { route: "#1f6fcf", arret: "#05728f", signal: "#dc6803", aucune: "#98a2b3" };
   var map = L.map(box, { zoomControl: true, attributionControl: true }).setView([5.345, -4.024], 11);
   var plan = L.tileLayer(box.dataset.tiles, { maxZoom: 19, attribution: box.dataset.attribution }).addTo(map);
   if (box.dataset.satellite) {
@@ -34,11 +33,33 @@
   var markers = {};
   var fitted = false;
 
+  // Icône du véhicule : flèche tournée selon son cap (0° = nord) quand il roule, « P » à l'arrêt,
+  // « ! » sans signal. Seuls des nombres et des constantes entrent dans le HTML de l'icône.
+  function icon(v) {
+    var html;
+    if (v.state === "route") {
+      var deg = (parseInt(v.course, 10) || 0) % 360;
+      html = '<span class="vm route" style="transform:rotate(' + deg + 'deg)"><svg viewBox="0 0 24 24" aria-hidden="true">' +
+             '<path d="M12 2.5l7.5 18-7.5-4.2-7.5 4.2z"/></svg></span>';
+    } else if (v.state === "arret") {
+      html = '<span class="vm arret">P</span>';
+    } else {
+      html = '<span class="vm signal">!</span>';
+    }
+    return L.divIcon({ className: "vmark", html: html, iconSize: [32, 32], iconAnchor: [16, 16] });
+  }
+
+  function heading(c) {
+    var names = ["nord", "nord-est", "est", "sud-est", "sud", "sud-ouest", "ouest", "nord-ouest"];
+    return names[Math.round(((parseInt(c, 10) || 0) % 360) / 45) % 8];
+  }
+
   function popup(v) {
     var el = document.createElement("div");
     el.className = "mpop";
     var b = document.createElement("b"); b.textContent = v.label; el.appendChild(b);
-    [v.driver || "sans chauffeur attribué", v.state_text, v.at ? "Position du " + v.at : ""].forEach(function (t) {
+    [v.driver || "sans chauffeur attribué", v.state_text, v.state === "route" ? "Cap : " + heading(v.course) : "",
+     v.at ? "Position du " + v.at : ""].forEach(function (t) {
       if (!t) { return; }
       var s = document.createElement("span"); s.textContent = t; el.appendChild(s);
     });
@@ -53,15 +74,15 @@
       seen[v.id] = true;
       var ll = [v.lat, v.lon];
       points.push(ll);
-      var style = { radius: v.state === "route" ? 9 : 8, color: "#fff", weight: 2, fillColor: COLORS[v.state] || COLORS.aucune, fillOpacity: 1 };
       var m = markers[v.id];
       if (!m) {
-        m = L.circleMarker(ll, style).addTo(map);
-        m.bindTooltip(v.label, { direction: "top", offset: [0, -8] });
+        m = L.marker(ll, { icon: icon(v), keyboard: false, riseOnHover: true }).addTo(map);
+        m.bindTooltip(v.label, { direction: "top", offset: [0, -16] });
         markers[v.id] = m;
       } else {
-        m.setLatLng(ll); m.setStyle(style); m.setTooltipContent(v.label);
+        m.setLatLng(ll); m.setIcon(icon(v)); m.setTooltipContent(v.label);
       }
+      m.setZIndexOffset(v.state === "route" ? 1000 : 0);
       m.bindPopup(popup(v));
     });
     Object.keys(markers).forEach(function (id) {
