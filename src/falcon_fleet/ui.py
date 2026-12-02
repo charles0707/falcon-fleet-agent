@@ -242,7 +242,7 @@ section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{pad
 .org{background:var(--accent-soft);border:1px solid var(--line)}.org strong{color:var(--accent)}
 .org select{background:var(--surface);color:var(--ink);border-color:var(--line)}.org button{border-color:var(--line);color:var(--ink-2)}
 .side nav a:hover{background:var(--side-2);color:var(--ink)}
-.side nav a.on,.side nav a.on:hover{background:var(--accent);color:var(--on-accent);box-shadow:none}
+.side nav a.on,.side nav a.on:hover{background:var(--s-carburant);color:#fff;box-shadow:none}
 .side nav a:hover{background:var(--accent-soft);color:var(--accent)}
 .side .me{border-top-color:var(--line)}
 .avatar{background:var(--accent);color:var(--on-accent)}
