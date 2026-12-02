@@ -167,10 +167,11 @@ def donut(parts: list[tuple[str, str, float]], *, label: str, center: str, capti
     return _svg(S, S, label, "".join(out))
 
 
-def hbars(rows: list[tuple[str, float | None, float | None, bool]], *, label: str, unit: str = "L/100") -> Markup:
+def hbars(rows: list[tuple[str, float | None, float | None, bool]], *, label: str, unit: str = "L/100",
+          width: int = 640) -> Markup:
     """Barres horizontales valeur / référence. rows : [(véhicule, valeur, référence, au-dessus du seuil)]."""
     rows = [r for r in rows if r[1] is not None]
-    W, left, right, row_h, top = 640, 170, 56, 30, 6
+    W, left, right, row_h, top = width, 170, 56, 30, 6
     H = top * 2 + row_h * max(len(rows), 1)
     vmax = nice_max(max([v for _, v, _, _ in rows] + [ref or 0 for _, _, ref, _ in rows], default=0))
     pw = W - left - right

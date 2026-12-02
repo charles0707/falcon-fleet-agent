@@ -85,9 +85,11 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <div class="navlabel">Pilotage</div>
 <nav aria-label="Menu">
 <a href="{{ base }}?mois={{ mois }}" class="{{ 'on' if page == 'home' and view == 'synthese' }}">{{ icon('overview') }}Tableau de bord</a>
-<div class="subitems">{% for key, label in [('alertes', 'Alertes'), ('parc', 'Parc'), ('consommation', 'Consommation'), ('echeances', 'Échéances'), ('avances', 'Avances'), ('rapport', 'Rapport mensuel')] %}<a href="{{ base }}/{{ key }}?mois={{ mois }}" class="sub {{ 'on' if page == 'home' and view == key }}">{{ label }}</a>{% endfor %}</div>
-<a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' }}">{{ icon('receipt') }}Dépenses et reçus</a>
-{% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' }}">{{ icon('fleet') }}Gestion de la flotte</a>{% endif %}
+{% if page == 'home' %}<div class="subitems">{% for key, label in [('alertes', 'Alertes'), ('parc', 'Parc'), ('consommation', 'Consommation'), ('echeances', 'Échéances'), ('avances', 'Avances'), ('rapport', 'Rapport mensuel')] %}<a href="{{ base }}/{{ key }}?mois={{ mois }}" class="sub {{ 'on' if view == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
+<a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' and not filtre }}">{{ icon('receipt') }}Dépenses et reçus</a>
+{% if page == 'depenses' %}<div class="subitems">{% for key, label in expense_filters.items() if key %}<a href="{{ base }}/depenses?mois={{ mois }}&amp;filtre={{ key }}" class="sub {{ 'on' if filtre == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
+{% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' and section == 'synthese' }}">{{ icon('fleet') }}Gestion de la flotte</a>
+{% if page == 'gestion' %}<div class="subitems">{% for key, label in [('documents', 'Documents'), ('entretiens', 'Entretiens'), ('chauffeurs', 'Chauffeurs'), ('avances', 'Avances carburant'), ('incidents', 'Incidents'), ('vehicules', 'Véhicules'), ('equipe', 'Équipe et alertes')] %}<a href="{{ base }}/gestion/{{ key }}" class="sub {{ 'on' if section == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}{% endif %}
 <a href="{{ base }}/compte" class="{{ 'on' if page == 'compte' }}">{{ icon('user') }}Mon compte</a>
 {% if user.falcon %}<a href="/admin">{{ icon('clients') }}Tous les clients</a>{% endif %}</nav>
 <div class="me"><span class="avatar">{{ initials(user.full_name) }}</span><div><strong>{{ user.full_name if not user.falcon else user.email }}</strong>
@@ -110,13 +112,20 @@ LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block 
 <p class="note powered">Falcon Fleet · gestion de flotte</p>{% endblock %}"""
 
 ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block crumb %}Mon compte{% endblock %}{% block body %}
-<div class="pagehead"><div><h1>Mon compte</h1><p>{{ user.email }} · {{ 'Administrateur FALCON' if user.falcon else roles[user.role] }}</p></div></div>
-<section class="panel narrow"><div class="panel-head"><h2>Mot de passe</h2></div>{% if user.falcon %}
+<div class="pagehead"><div><h1>Mon compte</h1><p>Profil, sécurité et alertes</p></div></div>
+<div class="grid2">
+<section class="panel"><div class="panel-head"><h2>Profil</h2><span>{{ t.name }}</span></div>
+<div class="profile"><span class="avatar">{{ initials(user.full_name) }}</span><dl>
+<dt>Nom</dt><dd>{{ user.full_name if not user.falcon else 'FALCON' }}</dd><dt>E-mail</dt><dd>{{ user.email }}</dd>
+<dt>Rôle</dt><dd>{{ 'Administrateur FALCON' if user.falcon else roles[user.role] }}</dd>
+{% if not user.falcon %}<dt>Alertes Telegram</dt><dd>{% if user.telegram_chat_id %}<span class="chip good">reçues sur votre téléphone</span>{% else %}<span class="chip muted">non reçues</span>{% endif %}</dd>{% endif %}</dl></div>
+<p class="note">{% if user.role == 'gestion' %}Rôle Gestion : vous tenez la flotte et recevez toutes les alertes et les reçus à vérifier.{% if not user.falcon %} Alertes Telegram : <a href="{{ base }}/gestion/equipe">Équipe et alertes</a>.{% endif %}{% else %}Rôle Consultation : vous voyez le tableau de bord et recevez les alertes importantes.{% endif %}</p></section>
+<section class="panel"><div class="panel-head"><h2>Mot de passe</h2><span>{{ icon('lock') }}</span></div>{% if user.falcon %}
 <p>Vous consultez cet espace avec votre compte FALCON. Votre mot de passe se change dans <a href="/admin/compte">l'administration</a>.</p>{% else %}
 <form method="post" action="{{ base }}/compte" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Mot de passe actuel{% if user.must_change_password %} (provisoire){% endif %}<input name="current" type="password" autocomplete="current-password" required></label>
 <label>Nouveau mot de passe ({{ min_password }} caractères au moins)<input name="new" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
-<button class="big">Changer le mot de passe</button></form>{% endif %}</section>{% endblock %}"""
+<button class="big">Changer le mot de passe</button></form>{% endif %}</section></div>{% endblock %}"""
 
 # Tableau de bord : la synthèse (indicateurs et graphiques) puis une page par sous-rubrique.
 VIEWS = {
@@ -170,7 +179,7 @@ HOME = """{% extends "base" %}{% block crumb %}{{ titles[view][0] }}{% endblock 
 {% if o.queue %}<ul class="queue mini">{% for it in o.queue[:4] %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span><div class="txt"><b>{{ it.title }}</b></div></li>{% endfor %}</ul>
 {% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
 <section class="panel"><div class="panel-head"><h2>Consommation par véhicule</h2><span><a href="{{ base }}/consommation?mois={{ mois }}">Voir le détail</a></span></div>
-{% if o.consumption %}{% if o.consumption|selectattr('l_100km')|list %}<div class="chartbox narrow">{{ charts.hbars(cons_rows, label="Consommation de chaque véhicule comparée à sa référence") }}</div>
+{% if o.consumption %}{% if o.consumption|selectattr('l_100km')|list %}<div class="chartbox narrow">{{ charts.hbars(cons_rows, label="Consommation de chaque véhicule comparée à sa référence", width=460) }}</div>
 <p class="note">Barre : consommation du mois (rouge si elle dépasse le seuil d'alerte). Trait noir : référence du véhicule.</p>{% endif %}{% else %}<p class="empty">Aucun plein de carburant en {{ o.month.label }}.</p>{% endif %}</section>
 </div>
 {% elif view == 'alertes' %}
@@ -181,10 +190,10 @@ HOME = """{% extends "base" %}{% block crumb %}{{ titles[view][0] }}{% endblock 
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
 <form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}
 {% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
-<a class="btn" href="{{ base }}/gestion#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
+<a class="btn" href="{{ base }}/gestion/entretiens#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
 {% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
-{% if it.document %}<a class="btn primary" href="{{ base }}/gestion?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}#documents">Saisir le nouveau document</a>{% endif %}
-{% if it.driver_id %}<a class="btn" href="{{ base }}/gestion?chauffeur={{ it.driver_id }}#avances">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
+{% if it.document %}<a class="btn primary" href="{{ base }}/gestion/documents?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}">Saisir le nouveau document</a>{% endif %}
+{% if it.driver_id %}<a class="btn" href="{{ base }}/gestion/avances?chauffeur={{ it.driver_id }}">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
 {% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
 {% elif view == 'parc' %}
 <section class="panel" id="parc"><div class="panel-head"><h2>Parc</h2><span>{{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }} actif{{ 's' if o.fleet|length > 1 }} · {{ o.vehicles_with_driver }} avec chauffeur</span></div>
@@ -231,21 +240,32 @@ HOME = """{% extends "base" %}{% block crumb %}{{ titles[view][0] }}{% endblock 
 {% endif %}
 {% endblock %}"""
 
+EXPENSE_FILTERS = {"": "Toutes les pièces", "a_verifier": "À vérifier", "carburant": "Carburant",
+                   "entretien": "Entretien et réparations", "autres": "Péages, amendes, autres", "rejete": "Rejetées"}
+EXPENSE_GROUP = {"carburant": "carburant", "reparation": "entretien", "entretien": "entretien", "peage": "autres",
+                 "amende": "autres", "autre": "autres"}
+
 EXPENSES = """{% extends "base" %}{% block title %}Dépenses{% endblock %}{% block crumb %}Dépenses et reçus{% endblock %}{% block body %}
-<div class="pagehead"><div><h1>Dépenses et reçus</h1><p>{{ month.label|capitalize }}</p></div>
-<div class="months"><a class="btn" href="{{ base }}/depenses?mois={{ month.previous.key }}">‹ {{ month.previous.label }}</a>
-{% if month.next.start <= today %}<a class="btn" href="{{ base }}/depenses?mois={{ month.next.key }}">{{ month.next.label }} ›</a>{% endif %}
+<div class="pagehead"><div><h1>{{ expense_filters[filtre] if filtre else 'Dépenses et reçus' }}</h1><p>{{ month.label|capitalize }} · pièces envoyées par les chauffeurs et saisies</p></div>
+<div class="months"><a class="btn" href="{{ base }}/depenses?mois={{ month.previous.key }}&amp;filtre={{ filtre }}">‹ {{ month.previous.label }}</a>
+{% if month.next.start <= today %}<a class="btn" href="{{ base }}/depenses?mois={{ month.next.key }}&amp;filtre={{ filtre }}">{{ month.next.label }} ›</a>{% endif %}
 <a class="btn primary" href="{{ base }}/depenses.csv?mois={{ month.key }}">Télécharger (CSV)</a></div></div>
-<section class="panel"><div class="panel-head"><h2>{{ rows|length }} pièce{{ 's' if rows|length > 1 }}</h2><span>Total compté : {{ fcfa(total) }}CFA</span></div>
-{% if rows %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Véhicule</th><th>Chauffeur</th><th>Catégorie</th><th class="num">Montant</th><th class="num">Litres</th><th class="num">Compteur</th><th>Fournisseur</th><th>Statut</th><th>Contrôles</th><th></th></tr></thead><tbody>
-{% for e in rows %}<tr><td>{{ e.day.strftime('%d/%m/%Y') }}</td><td>{{ e.vehicle_label or '—' }}</td><td>{{ e.driver_name or '—' }}</td><td>{{ categories.get(e.category, e.category) }}</td>
+<div class="kpis compact">
+<a class="kpi" href="{{ base }}/depenses?mois={{ month.key }}"><span class="label">Total compté</span><span class="value">{{ fcfa(total) }}</span><span class="sub">{{ counted }} pièce{{ 's' if counted > 1 }} enregistrée{{ 's' if counted > 1 }} ou validée{{ 's' if counted > 1 }}</span></a>
+<a class="kpi" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=carburant"><span class="label">Carburant</span><span class="value">{{ fcfa(groups.carburant) }}</span><span class="sub">{{ number(liters) }} L achetés</span></a>
+<a class="kpi" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=entretien"><span class="label">Entretien et réparations</span><span class="value">{{ fcfa(groups.entretien) }}</span><span class="sub">péages, amendes, autres : {{ fcfa(groups.autres) }}</span></a>
+<a class="kpi {{ 'warning' if pending else 'good' }}" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=a_verifier"><span class="label">À vérifier</span><span class="value">{{ pending }}</span><span class="sub">{{ fcfa(pending_amount) }} non comptés</span></a>
+</div>
+<section class="panel"><div class="panel-head"><h2>{{ shown|length }} pièce{{ 's' if shown|length > 1 }}{% if filtre %} · {{ expense_filters[filtre]|lower }}{% endif %}</h2><span>Total compté : {{ fcfa(total) }}CFA</span></div>
+{% if shown %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Véhicule</th><th>Chauffeur</th><th>Catégorie</th><th class="num">Montant</th><th class="num">Litres</th><th class="num">Compteur</th><th>Fournisseur</th><th>Statut</th><th>Contrôles</th><th></th></tr></thead><tbody>
+{% for e in shown %}<tr><td>{{ e.day.strftime('%d/%m/%Y') }}</td><td>{{ e.vehicle_label or '—' }}</td><td>{{ e.driver_name or '—' }}</td><td>{{ categories.get(e.category, e.category) }}</td>
 <td class="num">{{ fcfa(e.amount) }}</td><td class="num">{{ number(e.liters, 1) if e.liters else '—' }}</td><td class="num">{{ number(e.odometer) if e.odometer else '—' }}</td><td>{{ e.vendor or '—' }}</td>
 <td><span class="chip {{ status_level[e.status] }}">{{ statuses[e.status] }}</span></td><td class="wrap-text"><small>{{ e.controls or '—' }}</small></td>
 <td><div class="btns">{% if e.receipt_file_key %}<a class="btn" href="{{ base }}/pieces/{{ e.id }}" target="_blank" rel="noopener">Photo</a>{% endif %}
 {% if e.status == 'a_verifier' and user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ e.id }}/valider?mois={{ month.key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
 <form method="post" action="{{ base }}/depenses/{{ e.id }}/rejeter?mois={{ month.key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}</div></td></tr>{% endfor %}</tbody>
-<tfoot><tr><td colspan="4">Total compté (enregistré ou validé)</td><td class="num">{{ fcfa(total) }}</td><td class="num">{{ number(liters) }}</td><td colspan="5"></td></tr></tfoot></table></div>
-{% else %}<p class="empty">Aucune pièce en {{ month.label }}.</p>{% endif %}
+{% if not filtre %}<tfoot><tr><td colspan="4">Total compté (enregistré ou validé)</td><td class="num">{{ fcfa(total) }}</td><td class="num">{{ number(liters) }}</td><td colspan="5"></td></tr></tfoot>{% endif %}</table></div>
+{% else %}<p class="empty">Aucune pièce {{ 'dans cette rubrique ' if filtre }}en {{ month.label }}.</p>{% endif %}
 <p class="note">Un reçu « à vérifier » ou « rejeté » n'est pas compté dans les totaux.</p></section>{% endblock %}"""
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "account": ACCOUNT, "home": HOME,
@@ -322,7 +342,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             ok=ALL_MESSAGES.get(request.query_params.get("ok", "")),
             err=ALL_ERRORS.get(request.query_params.get("err", "")), ui_css=ui.LIGHT_CSS, icon=ui.icon, initials=ui.initials,
             fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD,
-            clients=st.list_tenants() if user and user.get("falcon") else [], **ctx)
+            clients=st.list_tenants() if user and user.get("falcon") else [], expense_filters=EXPENSE_FILTERS, **ctx)
         return HTMLResponse(html, headers=HEADERS)
 
     def failure_state(key) -> tuple[int, float]:
@@ -437,15 +457,27 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             add_view(view)
 
     @r.get("/depenses", response_class=HTMLResponse)
-    def expenses(request: Request, slug: str, mois: str | None = None):
+    def expenses(request: Request, slug: str, mois: str | None = None, filtre: str = ""):
         t = tenant_or_404(slug)
         user = require(request, t)
         today = datetime.now(t.tz).date()
         month = Month.parse(mois, today)
         rows = [_expense_view(e) for e in st.expenses_between(t.id, month.start, month.end)]
         counted = [e for e in rows if e["status"] in ("enregistre", "valide")]
+        filtre = filtre if filtre in EXPENSE_FILTERS else ""
+        if filtre in ("a_verifier", "rejete"):
+            shown = [e for e in rows if e["status"] == filtre]
+        elif filtre:
+            shown = [e for e in rows if EXPENSE_GROUP.get(e["category"], "autres") == filtre and e["status"] != "rejete"]
+        else:
+            shown = rows
+        groups = {"carburant": 0.0, "entretien": 0.0, "autres": 0.0}
+        for e in counted:
+            groups[EXPENSE_GROUP.get(e["category"], "autres")] += e["amount"] or 0
+        pending = [e for e in rows if e["status"] == "a_verifier"]
         return page("expenses", request, t, user, page="depenses", mois=month.key, month=month, today=today,
-                    rows=rows, total=sum(e["amount"] or 0 for e in counted),
+                    rows=rows, shown=shown, filtre=filtre, groups=groups, counted=len(counted), pending=len(pending),
+                    pending_amount=sum(e["amount"] or 0 for e in pending), total=sum(e["amount"] or 0 for e in counted),
                     liters=sum(e["liters"] or 0 for e in counted if e["category"] == "carburant"),
                     categories=CATEGORY_LABELS, statuses=STATUS_LABELS, status_level=STATUS_LEVEL)
 
