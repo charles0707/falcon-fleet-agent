@@ -29,7 +29,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
-from . import charts, espace_gestion, ui
+from . import charts, espace_carte, espace_gestion, ui
 from .espace_store import EspaceStore
 from .store import PostgresStore
 from .vault import Vault, check_password, hash_password
@@ -69,6 +69,9 @@ class EspaceDeps:
     files_root: str | None = None
     secure_cookie: bool = True
     failures: dict = field(default_factory=dict)
+    # Client Wialon du client (carte en direct) ; None : carte sans positions.
+    telemetry: Callable[[object], object] | None = None
+    map_cache: dict = field(default_factory=dict)
 
 
 # -- gabarits -----------------------------------------------------------------------------------------
@@ -76,7 +79,7 @@ class EspaceDeps:
 BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Tableau de bord{% endblock %} · {{ t.name }} · Falcon Fleet</title>
-<style>{{ ui_css|safe }}</style></head><body>
+<style>{{ ui_css|safe }}</style>{% block head %}{% endblock %}</head><body>
 {% if user %}<div class="app"><aside class="side">
 <a class="logo" href="{{ base }}"><b>F</b><span><strong>Falcon Fleet</strong><small>Gestion de flotte</small></span></a>
 <div class="org">{% if user.falcon %}<small>Client</small>
@@ -86,6 +89,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <nav aria-label="Menu">
 <a href="{{ base }}?mois={{ mois }}" class="{{ 'on' if page == 'home' and view == 'synthese' }}">{{ icon('overview') }}Tableau de bord</a>
 {% if page == 'home' %}<div class="subitems">{% for key, label in [('alertes', 'Alertes'), ('parc', 'Parc'), ('consommation', 'Consommation'), ('echeances', 'Échéances'), ('avances', 'Avances'), ('rapport', 'Rapport mensuel')] %}<a href="{{ base }}/{{ key }}?mois={{ mois }}" class="sub {{ 'on' if view == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
+<a href="{{ base }}/carte" class="{{ 'on' if page == 'carte' }}">{{ icon('map') }}Carte en direct</a>
 <a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' and not filtre }}">{{ icon('receipt') }}Dépenses et reçus</a>
 {% if page == 'depenses' %}<div class="subitems">{% for key, label in expense_filters.items() if key %}<a href="{{ base }}/depenses?mois={{ mois }}&amp;filtre={{ key }}" class="sub {{ 'on' if filtre == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
 {% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' and section == 'synthese' }}">{{ icon('fleet') }}Gestion de la flotte</a>
@@ -269,7 +273,8 @@ EXPENSES = """{% extends "base" %}{% block title %}Dépenses{% endblock %}{% blo
 <p class="note">Un reçu « à vérifier » ou « rejeté » n'est pas compté dans les totaux.</p></section>{% endblock %}"""
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "account": ACCOUNT, "home": HOME,
-                                             "expenses": EXPENSES, "gestion": espace_gestion.GESTION}),
+                                             "expenses": EXPENSES, "gestion": espace_gestion.GESTION,
+                                             "carte": espace_carte.CARTE}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff",
@@ -343,7 +348,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             err=ALL_ERRORS.get(request.query_params.get("err", "")), ui_css=ui.LIGHT_CSS, icon=ui.icon, initials=ui.initials,
             fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD,
             clients=st.list_tenants() if user and user.get("falcon") else [], expense_filters=EXPENSE_FILTERS, **ctx)
-        return HTMLResponse(html, headers=HEADERS)
+        headers = {**HEADERS, "Content-Security-Policy": ctx["csp"]} if ctx.get("csp") else HEADERS
+        return HTMLResponse(html, headers=headers)
 
     def failure_state(key) -> tuple[int, float]:
         now = time.time()
@@ -548,6 +554,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
 
     espace_gestion.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                  check_csrf=check_csrf, page=page, notify=deps.notify, roles=ROLES))
+    espace_carte.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require, page=page,
+                                               telemetry=deps.telemetry, cache=deps.map_cache))
 
     @r.post("/depenses/{expense_id}/valider")
     def accept(request: Request, slug: str, expense_id: UUID, csrf: str = Form("")):
