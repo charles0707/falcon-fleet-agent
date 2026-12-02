@@ -115,7 +115,8 @@ input.s{width:72px}input.m{width:136px}td select{max-width:170px}.muted{color:va
 <div class="me"><span class="avatar">{{ initials(admin) }}</span><div><strong>{{ admin }}</strong><small>Administrateur FALCON</small></div>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button title="Se déconnecter" aria-label="Se déconnecter">{{ icon('logout') }}</button></form></div>
 </aside><main class="main"><div class="content">
-<div class="crumbs"><a href="/admin">Administration</a><span>/</span><span>{% block crumb %}Clients{% endblock %}</span></div>
+<div class="topbar"><div class="crumbs"><a href="/admin">Administration</a><span>/</span><span>{% block crumb %}Clients{% endblock %}</span></div>
+<form method="post" action="/admin/logout" class="logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">{{ icon('logout') }}Se déconnecter</button></form></div>
 {% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
 {% block body %}{% endblock %}</div></main></div>
 {% else %}<div class="single">{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}

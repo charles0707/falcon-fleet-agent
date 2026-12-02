@@ -571,6 +571,9 @@ def test_quota_de_lectures_visible_dans_l_espace(espace, pg):
     app, ids, _ = espace
     client = connect(app, "espace-a", "direction@a.example")
     assert "Lectures de photos" not in client.get("/espace/espace-a").text     # pas de quota : rien à afficher
+    home = client.get("/espace/espace-a").text
+    assert 'action="/espace/espace-a/deconnexion" class="logout"' in home and "Se déconnecter</button>" in home
+    assert 'class="stepper"' in home
     with psycopg.connect(pg[0], autocommit=True) as c:
         c.execute("""UPDATE tenants SET settings = settings || '{"ai_quota_readings": 4}'::jsonb WHERE id = %s""",
                   (ids["espace-a"],))

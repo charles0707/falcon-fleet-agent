@@ -84,7 +84,7 @@ a{color:var(--accent);text-underline-offset:2px}
 .me form{margin:0}.me button{background:transparent;border:0;color:var(--side-muted);cursor:pointer;padding:6px;border-radius:6px;display:grid}
 .me button:hover{color:var(--side-on);background:var(--side-2)}
 .main{min-width:0;display:flex;flex-direction:column}
-.content{width:100%;max-width:1440px;margin:0 auto;padding:24px 32px 56px;display:flex;flex-direction:column;gap:20px}
+.content{width:100%;max-width:1680px;margin:0 auto;padding:24px 32px 56px;display:flex;flex-direction:column;gap:20px}
 .crumbs{font-size:13px;color:var(--muted);display:flex;gap:6px;flex-wrap:wrap}.crumbs a{color:var(--muted);text-decoration:none}.crumbs a:hover{color:var(--ink)}
 .pagehead{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px 24px;padding-bottom:4px}
 .pagehead h1{font-size:24px;line-height:1.25;font-weight:650;margin:2px 0 0;letter-spacing:-.01em}
@@ -281,7 +281,16 @@ a.hubcard em.critical{background:var(--critical-soft);color:var(--critical)}a.hu
 /* carte en direct */
 .mapbox{padding:0;overflow:hidden}section.panel.mapbox>#carte{margin:0!important}#carte{height:580px;min-height:420px;background:#e8eef5}
 .leaflet-container{font:inherit}.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:2px;gap:2px}.seg a{padding:5px 12px;border-radius:6px;color:var(--ink-2);text-decoration:none;font-weight:500;font-size:13px}.seg a:hover{background:var(--accent-soft);color:var(--accent)}.seg a.on{background:var(--accent);color:#fff}
-.seg button{font:inherit;font-size:13px;font-weight:500;border:0;background:none;padding:5px 12px;border-radius:6px;color:var(--ink-2);cursor:pointer}.seg button:hover{background:var(--accent-soft);color:var(--accent)}.seg button.on{background:var(--accent);color:#fff}.mapseg{box-shadow:0 2px 8px rgba(16,24,40,.16)}
+.seg button{font:inherit;font-size:13px;font-weight:500;border:0;background:none;padding:5px 12px;border-radius:6px;color:var(--ink-2);cursor:pointer}.seg button:hover{background:var(--accent-soft);color:var(--accent)}.seg button.on{background:var(--accent);color:#fff}.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.topbar .logout{margin:0}.topbar .logout .btn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.topbar .logout .ico{width:15px;height:15px}
+.period{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.stepper{display:inline-flex;align-items:stretch;border:1px solid var(--line);border-radius:8px;background:var(--surface);overflow:hidden}
+.stepper a,.stepper .off{display:grid;place-items:center;width:34px;font-size:18px;line-height:1;color:var(--ink-2);text-decoration:none}
+.stepper a:hover{background:var(--accent-soft);color:var(--accent)}.stepper .off{color:var(--line)}
+.stepper .cur{padding:6px 14px;min-width:150px;text-align:center;font-weight:600;font-size:13.5px;color:var(--brand-ink);border-left:1px solid var(--line);border-right:1px solid var(--line);white-space:nowrap}
+@media (max-width:560px){.period{width:100%}.period .seg{flex:none}.stepper{flex:1 1 160px;min-width:0}.stepper .cur{flex:1;min-width:0;padding:6px 6px;overflow:hidden;text-overflow:ellipsis}}
+.mapseg{box-shadow:0 2px 8px rgba(16,24,40,.16)}
 .mapfull button{display:inline-flex;align-items:center;gap:6px}
 .mapfull svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .mapbox:fullscreen,.mapbox.full{border-radius:0;border:0;background:var(--surface);display:flex;flex-direction:column}
