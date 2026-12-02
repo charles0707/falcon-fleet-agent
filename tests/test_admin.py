@@ -335,7 +335,8 @@ def test_consommation_claude_budget_quota_et_simulateur(admin_app):
     assert deps.store.count_ai_usage(b.id, month) == 0          # Row Level Security : chaque client ses lignes
 
     page = client.get("/admin/consommation").text
-    assert "Consommation Claude" in page and "Conso A" in page and "Conso B" in page
+    assert 'action="/admin/logout" class="logout"' in page
+    assert "Consommation Agent Bot" in page and "Conso A" in page and "Conso B" in page
     assert "90 %" in page and "sur 10" in page and "illimité" in page
     assert "Reçus carburant" in page and "modèle de secours" in page
     assert "fixez un budget mensuel" in page

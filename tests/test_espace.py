@@ -532,7 +532,9 @@ def test_carte_en_direct(espace, pg):
     assert {v["label"]: v["state"] for v in data["vehicles"]} == {"4868 LL 01 · DOKKER": "route", "SUZUKI": "signal"}
     assert data["counts"] == {"route": 1, "arret": 0, "signal": 1}
     assert client.get("/espace/espace-a/assets/leaflet.js").status_code == 200
-    assert client.get("/espace/espace-a/assets/carte.js").headers["content-type"].startswith("text/javascript")
+    js = client.get("/espace/espace-a/assets/carte.js")
+    assert js.headers["content-type"].startswith("text/javascript")
+    assert "requestFullscreen" in js.text and "Plein écran" in js.text      # bouton plein écran (repli iPhone)
     assert client.get("/espace/espace-a/assets/..%2Fespace.py").status_code == 404
     # Sans connexion : pas de positions.
     assert TestClient(app).get("/espace/espace-a/carte.json", follow_redirects=False).status_code in (303, 401, 403)
@@ -569,6 +571,9 @@ def test_quota_de_lectures_visible_dans_l_espace(espace, pg):
     app, ids, _ = espace
     client = connect(app, "espace-a", "direction@a.example")
     assert "Lectures de photos" not in client.get("/espace/espace-a").text     # pas de quota : rien à afficher
+    home = client.get("/espace/espace-a").text
+    assert 'action="/espace/espace-a/deconnexion" class="logout"' in home and "Se déconnecter</button>" in home
+    assert 'class="stepper"' in home
     with psycopg.connect(pg[0], autocommit=True) as c:
         c.execute("""UPDATE tenants SET settings = settings || '{"ai_quota_readings": 4}'::jsonb WHERE id = %s""",
                   (ids["espace-a"],))

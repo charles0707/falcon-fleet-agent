@@ -101,7 +101,8 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <small>{{ 'Administrateur FALCON' if user.falcon else roles[user.role] }}</small></div>
 <form method="post" action="{{ base }}/deconnexion"><input type="hidden" name="csrf" value="{{ csrf }}"><button title="Se déconnecter" aria-label="Se déconnecter">{{ icon('logout') }}</button></form></div>
 </aside><main class="main"><div class="content">
-<div class="crumbs"><a href="{{ base }}">{{ t.name }}</a><span>/</span><span>{% block crumb %}Tableau de bord{% endblock %}</span></div>
+<div class="topbar"><div class="crumbs"><a href="{{ base }}">{{ t.name }}</a><span>/</span><span>{% block crumb %}Tableau de bord{% endblock %}</span></div>
+<form method="post" action="{{ base }}/deconnexion" class="logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">{{ icon('logout') }}Se déconnecter</button></form></div>
 {% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
 {% block body %}{% endblock %}</div></main></div>
 {% else %}<div class="single">{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
@@ -143,12 +144,17 @@ VIEWS = {
     "rapport": ("Rapport des coûts", "coûts de la période et détail par véhicule"),
 }
 
-HOME = """{% extends "base" %}{% block crumb %}{{ titles[view][0] }}{% endblock %}{% block body %}
-<div class="pagehead"><div><h1>{{ titles[view][0] }}</h1><p>{{ o.month.label|capitalize }} · {{ titles[view][1] }}</p></div>
-<div class="months"><nav class="seg" aria-label="Période">{% for k, l in kinds.items() %}<a href="{{ view_url }}?mois={{ o.month.switch(k, o.today) }}" class="{{ 'on' if o.month.kind == k }}">{{ l }}</a>{% endfor %}</nav>
-<a class="btn" href="{{ view_url }}?mois={{ o.month.previous.key }}">‹ {{ o.month.previous.nav }}</a>
-{% if o.month.next.start <= o.today %}<a class="btn" href="{{ view_url }}?mois={{ o.month.next.key }}">{{ o.month.next.nav }} ›</a>{% endif %}
-<span class="stamp">Données du {{ now }}</span></div></div>
+# Barre de période commune : Jour / Semaine / Mois, puis période précédente, période affichée, suivante.
+PERIOD = """{% macro bar(month, today, kinds, url, extra='') %}<div class="period">
+<nav class="seg" aria-label="Type de période">{% for k, l in kinds.items() %}<a href="{{ url }}?mois={{ month.switch(k, today) }}{{ extra }}" class="{{ 'on' if month.kind == k }}">{{ l }}</a>{% endfor %}</nav>
+<nav class="stepper" aria-label="Changer de période"><a href="{{ url }}?mois={{ month.previous.key }}{{ extra }}" title="{{ month.previous.label|capitalize }}" aria-label="Période précédente : {{ month.previous.label }}">‹</a>
+<span class="cur">{{ month.label|capitalize }}</span>
+{% if month.next.start <= today %}<a href="{{ url }}?mois={{ month.next.key }}{{ extra }}" title="{{ month.next.label|capitalize }}" aria-label="Période suivante : {{ month.next.label }}">›</a>{% else %}<span class="off" aria-hidden="true">›</span>{% endif %}</nav>
+</div>{% endmacro %}"""
+
+HOME = """{% extends "base" %}{% from "period" import bar %}{% block crumb %}{{ titles[view][0] }}{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>{{ titles[view][0] }}</h1><p>{{ titles[view][1]|capitalize }} · <span class="stamp">données du {{ now }}</span></p></div>
+{{ bar(o.month, o.today, kinds, view_url) }}</div>
 {% set crit = o.queue|selectattr('level', 'equalto', 'critical')|list|length %}
 {% if view == 'synthese' %}
 <div class="kpis">{% for k in o.kpis %}<a class="kpi {{ k.tone }}" href="{{ base }}/{{ k.href }}?mois={{ mois }}"><span class="label">{{ k.label }}</span><span class="value">{{ k.value }}</span>
@@ -255,11 +261,9 @@ EXPENSE_FILTERS = {"": "Toutes les pièces", "a_verifier": "À vérifier", "carb
 EXPENSE_GROUP = {"carburant": "carburant", "reparation": "entretien", "entretien": "entretien", "peage": "autres",
                  "amende": "autres", "autre": "autres"}
 
-EXPENSES = """{% extends "base" %}{% block title %}Dépenses{% endblock %}{% block crumb %}Dépenses et reçus{% endblock %}{% block body %}
-<div class="pagehead"><div><h1>{{ expense_filters[filtre] if filtre else 'Dépenses et reçus' }}</h1><p>{{ month.label|capitalize }} · pièces envoyées par les chauffeurs et saisies</p></div>
-<div class="months"><nav class="seg" aria-label="Période">{% for k, l in kinds.items() %}<a href="{{ base }}/depenses?mois={{ month.switch(k, today) }}&amp;filtre={{ filtre }}" class="{{ 'on' if month.kind == k }}">{{ l }}</a>{% endfor %}</nav>
-<a class="btn" href="{{ base }}/depenses?mois={{ month.previous.key }}&amp;filtre={{ filtre }}">‹ {{ month.previous.nav }}</a>
-{% if month.next.start <= today %}<a class="btn" href="{{ base }}/depenses?mois={{ month.next.key }}&amp;filtre={{ filtre }}">{{ month.next.nav }} ›</a>{% endif %}
+EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %}Dépenses{% endblock %}{% block crumb %}Dépenses et reçus{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>{{ expense_filters[filtre] if filtre else 'Dépenses et reçus' }}</h1><p>Pièces envoyées par les chauffeurs et saisies</p></div>
+<div class="months">{{ bar(month, today, kinds, base ~ '/depenses', '&filtre=' ~ filtre) }}
 <a class="btn primary" href="{{ base }}/depenses.csv?mois={{ month.key }}">Télécharger (CSV)</a></div></div>
 <div class="kpis compact">
 <a class="kpi" href="{{ base }}/depenses?mois={{ month.key }}"><span class="label">Total compté</span><span class="value">{{ fcfa(total) }}</span><span class="sub">{{ counted }} pièce{{ 's' if counted > 1 }} enregistrée{{ 's' if counted > 1 }} ou validée{{ 's' if counted > 1 }}</span></a>
@@ -280,7 +284,7 @@ EXPENSES = """{% extends "base" %}{% block title %}Dépenses{% endblock %}{% blo
 <p class="note">Un reçu « à vérifier » ou « rejeté » n'est pas compté dans les totaux.</p></section>{% endblock %}"""
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "account": ACCOUNT, "home": HOME,
-                                             "expenses": EXPENSES, "gestion": espace_gestion.GESTION,
+                                             "expenses": EXPENSES, "period": PERIOD, "gestion": espace_gestion.GESTION,
                                              "carte": espace_carte.CARTE}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",

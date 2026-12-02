@@ -110,12 +110,13 @@ input.s{width:72px}input.m{width:136px}td select{max-width:170px}.muted{color:va
 <a href="/admin" class="{{ 'on' if nav == 'home' }}">{{ icon('clients') }}Clients</a>
 {% if t %}<a href="/admin/clients/{{ t.slug }}" class="on">{{ icon('settings') }}{{ t.name }}</a>
 <a href="/admin/clients/{{ t.slug }}/espace">{{ icon('overview') }}Son tableau de bord</a>{% endif %}
-<a href="/admin/consommation" class="{{ 'on' if nav == 'conso' }}">{{ icon('gauge') }}Consommation Claude</a>
+<a href="/admin/consommation" class="{{ 'on' if nav == 'conso' }}">{{ icon('gauge') }}Consommation Agent Bot</a>
 <a href="/admin/compte" class="{{ 'on' if nav == 'compte' }}">{{ icon('user') }}Mon compte</a></nav>
 <div class="me"><span class="avatar">{{ initials(admin) }}</span><div><strong>{{ admin }}</strong><small>Administrateur FALCON</small></div>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button title="Se déconnecter" aria-label="Se déconnecter">{{ icon('logout') }}</button></form></div>
 </aside><main class="main"><div class="content">
-<div class="crumbs"><a href="/admin">Administration</a><span>/</span><span>{% block crumb %}Clients{% endblock %}</span></div>
+<div class="topbar"><div class="crumbs"><a href="/admin">Administration</a><span>/</span><span>{% block crumb %}Clients{% endblock %}</span></div>
+<form method="post" action="/admin/logout" class="logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">{{ icon('logout') }}Se déconnecter</button></form></div>
 {% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
 {% block body %}{% endblock %}</div></main></div>
 {% else %}<div class="single">{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
@@ -186,7 +187,7 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <label>Délai de justification d'une avance (jours)<input name="advance_days" inputmode="numeric" value="{{ advance_days }}"></label>
 <label>Quota mensuel de lectures de photos (vide : illimité)<input name="ai_quota" inputmode="numeric" value="{{ ai_quota or '' }}" placeholder="ex. {{ quota_hint }}"></label>
 </div>
-<p class="note">Quota : nombre de photos que le bot lit avec Claude chaque mois pour ce client (≈ 16 par véhicule). Au-delà, le bot continue ; le client et ses référents sont prévenus à 80 % puis à 100 %, et le dépassement apparaît dans Consommation Claude.</p>
+<p class="note">Quota : nombre de photos que l'Agent Bot lit chaque mois pour ce client (≈ 16 par véhicule). Au-delà, le bot continue ; le client et ses référents sont prévenus à 80 % puis à 100 %, et le dépassement apparaît dans Consommation Agent Bot.</p>
 <p class="note">Le plus simple : chaque utilisateur de l'espace client crée son lien d'alertes dans Gestion > Équipe (aucun identifiant à recopier). Sinon, un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button class="btn primary">Enregistrer</button></form></section>
 
 <section class="panel" id="vehicules"><div class="panel-head"><h2>Véhicules</h2></div><div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>L/100 km</th><th>L/h ralenti</th><th>Contrôle</th><th>Unité Wialon</th><th>Actif</th><th></th></tr></thead><tbody>

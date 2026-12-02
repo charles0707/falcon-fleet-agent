@@ -1,4 +1,4 @@
-"""Administration FALCON, page « Consommation Claude » : jetons et coût des lectures de photos par le bot,
+"""Administration FALCON, page « Consommation Agent Bot » : jetons et coût des lectures de photos par le bot,
 reste du budget mensuel, et simulateur du coût selon la taille de la flotte d'un client.
 
 Anthropic ne donne pas le solde du compte avec une clé d'API ordinaire : le « reste » est calculé
@@ -36,8 +36,8 @@ KIND_LABELS = {"recu_carburant": "Reçus carburant", "recu_peage": "Reçus de p�
                "document_vehicule": "Documents du véhicule", "photo_vehicule": "Photos du véhicule",
                "autre": "Autres photos", "lecture": "Lectures en échec"}
 
-CONSO = """{% extends "base" %}{% block title %}Consommation Claude{% endblock %}{% block crumb %}Consommation Claude{% endblock %}{% block body %}
-<div class="pagehead"><div><h1>Consommation Claude</h1><p>Lectures de photos par le bot, tous clients · {{ month_label }}</p></div></div>
+CONSO = """{% extends "base" %}{% block title %}Consommation Agent Bot{% endblock %}{% block crumb %}Consommation Agent Bot{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>Consommation Agent Bot</h1><p>Lectures de photos par le bot, tous clients · {{ month_label }}</p></div></div>
 <div class="kpis">
 <div class="kpi"><span class="label">Coût du mois</span><span class="value">{{ usd(total.cost) }}</span><span class="sub">≈ {{ fcfa(total.cost) }} · {{ n(total.calls) }} lecture{{ 's' if total.calls > 1 }}</span></div>
 <div class="kpi {{ budget_state }}"><span class="label">Reste du budget</span>{% if budget %}<span class="value">{{ usd(remaining) }}</span><span class="sub">sur {{ usd(budget) }} ce mois-ci</span>{% else %}<span class="value">—</span><span class="sub">fixez un budget mensuel ci-dessous</span>{% endif %}</div>
@@ -56,18 +56,18 @@ Le solde réel du compte se lit dans la console Anthropic (Billing) : Anthropic 
 <td>{{ fcfa(c.u.cost / c.u.vehicles) if c.u.vehicles else '—' }}</td><td>{{ usd(c.u.cost_today) }}</td></tr>
 {% else %}<tr><td colspan="8" class="muted">Aucun client.</td></tr>{% endfor %}</tbody></table></div>
 <p class="note">Le quota de chaque client se règle dans sa fiche (Paramètres). Au-delà, le bot continue de lire ; ses référents sont prévenus à 80 % puis à 100 %.
-{% if total.fallback %}{{ total.fallback }} lecture{{ 's' if total.fallback > 1 }} servie{{ 's' if total.fallback > 1 }} par le modèle de secours (Claude Opus 5.5 indisponible), un peu plus cher.{% endif %}</p></section>
+{% if total.fallback %}{{ total.fallback }} lecture{{ 's' if total.fallback > 1 }} servie{{ 's' if total.fallback > 1 }} par le modèle de secours (modèle principal indisponible), un peu plus cher.{% endif %}</p></section>
 <div class="grid2">
 <section class="panel"><div class="panel-head"><h2>Pièces lues</h2><span>ce mois-ci, tous clients</span></div>
 {% if kinds %}<ul class="kv">{% for label, count in kinds %}<li><span>{{ label }}</span><b>{{ n(count) }}</b></li>{% endfor %}</ul>
 {% else %}<p class="empty">Aucune photo lue ce mois-ci.</p>{% endif %}</section>
 <section class="panel"><div class="panel-head"><h2>Budget et taux de change</h2><span>tous clients</span></div>
 <form method="post" action="/admin/consommation" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}">
-<label>Budget mensuel Claude (dollars US)<input name="budget" inputmode="decimal" value="{{ fmt(budget) if budget else '' }}" placeholder="ex. 50"></label>
+<label>Budget mensuel de l'Agent Bot (dollars US)<input name="budget" inputmode="decimal" value="{{ fmt(budget) if budget else '' }}" placeholder="ex. 50"></label>
 <label>Taux de change (FCFA pour 1 dollar)<input name="rate" inputmode="decimal" value="{{ fmt(rate) }}"></label>
 <button class="btn primary">Enregistrer</button></form></section></div>
 
-<section class="panel" id="simulateur"><div class="panel-head"><h2>Simulateur pour une proposition client</h2><span>coût Claude selon la taille de la flotte</span></div>
+<section class="panel" id="simulateur"><div class="panel-head"><h2>Simulateur pour une proposition client</h2><span>coût de l'Agent Bot selon la taille de la flotte</span></div>
 <form method="get" action="/admin/consommation#simulateur" class="fgrid">
 <label>Véhicules du client<input name="flotte" inputmode="numeric" value="{{ sim.vehicles }}"></label>
 <label>Pièces lues par véhicule et par mois<input name="lectures" inputmode="decimal" value="{{ fmt(sim.readings) }}"></label>
@@ -76,15 +76,15 @@ Le solde réel du compte se lit dans la console Anthropic (Billing) : Anthropic 
 <button class="btn primary">Calculer</button></form>
 <div class="kpis sim">
 <div class="kpi"><span class="label">Lectures par mois</span><span class="value">{{ n(sim.result.readings) }}</span><span class="sub">≈ {{ tokens(sim.result.tokens) }} jetons</span></div>
-<div class="kpi"><span class="label">Coût Claude par mois</span><span class="value">{{ fcfa(sim.result.cost) }}</span><span class="sub">{{ usd(sim.result.cost) }} · {{ fcfa(sim.result.cost * 12) }} par an</span></div>
+<div class="kpi"><span class="label">Coût Agent Bot par mois</span><span class="value">{{ fcfa(sim.result.cost) }}</span><span class="sub">{{ usd(sim.result.cost) }} · {{ fcfa(sim.result.cost * 12) }} par an</span></div>
 <div class="kpi"><span class="label">Coût par véhicule et par mois</span><span class="value">{{ fcfa(sim.result.per_vehicle) }}</span><span class="sub">{{ usd(sim.result.per_vehicle, 3) }}</span></div>
-<div class="kpi good"><span class="label">Prix conseillé par véhicule</span><span class="value">{{ fcfa(sim.result.price) }}</span><span class="sub">par mois, part Claude avec {{ fmt(sim.margin) }} % de marge</span></div>
+<div class="kpi good"><span class="label">Prix conseillé par véhicule</span><span class="value">{{ fcfa(sim.result.price) }}</span><span class="sub">par mois, part Agent Bot avec {{ fmt(sim.margin) }} % de marge</span></div>
 </div>
-<div class="tablewrap"><table><thead><tr><th>Véhicules</th><th>Lectures / mois</th><th>Coût Claude / mois</th><th>Usage faible (×0,5)</th><th>Usage fort (×1,5)</th><th>Prix conseillé / véhicule</th><th>Total facturé / mois</th></tr></thead><tbody>
+<div class="tablewrap"><table><thead><tr><th>Véhicules</th><th>Lectures / mois</th><th>Coût Agent Bot / mois</th><th>Usage faible (×0,5)</th><th>Usage fort (×1,5)</th><th>Prix conseillé / véhicule</th><th>Total facturé / mois</th></tr></thead><tbody>
 {% for row in sim.table %}<tr class="{{ 'on' if row.vehicles == sim.vehicles }}"><td><strong>{{ row.vehicles }}</strong></td><td>{{ n(row.readings) }}</td><td>{{ fcfa(row.cost) }}</td>
 <td class="muted">{{ fcfa(row.cost * 0.5) }}</td><td class="muted">{{ fcfa(row.cost * 1.5) }}</td><td>{{ fcfa(row.price) }}</td><td>{{ fcfa(row.price * row.vehicles) }}</td></tr>{% endfor %}</tbody></table></div>
 <p class="note">{{ sim.source }} Le coût ne dépend que du nombre de photos lues : il croît en proportion de la flotte.
-Seule la part Claude est chiffrée ici ; ajoutez l'hébergement, Wialon et le suivi FALCON au prix de l'offre.</p></section>
+Seule la part Agent Bot est chiffrée ici ; ajoutez l'hébergement, Wialon et le suivi FALCON au prix de l'offre.</p></section>
 {% endblock %}"""
 
 CSS = """
