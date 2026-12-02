@@ -110,6 +110,16 @@ a.kpi:hover::after{color:var(--accent)}
 .subnav .n{display:inline-block;min-width:18px;padding:0 6px;margin-left:4px;border-radius:999px;font-size:11px;font-weight:600;text-align:center;background:var(--surface-2);color:var(--muted)}
 .subnav .n.critical{background:var(--critical-soft);color:var(--critical)}.subnav .n.warning{background:var(--warning-soft);color:var(--warning)}
 .kpis.compact .value{font-size:22px}
+.grid21{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:20px}
+@media (max-width:1100px){.grid21{grid-template-columns:minmax(0,1fr)}}
+.chartbox svg.chart{display:block;width:100%;height:auto;max-height:300px}
+.chartbox.narrow svg.chart{max-width:720px}
+.donutbox{display:flex;flex-direction:column;align-items:center;gap:14px}
+.donutbox svg.chart{width:170px;height:170px}
+.dlegend{list-style:none;margin:0;padding:0;width:100%;display:flex;flex-direction:column;gap:8px}
+.dlegend li{display:grid;grid-template-columns:12px 1fr auto;grid-template-rows:auto auto;column-gap:8px;align-items:center;font-size:13px}
+.dlegend i{width:10px;height:10px;border-radius:3px;grid-row:1}
+.dlegend b{font-variant-numeric:tabular-nums}.dlegend small{grid-column:2/4;color:var(--muted);font-size:12px}
 [id]{scroll-margin-top:52px}
 .narrow{max-width:420px;width:100%}
 .narrow.panel{padding:0}
@@ -221,7 +231,7 @@ code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-bre
 .content{padding:16px 16px 48px;gap:16px}
 }
 @media (max-width:560px){
-.subnav.sticky{flex-wrap:nowrap;overflow-x:auto}.subnav.sticky a{white-space:nowrap}.queue li{grid-template-columns:1fr}.queue .txt small{white-space:normal}details.more>summary{padding:10px 16px}.btns{justify-content:flex-start}
+.chartbox{overflow-x:auto}.chartbox svg.chart{min-width:500px}.subnav.sticky{flex-wrap:nowrap;overflow-x:auto}.subnav.sticky a{white-space:nowrap}.queue li{grid-template-columns:1fr}.queue .txt small{white-space:normal}details.more>summary{padding:10px 16px}.btns{justify-content:flex-start}
 .timeline li{grid-template-columns:80px 1fr}.timeline li .chip{grid-column:2;justify-self:start}
 section.panel>*{margin-left:16px;margin-right:16px}section.panel>.panel-head{padding:12px 16px}.queue li,.timeline li{padding:12px 16px}
 }

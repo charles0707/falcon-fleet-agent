@@ -29,7 +29,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
-from . import espace_gestion, ui
+from . import charts, espace_gestion, ui
 from .espace_store import EspaceStore
 from .store import PostgresStore
 from .vault import Vault, check_password, hash_password
@@ -125,9 +125,20 @@ HOME = """{% extends "base" %}{% block body %}
 
 <div class="kpis">{% for k in o.kpis %}<a class="kpi {{ k.tone }}" href="{{ base ~ '/depenses?mois=' ~ mois if k.href == 'depenses' else k.href }}"><span class="label">{{ k.label }}</span><span class="value">{{ k.value }}</span>
 <span class="sub">{{ k.sub }}</span>{% if k.delta %}<span class="delta {{ k.delta_tone }}">{{ k.delta }}</span>{% endif %}</a>{% endfor %}</div>
-<nav class="subnav sticky" aria-label="Sections"><a href="#a-traiter">À traiter</a><a href="#parc">Parc</a><a href="#depenses">Dépenses</a><a href="#consommation">Consommation</a><a href="#echeances">Échéances</a><a href="#avances">Avances</a><a href="#rapport">Rapport mensuel</a></nav>
+<nav class="subnav sticky" aria-label="Sections"><a href="#analyses">Analyses</a><a href="#a-traiter">À traiter</a><a href="#parc">Parc</a><a href="#depenses">Dépenses</a><a href="#consommation">Consommation</a><a href="#echeances">Échéances</a><a href="#avances">Avances</a><a href="#rapport">Rapport mensuel</a></nav>
 
 {% set crit = o.queue|selectattr('level', 'equalto', 'critical')|list|length %}{% set shown = 5 %}
+<div class="grid21" id="analyses">
+<section class="panel"><div class="panel-head"><h2>Évolution des dépenses</h2><span>{{ o.trend|length }} derniers mois · FCFA</span></div>
+{% if o.trend|sum(attribute='total') %}<div class="legend">{% for key, name, _ in groups %}<span><i style="background:var(--s-{{ key }})"></i>{{ name }}</span>{% endfor %}</div>
+<div class="chartbox">{{ charts.columns(trend_points, chart_series, label="Dépenses par mois et par poste sur " ~ o.trend|length ~ " mois") }}</div>
+{% else %}<p class="empty">Aucune dépense comptée sur la période.</p>{% endif %}</section>
+<section class="panel"><div class="panel-head"><h2>Répartition</h2><span>{{ o.month.label }}</span></div>
+{% set mt = month_total %}{% if mt %}<div class="donutbox">{{ charts.donut(o.month_groups, label="Répartition des dépenses du mois par poste", center=charts.short(mt), caption="FCFA") }}
+<ul class="dlegend">{% for key, name, amount in o.month_groups %}<li><i style="background:var(--s-{{ key }})"></i><span>{{ name }}</span><b>{{ (100 * amount / mt)|round|int }} %</b><small>{{ fcfa(amount) }}</small></li>{% endfor %}</ul></div>
+{% else %}<p class="empty">Aucune dépense comptée en {{ o.month.label }}.</p>{% endif %}</section>
+</div>
+
 <section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{% if crit %}<span class="chip critical">{{ crit }} urgent{{ 's' if crit > 1 }}</span> {% endif %}{{ o.queue|length }} point{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
 {% if o.queue %}<ul class="queue">{% for it in o.queue[:shown] %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
 <div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
@@ -169,13 +180,19 @@ HOME = """{% extends "base" %}{% block body %}
 {% else %}<p class="empty">Aucune dépense comptée en {{ o.month.label }}.</p>{% endif %}
 <p class="note"><a href="{{ base }}/depenses?mois={{ mois }}">Voir le détail des dépenses et des reçus</a></p></section>
 
-<section class="panel" id="consommation"><div class="panel-head"><h2>Consommation</h2><span>L/100 km, plein à plein</span></div>
-{% if o.consumption %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th class="num">Litres</th><th class="num">Km</th><th class="num">L/100 km</th><th class="num">Référence</th><th class="num">Écart</th></tr></thead><tbody>
+<section class="panel" id="tendance-conso"><div class="panel-head"><h2>Consommation de la flotte</h2><span>L/100 km · {{ o.trend|length }} derniers mois</span></div>
+{% if o.trend|selectattr('l_100km')|list %}<div class="chartbox">{{ charts.line(trend_l100, label="Consommation moyenne de la flotte en litres aux 100 km, par mois", unit="L/100 km") }}</div>
+<p class="note">Moyenne de la flotte pondérée par les kilomètres, calculée plein à plein sur les reçus portant le compteur.</p>
+{% else %}<p class="empty">Pas encore assez de pleins avec compteur pour tracer la consommation.</p>{% endif %}</section>
+</div>
+
+<section class="panel" id="consommation"><div class="panel-head"><h2>Consommation par véhicule</h2><span>{{ o.month.label }} · L/100 km, plein à plein</span></div>
+{% if o.consumption %}{% if o.consumption|selectattr('l_100km')|list %}<div class="chartbox narrow">{{ charts.hbars(cons_rows, label="Consommation de chaque véhicule comparée à sa référence") }}</div>
+<p class="note">Barre : consommation du mois (rouge si elle dépasse le seuil d'alerte). Trait noir : référence du véhicule.</p>{% endif %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th class="num">Litres</th><th class="num">Km</th><th class="num">L/100 km</th><th class="num">Référence</th><th class="num">Écart</th></tr></thead><tbody>
 {% for c in o.consumption %}<tr><td>{{ c.label }}</td><td class="num">{{ number(c.liters) }}</td><td class="num">{{ number(c.km) }}</td><td class="num">{{ number(c.l_100km, 1) }}</td><td class="num">{{ number(c.reference, 1) }}</td>
 <td class="num">{% if c.gap is not none %}<span class="chip {{ 'critical' if c.over else 'good' }}">{{ '⚠ ' if c.over }}{{ '+' if c.gap >= 0 }}{{ (c.gap * 100)|round|int }} %</span>{% else %}—{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucun plein de carburant en {{ o.month.label }}.</p>{% endif %}
 <p class="note">Il faut au moins deux pleins portant le compteur pour calculer une consommation. Alerte au-delà de {{ gap_pct }} % au-dessus de la référence du véhicule.</p></section>
-</div>
 
 <div class="grid2">
 <section class="panel" id="echeances"><div class="panel-head"><h2>Échéances des 60 prochains jours</h2><span>documents et entretiens</span></div>
@@ -377,8 +394,12 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                            expenses=st.expenses_between(t.id, month.start, month.end),
                            pending=st.pending_expenses(t.id), incidents=st.open_incidents(t.id),
                            balances=st.balances(t.id), driver_names={d["id"]: d["full_name"] for d in drivers},
-                           previous=st.expenses_between(t.id, month.previous.start, month.previous.end))
-        return page("home", request, t, user, page="home", o=o, mois=month.key, groups=GROUPS,
+                           history=st.expenses_between(t.id, _months_back(month, 5).start, month.end))
+        return page("home", request, t, user, page="home", o=o, mois=month.key, groups=GROUPS, charts=charts,
+                    trend_points=[(p.label, p.groups) for p in o.trend], chart_series=[(k, n) for k, n, _ in GROUPS],
+                    month_total=sum(a for _, _, a in o.month_groups),
+                    trend_l100=[(p.label, p.l_100km) for p in o.trend],
+                    cons_rows=[(c.label, c.l_100km, c.reference, c.over) for c in o.consumption],
                     now=f"{now:%d/%m/%Y à %H h %M}", gap_pct=round(t.rules.fuel_gap_ratio * 100))
 
     @r.get("/depenses", response_class=HTMLResponse)
@@ -502,6 +523,12 @@ def client_summary(store: EspaceStore, tenant, today) -> dict:
     return {"vehicles": len(o.fleet), "critical": levels.count("critical"), "warning": levels.count("warning"),
             "pending": sum(1 for it in o.queue if it.expense_id), "spent": o.spent_text, "month": month.label,
             "top": o.queue[0].title if o.queue else ""}
+
+
+def _months_back(month: Month, n: int) -> Month:
+    for _ in range(n):
+        month = month.previous
+    return month
 
 
 def _cell(value) -> str:
