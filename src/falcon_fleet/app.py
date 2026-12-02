@@ -23,12 +23,15 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
                senders: Callable[[], dict[str, Sender]] | None = None,
                telemetry: Callable[[], dict] | None = None,
                webhook_secret: Callable[[Tenant], str | None] | None = None,
-               admin=None) -> FastAPI:
+               admin=None, espace=None) -> FastAPI:
     app = FastAPI(title="Falcon Fleet Agent", docs_url=None, redoc_url=None)
     secret_for = webhook_secret or (lambda t: config.telegram_webhook_secret(t.slug))
     if admin is not None:
         from .admin import build_router
         app.include_router(build_router(admin))
+    if espace is not None:
+        from .espace import build_router as espace_router
+        app.include_router(espace_router(espace))
 
     @app.get("/health")
     def health() -> dict:

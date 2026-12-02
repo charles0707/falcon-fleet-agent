@@ -65,6 +65,25 @@ Prix officiels, par exemple : `{"fuel_prices": {"2026-12": {"super": 875, "gasoi
 dans `tenants.settings` (valeurs à saisir chaque mois ; sans barème, ce contrôle est sauté).
 Tous les seuils sont réglables par client dans `settings.rules` (voir `rules.py`).
 
+## Espace client (tableau de bord)
+
+Chaque client consulte sa flotte à l'adresse `https://<service>/espace/<identifiant>` (FALCON :
+`/espace/falcon`). Pages rendues par le serveur, sans JavaScript, lisibles sur téléphone.
+
+- **Accès** : créés par FALCON dans `/admin`, fiche du client, section *Accès au tableau de bord*
+  (nom, e-mail, rôle, mot de passe provisoire de 12 caractères au moins). La personne choisit son
+  mot de passe à la première connexion. Rôle *Consultation* (direction) ou *Gestion* (référent :
+  peut aussi valider ou rejeter les reçus à vérifier ; un rejet prévient le chauffeur sur Telegram).
+  Réinitialiser le mot de passe ou désactiver l'accès ferme les sessions ouvertes.
+- **Vue d'ensemble** (par mois) : éléments à traiter (documents J-30 / J-15 / J-7 ou expirés,
+  entretiens, reçus à vérifier, incidents ouverts, avances en retard de justification, écarts de
+  consommation), indicateurs, parc, dépenses par véhicule, consommation plein à plein, échéances
+  à 60 jours, avances carburant, rapport mensuel des coûts.
+- **Dépenses et reçus** : toutes les pièces du mois avec leur statut, leurs contrôles et la photo ;
+  export CSV ouvert directement par Excel.
+- **Cloisonnement** : l'adresse et le cookie de session sont propres au client, et chaque lecture
+  passe par la Row Level Security de son client (`tests/test_espace.py` le vérifie).
+
 ## Mise en ligne (pilote, offres gratuites)
 
 Hébergement : **Render** (service web, région Francfort) et **Neon** (PostgreSQL, région
