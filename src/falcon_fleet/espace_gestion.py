@@ -58,21 +58,44 @@ ERRORS = {
     "bot": "Le bot Telegram de votre flotte n'est pas encore configuré : contactez FALCON.",
 }
 
+SECTIONS = {
+    "synthese": ("Gestion de la flotte", "documents, entretiens, chauffeurs, avances et accès : l'état en un coup d'œil"),
+    "documents": ("Documents des véhicules", "assurance, visite technique, vignette… le nouveau remplace l'ancien"),
+    "entretiens": ("Entretiens", "prochaine échéance au premier atteint : kilomètres ou date"),
+    "chauffeurs": ("Chauffeurs", "véhicule attribué et activation de l'assistant Telegram"),
+    "avances": ("Avances carburant", "le chauffeur confirme sur Telegram, ses reçus justifient l'avance"),
+    "incidents": ("Incidents", "pannes, accidents et amendes signalés par les chauffeurs"),
+    "vehicules": ("Véhicules", "données utilisées par les contrôles du carburant"),
+    "equipe": ("Équipe et alertes", "accès au tableau de bord et alertes Telegram"),
+}
+
 GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block crumb %}Gestion de la flotte{% endblock %}{% block body %}
-<div class="pagehead"><div><h1>Gestion de la flotte</h1><p>Documents, entretiens, chauffeurs, avances et accès. Les chauffeurs continuent d'utiliser l'assistant Telegram.</p></div></div>
+<div class="pagehead"><div><h1>{{ sections[section][0] }}</h1><p>{{ sections[section][1] }}</p></div>
+{% if section != 'synthese' %}<div class="months"><a class="btn" href="{{ base }}/gestion">‹ Synthèse de la gestion</a></div>{% endif %}</div>
 {% set d_crit = documents|selectattr('level', 'equalto', 'critical')|list|length %}{% set d_warn = documents|selectattr('level', 'in', ['warning', 'info'])|list|length %}
 {% set p_crit = plans|selectattr('level', 'equalto', 'critical')|list|length %}{% set p_warn = plans|selectattr('level', 'equalto', 'warning')|list|length %}
-{% set to_link = drivers|selectattr('active')|rejectattr('telegram_user_id')|list|length %}
+{% set active_drivers = drivers|selectattr('active')|list|length %}{% set to_link = drivers|selectattr('active')|rejectattr('telegram_user_id')|list|length %}
+{% set active_vehicles = vehicles|selectattr('active')|list|length %}{% set no_ref = vehicles|selectattr('active')|rejectattr('fuel_reference_l_100km')|list|length %}
+{% set alerted = users|selectattr('telegram_chat_id')|list|length %}
+{% if section == 'synthese' %}
 <div class="kpis compact">
-<a class="kpi {{ 'critical' if d_crit else ('warning' if d_warn else 'good') }}" href="#documents"><span class="label">Documents à renouveler</span><span class="value">{{ d_crit + d_warn }}</span><span class="sub">{{ d_crit }} urgent{{ 's' if d_crit > 1 }} · {{ documents|length }} suivi{{ 's' if documents|length > 1 }}</span></a>
-<a class="kpi {{ 'critical' if p_crit else ('warning' if p_warn else 'good') }}" href="#entretiens"><span class="label">Entretiens à faire</span><span class="value">{{ p_crit + p_warn }}</span><span class="sub">{{ p_crit }} en retard · {{ plans|length }} plan{{ 's' if plans|length > 1 }}</span></a>
-<a class="kpi {{ 'warning' if to_link else 'good' }}" href="#chauffeurs"><span class="label">Chauffeurs à activer</span><span class="value">{{ to_link }}</span><span class="sub">sur {{ drivers|selectattr('active')|list|length }} actifs · lien Telegram</span></a>
-<a class="kpi {{ 'critical' if incidents else 'good' }}" href="#incidents"><span class="label">Incidents ouverts</span><span class="value">{{ incidents|length }}</span><span class="sub">pannes, accidents, amendes</span></a>
+<a class="kpi {{ 'critical' if d_crit else ('warning' if d_warn else 'good') }}" href="{{ base }}/gestion/documents"><span class="label">Documents à renouveler</span><span class="value">{{ d_crit + d_warn }}</span><span class="sub">{{ d_crit }} urgent{{ 's' if d_crit > 1 }} · {{ documents|length }} suivi{{ 's' if documents|length > 1 }}</span></a>
+<a class="kpi {{ 'critical' if p_crit else ('warning' if p_warn else 'good') }}" href="{{ base }}/gestion/entretiens"><span class="label">Entretiens à faire</span><span class="value">{{ p_crit + p_warn }}</span><span class="sub">{{ p_crit }} en retard · {{ plans|length }} plan{{ 's' if plans|length > 1 }}</span></a>
+<a class="kpi {{ 'warning' if to_link else 'good' }}" href="{{ base }}/gestion/chauffeurs"><span class="label">Chauffeurs à activer</span><span class="value">{{ to_link }}</span><span class="sub">sur {{ active_drivers }} actifs · lien Telegram</span></a>
+<a class="kpi {{ 'critical' if incidents else 'good' }}" href="{{ base }}/gestion/incidents"><span class="label">Incidents ouverts</span><span class="value">{{ incidents|length }}</span><span class="sub">pannes, accidents, amendes</span></a>
 </div>
-<nav class="subnav sticky" aria-label="Rubriques"><a href="#documents">Documents{% if d_crit + d_warn %} <span class="n {{ 'critical' if d_crit else 'warning' }}">{{ d_crit + d_warn }}</span>{% endif %}</a><a href="#entretiens">Entretiens{% if p_crit + p_warn %} <span class="n {{ 'critical' if p_crit else 'warning' }}">{{ p_crit + p_warn }}</span>{% endif %}</a><a href="#chauffeurs">Chauffeurs{% if to_link %} <span class="n warning">{{ to_link }}</span>{% endif %}</a>
-<a href="#avances">Avances</a><a href="#incidents">Incidents{% if incidents %} <span class="n critical">{{ incidents|length }}</span>{% endif %}</a><a href="#vehicules">Véhicules</a><a href="#equipe">Équipe et alertes</a></nav>
-
-<section class="panel" id="documents"><div class="panel-head"><h2>Documents des véhicules</h2><span>assurance, visite technique, vignette…</span></div>
+<section class="panel"><div class="panel-head"><h2>Rubriques de gestion</h2><span>tout ce que vous tenez vous-même, sans passer par FALCON</span></div>
+<div class="hub">
+<a class="hubcard" href="{{ base }}/gestion/documents">{{ icon('doc') }}<span><b>Documents</b><small>Assurance, visite technique, vignette : saisie des nouvelles échéances.</small></span><em class="{{ 'critical' if d_crit else ('warning' if d_warn else 'good') }}">{{ d_crit + d_warn }} à renouveler</em></a>
+<a class="hubcard" href="{{ base }}/gestion/entretiens">{{ icon('wrench') }}<span><b>Entretiens</b><small>Vidanges et révisions : noter un entretien fait, ajouter un suivi.</small></span><em class="{{ 'critical' if p_crit else ('warning' if p_warn else 'good') }}">{{ p_crit + p_warn }} à faire</em></a>
+<a class="hubcard" href="{{ base }}/gestion/chauffeurs">{{ icon('driver') }}<span><b>Chauffeurs</b><small>Ajout, véhicule attribué, lien d'activation de l'assistant.</small></span><em class="{{ 'warning' if to_link else 'good' }}">{{ active_drivers }} actifs{% if to_link %} · {{ to_link }} à activer{% endif %}</em></a>
+<a class="hubcard" href="{{ base }}/gestion/avances">{{ icon('cash') }}<span><b>Avances carburant</b><small>Remise d'argent au chauffeur, confirmée sur Telegram.</small></span><em class="muted">nouvelle avance</em></a>
+<a class="hubcard" href="{{ base }}/gestion/incidents">{{ icon('alert') }}<span><b>Incidents</b><small>Pannes, accidents, amendes signalés par les chauffeurs.</small></span><em class="{{ 'critical' if incidents else 'good' }}">{{ incidents|length }} ouvert{{ 's' if incidents|length > 1 }}</em></a>
+<a class="hubcard" href="{{ base }}/gestion/vehicules">{{ icon('fleet') }}<span><b>Véhicules</b><small>Immatriculation, carburant, réservoir et consommation de référence.</small></span><em class="{{ 'warning' if no_ref else 'good' }}">{{ active_vehicles }} véhicule{{ 's' if active_vehicles > 1 }}{% if no_ref %} · {{ no_ref }} sans référence{% endif %}</em></a>
+<a class="hubcard" href="{{ base }}/gestion/equipe">{{ icon('team') }}<span><b>Équipe et alertes</b><small>Accès au tableau de bord et alertes Telegram de votre équipe.</small></span><em class="good">{{ users|length }} accès · {{ alerted }} sur Telegram</em></a>
+</div></section>
+{% endif %}
+{% if section == 'documents' %}<section class="panel" id="documents"><div class="panel-head"><h2>Documents des véhicules</h2><span>assurance, visite technique, vignette…</span></div>
 <form method="post" action="{{ base }}/gestion/documents" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Véhicule<select name="vehicle_id" required>{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id|string == pre_vehicle }}>{{ v.label }}</option>{% endfor %}</select></label>
 <label>Document<select name="doc_type">{% for k, l in doc_types %}<option value="{{ k }}" {{ 'selected' if k == pre_type }}>{{ l|capitalize }}</option>{% endfor %}</select></label>
@@ -81,9 +104,9 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <button class="btn primary">Enregistrer</button></form>
 <p class="note">Le nouveau document remplace le précédent du même type. Les chauffeurs peuvent aussi envoyer la photo à l'assistant, qui lit la date.</p>
 {% if documents %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Document</th><th>Échéance</th><th>Statut</th></tr></thead><tbody>
-{% for d in documents %}<tr><td>{{ d.vehicle_label }}</td><td>{{ d.label }}</td><td>{{ d.expires_on.strftime('%d/%m/%Y') if d.expires_on else '—' }}</td><td><span class="chip {{ d.level }}">{{ d.status }}</span></td></tr>{% endfor %}</tbody></table></div>{% endif %}</section>
+{% for d in documents %}<tr><td>{{ d.vehicle_label }}</td><td>{{ d.label }}</td><td>{{ d.expires_on.strftime('%d/%m/%Y') if d.expires_on else '—' }}</td><td><span class="chip {{ d.level }}">{{ d.status }}</span></td></tr>{% endfor %}</tbody></table></div>{% endif %}</section>{% endif %}
 
-<section class="panel" id="entretiens"><div class="panel-head"><h2>Entretiens</h2><span>prochaine échéance au premier atteint : km ou date</span></div>
+{% if section == 'entretiens' %}<section class="panel" id="entretiens"><div class="panel-head"><h2>Entretiens</h2><span>prochaine échéance au premier atteint : km ou date</span></div>
 {% if plans %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Opération</th><th>Fréquence</th><th>Prochaine échéance</th><th>Statut</th><th>Fait le / à</th></tr></thead><tbody>
 {% for m in plans %}<tr id="plan-{{ m.id }}"><td>{{ m.label }}</td><td>{{ m.operation }}</td><td>{{ m.every }}</td><td>{{ m.next }}</td><td><span class="chip {{ m.level }}">{{ m.status }}</span></td>
 <td><form method="post" action="{{ base }}/gestion/entretiens/{{ m.id }}/fait" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}">
@@ -97,9 +120,9 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <label>Tous les (mois)<input name="interval_months" inputmode="numeric" placeholder="6"></label>
 <label>Dernière fois le<input name="last_done_on" type="date"></label>
 <label>Dernière fois à (km)<input name="last_done_km" inputmode="numeric"></label>
-<button class="btn primary">Ajouter</button></form></details></section>
+<button class="btn primary">Ajouter</button></form></details></section>{% endif %}
 
-<section class="panel" id="chauffeurs"><div class="panel-head"><h2>Chauffeurs</h2><span>{{ drivers|selectattr('active')|list|length }} actifs</span></div>
+{% if section == 'chauffeurs' %}<section class="panel" id="chauffeurs"><div class="panel-head"><h2>Chauffeurs</h2><span>{{ drivers|selectattr('active')|list|length }} actifs</span></div>
 <div class="tablewrap"><table><thead><tr><th>Nom</th><th>Véhicule</th><th>Assistant Telegram</th><th>Actif</th><th></th></tr></thead><tbody>
 {% for d in drivers %}{% set f = 'd-' ~ d.id %}<tr><td>{{ d.full_name }}</td>
 <td><select form="{{ f }}" name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == d.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select></td>
@@ -111,24 +134,24 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <label>Nouveau chauffeur<input name="full_name" required placeholder="Nom et prénom"></label>
 <label>Véhicule<select name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
 <button class="btn primary">Ajouter</button></form>
-<p class="note">Le chauffeur ouvre son lien sur son téléphone : l'assistant le reconnaît aussitôt. Téléphone perdu ou changé : « Nouveau lien ».</p></section>
+<p class="note">Le chauffeur ouvre son lien sur son téléphone : l'assistant le reconnaît aussitôt. Téléphone perdu ou changé : « Nouveau lien ».</p></section>{% endif %}
 
-<section class="panel" id="avances"><div class="panel-head"><h2>Avances carburant</h2><span>remplace la commande /avance</span></div>
+{% if section == 'avances' %}<section class="panel" id="avances"><div class="panel-head"><h2>Avances carburant</h2><span>remplace la commande /avance</span></div>
 <form method="post" action="{{ base }}/gestion/avances" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Chauffeur<select name="driver_id" required>{% for d in drivers if d.active %}<option value="{{ d.id }}" {{ 'selected' if d.id|string == pre_driver }}>{{ d.full_name }}</option>{% endfor %}</select></label>
 <label>Montant (FCFA)<input name="amount" inputmode="numeric" required placeholder="50000"></label>
 <label>Remise<select name="method">{% for k, l in methods %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
 <label>Le<input name="given_on" type="date" value="{{ today.isoformat() }}" required></label>
 <button class="btn primary">Enregistrer l'avance</button></form>
-<p class="note">Le chauffeur confirme la réception sur Telegram ; ses reçus de carburant justifient ensuite l'avance. Le solde par chauffeur est sur la <a href="{{ base }}#avances">vue d'ensemble</a>.</p></section>
+<p class="note">Le chauffeur confirme la réception sur Telegram ; ses reçus de carburant justifient ensuite l'avance. Le solde par chauffeur est sur la <a href="{{ base }}/avances">page Avances du tableau de bord</a>.</p></section>{% endif %}
 
-<section class="panel" id="incidents"><div class="panel-head"><h2>Incidents ouverts</h2><span>pannes, accidents, amendes signalés par les chauffeurs</span></div>
+{% if section == 'incidents' %}<section class="panel" id="incidents"><div class="panel-head"><h2>Incidents ouverts</h2><span>pannes, accidents, amendes signalés par les chauffeurs</span></div>
 {% if incidents %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Véhicule</th><th>Type</th><th>Description</th><th>Clore</th></tr></thead><tbody>
 {% for i in incidents %}<tr id="incident-{{ i.id }}"><td>{{ (i.occurred_at or i.created_at).strftime('%d/%m/%Y') }}</td><td>{{ vehicle_labels.get(i.vehicle_id, '—') }}</td><td>{{ incident_labels.get(i.kind, i.kind) }}</td><td class="wrap-text">{{ i.description or '' }}</td>
 <td><form method="post" action="{{ base }}/gestion/incidents/{{ i.id }}/clore" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="cost" inputmode="numeric" placeholder="coût FCFA (facultatif)" class="km" aria-label="Coût"><button class="btn primary">Clore</button></form></td></tr>{% endfor %}</tbody></table></div>
-{% else %}<p class="empty">Aucun incident ouvert.</p>{% endif %}</section>
+{% else %}<p class="empty">Aucun incident ouvert.</p>{% endif %}</section>{% endif %}
 
-<section class="panel" id="vehicules"><div class="panel-head"><h2>Véhicules</h2><span>données utilisées par les contrôles du carburant</span></div>
+{% if section == 'vehicules' %}<section class="panel" id="vehicules"><div class="panel-head"><h2>Véhicules</h2><span>données utilisées par les contrôles du carburant</span></div>
 <div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>Référence (L/100 km)</th><th></th></tr></thead><tbody>
 {% for v in vehicles if v.active %}{% set f = 'v-' ~ v.id %}<tr><td>{{ v.label }}</td>
 <td><input form="{{ f }}" name="plate" value="{{ v.plate or '' }}" class="km" aria-label="Immatriculation"></td>
@@ -136,9 +159,9 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <td><input form="{{ f }}" name="tank_capacity_l" value="{{ num(v.tank_capacity_l) }}" class="s" inputmode="decimal" aria-label="Réservoir"></td>
 <td><input form="{{ f }}" name="fuel_reference_l_100km" value="{{ num(v.fuel_reference_l_100km) }}" class="s" inputmode="decimal" aria-label="Référence"></td>
 <td><form id="{{ f }}" method="post" action="{{ base }}/gestion/vehicules/{{ v.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button></form></td></tr>{% endfor %}</tbody></table></div>
-<p class="note">Ajout ou retrait d'un véhicule : contactez FALCON (il est relié à sa balise de suivi).</p></section>
+<p class="note">Ajout ou retrait d'un véhicule : contactez FALCON (il est relié à sa balise de suivi).</p></section>{% endif %}
 
-<section class="panel" id="equipe"><div class="panel-head"><h2>Équipe et alertes Telegram</h2><span>qui consulte ce tableau de bord, qui reçoit les alertes</span></div>
+{% if section == 'equipe' %}<section class="panel" id="equipe"><div class="panel-head"><h2>Équipe et alertes Telegram</h2><span>qui consulte ce tableau de bord, qui reçoit les alertes</span></div>
 {% if not user.falcon %}<div class="callout"><b>Recevoir les alertes sur mon téléphone</b>
 {% if user.telegram_chat_id %}<p>Vous les recevez déjà sur Telegram.</p>
 <form method="post" action="{{ base }}/gestion/equipe/telegram/arret"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Ne plus les recevoir</button></form>
@@ -159,7 +182,7 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <label>Rôle<select name="role">{% for k, l in roles.items() %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
 <label>Mot de passe provisoire<input name="password" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
 <button class="btn primary">Donner l'accès</button></form>
-<p class="note">Consultation : voit le tableau de bord ; sur Telegram, reçoit les alertes importantes (documents à moins de 7 jours ou expirés). Gestion : tient la flotte ici et reçoit toutes les alertes et les reçus à vérifier.</p></section>
+<p class="note">Consultation : voit le tableau de bord ; sur Telegram, reçoit les alertes importantes (documents à moins de 7 jours ou expirés). Gestion : tient la flotte ici et reçoit toutes les alertes et les reçus à vérifier.</p></section>{% endif %}
 {% endblock %}"""
 
 
@@ -220,14 +243,20 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         q = f"ok={ok}" if ok else f"err={err}"
         if home:  # action lancée depuis la page Alertes du tableau de bord
             return RedirectResponse(f"/espace/{slug}/alertes?{q}", status_code=303)
-        return RedirectResponse(f"/espace/{slug}/gestion?{q}{extra}#{anchor}", status_code=303)
+        return RedirectResponse(f"/espace/{slug}/gestion/{anchor}?{q}{extra}", status_code=303)
 
     async def form_of(request: Request) -> dict:
         return {k: str(v) for k, v in (await request.form()).items()}
 
     @r.get("/gestion")
-    def gestion(request: Request, slug: str, vehicule: str = "", type: str = "", chauffeur: str = "",
+    def gestion_home(request: Request, slug: str):
+        return gestion(request, slug, "synthese")
+
+    @r.get("/gestion/{section}")
+    def gestion(request: Request, slug: str, section: str, vehicule: str = "", type: str = "", chauffeur: str = "",
                 lien: str = ""):
+        if section not in SECTIONS:
+            raise HTTPException(status_code=404)
         t, user = manager(request, slug)
         row = st.tenant_active(slug)
         bot = row.get("telegram_bot_username")
@@ -253,7 +282,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
                               due.status.value, "muted")})
         my_link = f"https://t.me/{bot}?start={user['telegram_link_code']}" if (
             bot and user.get("telegram_link_code") and lien == "moi") else None
-        return h.page("gestion", request, t, user, page="gestion", mois="", today=today, vehicles=vehicles,
+        return h.page("gestion", request, t, user, page="gestion", section=section, sections=SECTIONS, mois="", today=today, vehicles=vehicles,
                       documents=docs, plans=plans, drivers=st.driver_rows(t.id), users=st.users(t.id), bot=bot,
                       incidents=st.open_incidents(t.id), vehicle_labels={v["id"]: v["label"] for v in vehicles},
                       incident_labels=INCIDENT_LABELS, doc_types=DOC_TYPES, methods=METHODS, num=_fmt,

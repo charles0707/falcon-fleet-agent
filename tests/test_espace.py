@@ -160,7 +160,12 @@ def test_connexion_et_tableau_de_bord(espace):
         assert client.get(f"/espace/espace-a/{view}").status_code == 200
     # Consultation seule : pas de bouton de validation.
     assert "/valider" not in html and "/valider" not in alertes
-    assert client.get("/espace/espace-a/depenses").status_code == 200
+    dep = client.get("/espace/espace-a/depenses").text
+    assert "Total compté" in dep and "À vérifier" in dep
+    a_verifier = client.get("/espace/espace-a/depenses?filtre=a_verifier").text
+    assert "1 pièce · à vérifier" in a_verifier and "Capacité du réservoir" in a_verifier
+    assert "Capacité du réservoir" not in client.get("/espace/espace-a/depenses?filtre=rejete").text
+    assert "Profil" in client.get("/espace/espace-a/compte").text
 
     # Le cookie d'un client n'ouvre pas l'espace d'un autre.
     cookie = client.cookies.get("falcon_espace")
@@ -286,7 +291,10 @@ def test_gestion_du_parc_par_le_client(espace, pg):
     home = g.get("/espace/espace-a/alertes").text
     assert "Fait aujourd'hui" in home and "Saisir le nouveau document" in home and ">Clore<" in home
     page, csrf = gestion_csrf(g)
-    assert "KOUAKOU BRUNO" in page.text and "Batterie à plat" in page.text
+    assert "Rubriques de gestion" in page.text and 'href="/espace/espace-a/gestion/documents"' in page.text
+    assert "KOUAKOU BRUNO" in g.get("/espace/espace-a/gestion/chauffeurs").text
+    assert "Batterie à plat" in g.get("/espace/espace-a/gestion/incidents").text
+    assert g.get("/espace/espace-a/gestion/inconnue").status_code == 404
 
     # Nouveau document : remplace l'ancien, l'alerte J-7 disparaît.
     nouvelle = TODAY + timedelta(days=365)
@@ -322,7 +330,7 @@ def test_gestion_du_parc_par_le_client(espace, pg):
                       (SELECT count(*) FROM fuel_advances WHERE tenant_id = %(a)s)""", {"a": a}).fetchone()
     assert code and cost == 45000 and adv == 2
     # Bot non configuré pour ce client : le code est indiqué sans lien t.me.
-    assert "bot non configuré" in g.get("/espace/espace-a/gestion").text
+    assert "bot non configuré" in g.get("/espace/espace-a/gestion/chauffeurs").text
 
     # Véhicule d'un autre client : refusé.
     with psycopg.connect(admin_dsn) as c:
@@ -362,7 +370,7 @@ def test_equipe_et_alertes_telegram(espace, pg):
     assert store.link_contact(a, link[1], 7001)["role"] == "gestion"
     assert store.link_contact(a, link[1], 7002) is None  # usage unique
     assert 7001 in store.get_tenant("espace-a").referent_chat_ids
-    assert "Vous les recevez déjà" in g.get("/espace/espace-a/gestion").text
+    assert "Vous les recevez déjà" in g.get("/espace/espace-a/gestion/equipe").text
     # Arrêt : retiré des destinataires.
     g.post("/espace/espace-a/gestion/equipe/telegram/arret", data={"csrf": csrf})
     assert 7001 not in store.get_tenant("espace-a").referent_chat_ids
