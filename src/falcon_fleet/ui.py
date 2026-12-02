@@ -281,7 +281,14 @@ a.hubcard em.critical{background:var(--critical-soft);color:var(--critical)}a.hu
 /* carte en direct */
 .mapbox{padding:0;overflow:hidden}section.panel.mapbox>#carte{margin:0!important}#carte{height:580px;min-height:420px;background:#e8eef5}
 .leaflet-container{font:inherit}.seg{display:inline-flex;border:1px solid var(--line);border-radius:8px;background:var(--surface);padding:2px;gap:2px}.seg a{padding:5px 12px;border-radius:6px;color:var(--ink-2);text-decoration:none;font-weight:500;font-size:13px}.seg a:hover{background:var(--accent-soft);color:var(--accent)}.seg a.on{background:var(--accent);color:#fff}
-.seg button{font:inherit;font-size:13px;font-weight:500;border:0;background:none;padding:5px 12px;border-radius:6px;color:var(--ink-2);cursor:pointer}.seg button:hover{background:var(--accent-soft);color:var(--accent)}.seg button.on{background:var(--accent);color:#fff}.mapseg{box-shadow:0 2px 8px rgba(16,24,40,.16)}.mpop{display:flex;flex-direction:column;gap:2px;font-size:13px}.mpop b{color:var(--brand-ink)}.mpop span{color:var(--ink-2)}
+.seg button{font:inherit;font-size:13px;font-weight:500;border:0;background:none;padding:5px 12px;border-radius:6px;color:var(--ink-2);cursor:pointer}.seg button:hover{background:var(--accent-soft);color:var(--accent)}.seg button.on{background:var(--accent);color:#fff}.mapseg{box-shadow:0 2px 8px rgba(16,24,40,.16)}
+.mapfull button{display:inline-flex;align-items:center;gap:6px}
+.mapfull svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.mapbox:fullscreen,.mapbox.full{border-radius:0;border:0;background:var(--surface);display:flex;flex-direction:column}
+.mapbox.full{position:fixed;inset:0;z-index:1000}
+.mapbox:fullscreen>#carte,.mapbox.full>#carte{flex:1 1 auto;height:auto!important;min-height:0}
+.mapbox:fullscreen>.maplegend,.mapbox.full>.maplegend{margin:0!important}
+html.map-full,html.map-full body{overflow:hidden}.mpop{display:flex;flex-direction:column;gap:2px;font-size:13px}.mpop b{color:var(--brand-ink)}.mpop span{color:var(--ink-2)}
 .vlist{list-style:none;margin:0!important;padding:0;max-height:560px;overflow:auto}
 .vlist li{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 20px;border-top:1px solid var(--grid);cursor:pointer}
 .vlist li:first-child{border-top:0}.vlist li:hover{background:var(--accent-soft)}

@@ -30,6 +30,52 @@
     });
     new Switch().addTo(map);
   }
+  // Plein écran : la carte et sa légende occupent tout l'écran (API Fullscreen) ; sur les téléphones
+  // qui ne l'offrent pas (iPhone), la section passe en position fixe sur toute la fenêtre. Échap quitte.
+  var section = box.closest(".mapbox") || box;
+  var Full = L.Control.extend({
+    options: { position: "topright" },
+    onAdd: function () {
+      var seg = L.DomUtil.create("div", "seg mapseg mapfull");
+      var btn = L.DomUtil.create("button", "", seg);
+      btn.type = "button";
+      var native = !!(section.requestFullscreen && document.exitFullscreen && document.fullscreenEnabled !== false);
+      function isFull() { return native ? document.fullscreenElement === section : section.classList.contains("full"); }
+      function render() {
+        var on = isFull();
+        btn.innerHTML = on
+          ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/></svg>'
+          : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>';
+        btn.appendChild(document.createTextNode(on ? "Quitter" : "Plein écran"));
+        btn.setAttribute("aria-pressed", on ? "true" : "false");
+        btn.title = on ? "Quitter le plein écran (Échap)" : "Afficher la carte en plein écran";
+        setTimeout(function () { map.invalidateSize(); }, 60);
+      }
+      function setPseudo(on) {
+        section.classList.toggle("full", on);
+        document.documentElement.classList.toggle("map-full", on);
+        render();
+      }
+      L.DomEvent.on(btn, "click", function (e) {
+        L.DomEvent.stop(e);
+        if (native) {
+          if (isFull()) { document.exitFullscreen(); }
+          else { section.requestFullscreen().catch(function () { native = false; setPseudo(true); }); }
+        } else {
+          setPseudo(!isFull());
+        }
+      });
+      document.addEventListener("fullscreenchange", render);
+      document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && !native && isFull()) { setPseudo(false); }
+      });
+      render();
+      L.DomEvent.disableClickPropagation(seg);
+      return seg;
+    }
+  });
+  new Full().addTo(map);
+
   var markers = {};
   var fitted = false;
 
