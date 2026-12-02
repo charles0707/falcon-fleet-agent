@@ -321,6 +321,16 @@ html.map-full,html.map-full body{overflow:hidden}.mpop{display:flex;flex-directi
 .profile .avatar{width:56px;height:56px;font-size:18px}.profile dl{display:grid;grid-template-columns:140px minmax(0,1fr);gap:6px 12px;margin:0}.profile dt{color:var(--muted)}.profile dd{margin:0;font-weight:500}
 @media (max-width:560px){.hub{padding:0 0 16px;grid-template-columns:1fr}.profile dl{grid-template-columns:1fr}}
 @media (max-width:900px){.subitems{display:contents}.side nav a.sub{font-size:13px}.side nav a.sub.on,.side nav a.sub.on:hover{box-shadow:inset 0 -2px 0 var(--accent)}}
+/* Bande du haut en bleu plein : logo (menu) et fil d'Ariane + déconnexion (page) sur la même hauteur. */
+.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;height:64px;padding:0 32px;background:var(--accent);color:#fff;position:sticky;top:0;z-index:500;box-shadow:0 1px 0 rgba(11,47,74,.25)}
+.topbar .crumbs,.topbar .crumbs a{color:rgba(255,255,255,.82)}.topbar .crumbs a:hover{color:#fff}
+.topbar .crumbs span:last-child{color:#fff;font-weight:600}
+.topbar .logout .btn{background:#fff;border-color:#fff;color:var(--critical);font-weight:600}
+.topbar .logout .btn:hover{background:var(--critical);border-color:#fff;color:#fff}
+.side .logo{margin:-18px -12px 16px;padding:0 20px;height:64px;background:var(--accent);color:#fff}
+.side .logo strong{color:#fff}.side .logo small{color:rgba(255,255,255,.78)}
+.side .logo b{background:#fff;color:var(--accent)}
+@media (max-width:900px){.topbar{position:static;height:auto;padding:10px 16px}.side .logo{margin:-12px -12px 10px;height:56px;padding:0 16px}}
 """
 
 

@@ -100,9 +100,10 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <div class="me"><span class="avatar">{{ initials(user.full_name) }}</span><div><strong>{{ user.full_name if not user.falcon else user.email }}</strong>
 <small>{{ 'Administrateur FALCON' if user.falcon else roles[user.role] }}</small></div>
 <form method="post" action="{{ base }}/deconnexion"><input type="hidden" name="csrf" value="{{ csrf }}"><button title="Se déconnecter" aria-label="Se déconnecter">{{ icon('logout') }}</button></form></div>
-</aside><main class="main"><div class="content">
+</aside><main class="main">
 <div class="topbar"><div class="crumbs"><a href="{{ base }}">{{ t.name }}</a><span>/</span><span>{% block crumb %}Tableau de bord{% endblock %}</span></div>
 <form method="post" action="{{ base }}/deconnexion" class="logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">{{ icon('logout') }}Se déconnecter</button></form></div>
+<div class="content">
 {% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
 {% block body %}{% endblock %}</div></main></div>
 {% else %}<div class="single">{% if ok %}<div class="flash ok" role="status">{{ ok }}</div>{% endif %}{% if err %}<div class="flash err" role="alert">{{ err }}</div>{% endif %}
