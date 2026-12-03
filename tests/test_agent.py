@@ -460,3 +460,27 @@ def test_plaque_illisible_garde_le_vehicule_affecte(world):
     agent, tg = activated(world, FakeReader(plate_seen="51"))
     agent.handle(tenant, msg(photo="f1"))
     assert store.expenses[0][2].vehicle_id == vehicle.id
+
+
+def test_jauge_non_lue_ne_bloque_pas_le_kilometrage(world):
+    store, tenant, vehicle, _ = world
+    agent, tg = activated(world, FakeReader(kind="tableau_de_bord", odometer_km=170_264.0, fuel_level_pct=None,
+                                            unreadable_fields=["niveau de carburant"], amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    reply = tg.texts(DRIVER_CHAT)[0]
+    assert vehicle.odometer_km == 170_264.0 and "170 264 km" in reply and "non lu" in reply
+
+
+def test_releve_incertain_ne_redemande_pas_la_jauge(world):
+    store, tenant, vehicle, _ = world
+    agent, tg = activated(world, FakeReader(kind="tableau_de_bord", odometer_km=None, confidence=0.5,
+                                            unreadable_fields=["odometer_km", "niveau de carburant"],
+                                            amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    reply = tg.texts(DRIVER_CHAT)[0]
+    assert "le kilométrage" in reply and "carburant" not in reply
+
+
+def test_consigne_de_lecture_de_la_jauge():
+    from falcon_fleet.extraction import SYSTEM
+    assert "E et F" in SYSTEM and "compteur de vitesse" in SYSTEM and "confidence porte sur le kilométrage" in SYSTEM
