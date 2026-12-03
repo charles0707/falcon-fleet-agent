@@ -334,7 +334,7 @@ html.map-full,html.map-full body{overflow:hidden}.mpop{display:flex;flex-directi
 .vlist{list-style:none;margin:0!important;padding:0;max-height:560px;overflow:auto}
 .vlist li{display:grid;grid-template-columns:12px minmax(0,1fr) auto;gap:12px;align-items:center;padding:10px 20px;border-top:1px solid var(--grid);cursor:pointer}
 .vlist li:first-child{border-top:0}.vlist li:hover{background:var(--accent-soft)}
-.vlist b{display:block;font-weight:600}.vlist small{display:block;color:var(--muted);font-size:12px}.vstate{text-align:right}
+.vlist b{display:block;font-weight:600}.vlist small{display:block;color:var(--muted);font-size:12px}.vlist .vmeta{color:var(--ink);font-variant-numeric:tabular-nums}.vlist .vmeta:empty{display:none}.vstate{text-align:right}
 .dot{width:12px;height:12px;border-radius:50%;background:#98a2b3;box-shadow:0 0 0 3px #fff,0 0 0 4px var(--line)}
 .dot.route{background:#1f6fcf}.dot.arret{background:#05728f}.dot.signal{background:#dc6803}
 .stamp{color:var(--muted);font-size:13px}

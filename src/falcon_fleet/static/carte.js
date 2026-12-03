@@ -105,6 +105,7 @@
     el.className = "mpop";
     var b = document.createElement("b"); b.textContent = v.label; el.appendChild(b);
     [v.driver || "sans chauffeur attribué", v.state_text, v.state === "route" ? "Cap : " + heading(v.course) : "",
+     v.km ? "Kilométrage : " + v.km : "", v.fuel ? "Carburant : " + v.fuel : "",
      v.at ? "Position du " + v.at : ""].forEach(function (t) {
       if (!t) { return; }
       var s = document.createElement("span"); s.textContent = t; el.appendChild(s);
@@ -154,6 +155,8 @@
         var chip = li.querySelector(".vstate .chip");
         chip.className = "chip " + v.chip; chip.textContent = v.state_text;
         li.querySelector(".vstate small").textContent = v.when || "aucune position";
+        var meta = li.querySelector(".vmeta");
+        if (meta) { meta.textContent = v.meta || ""; }
       });
     }
   }

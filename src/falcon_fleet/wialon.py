@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Protocol
 
@@ -55,6 +55,8 @@ class Position:
     speed_kmh: float
     course: int
     at: datetime
+    mileage_km: float | None = None   # compteur kilométrique de l'unité dans Wialon
+    fuel_l: float | None = None       # carburant dans le réservoir (unités à capteur de niveau)
 
 
 class WialonClient:
@@ -115,21 +117,43 @@ class WialonClient:
         return units
 
     def positions(self, unit_ids: list[int]) -> dict[int, Position]:
-        """Dernière position de chaque unité demandée (un seul appel groupé). Une unité inconnue,
-        inaccessible ou sans position est simplement absente du résultat."""
+        """Dernière position de chaque unité demandée, avec son compteur kilométrique et, pour les unités
+        équipées d'un capteur de niveau, le carburant dans le réservoir (deux appels groupés au plus).
+        Une unité inconnue, inaccessible ou sans position est simplement absente du résultat."""
         ids = [int(u) for u in unit_ids]
         if not ids:
             return {}
         answers = self._call("core/batch", {"params": [
-            {"svc": "core/search_item", "params": {"id": uid, "flags": 0x1 | 0x400}} for uid in ids],
-            "flags": 0})
+            {"svc": "core/search_item", "params": {"id": uid, "flags": 0x1 | 0x400 | 0x1000 | 0x2000}}
+            for uid in ids], "flags": 0})
         out = {}
         for uid, a in zip(ids, answers if isinstance(answers, list) else []):
-            pos = (a.get("item") or {}).get("pos") if isinstance(a, dict) else None
+            item = (a.get("item") or {}) if isinstance(a, dict) else {}
+            if isinstance(item.get("sens"), dict):
+                by_type: dict[str, list[int]] = {}
+                for sid, sensor in sorted(item["sens"].items(), key=lambda kv: int(kv[0])):
+                    by_type.setdefault(sensor.get("t", ""), []).append(int(sid))
+                self._sensors[uid] = by_type
+            pos = item.get("pos")
             if not pos or pos.get("y") is None or pos.get("x") is None or not pos.get("t"):
                 continue
+            cnm = item.get("cnm")
             out[uid] = Position(lat=float(pos["y"]), lon=float(pos["x"]), speed_kmh=float(pos.get("s") or 0),
-                                course=int(pos.get("c") or 0), at=datetime.fromtimestamp(pos["t"], tz=timezone.utc))
+                                course=int(pos.get("c") or 0), at=datetime.fromtimestamp(pos["t"], tz=timezone.utc),
+                                mileage_km=float(cnm) if isinstance(cnm, (int, float)) and cnm > 0 else None)
+        fuel_units = [u for u in out if (self._sensors.get(u) or {}).get("fuel level")]
+        if fuel_units:
+            try:
+                values = self._call("core/batch", {"params": [
+                    {"svc": "unit/calc_last_message",
+                     "params": {"unitId": u, "sensors": self._sensors[u]["fuel level"], "flags": 1}}
+                    for u in fuel_units], "flags": 0})
+                for u, v in zip(fuel_units, values if isinstance(values, list) else []):
+                    fuel = _first(v, self._sensors[u]["fuel level"]) if isinstance(v, dict) else None
+                    if fuel is not None and fuel >= 0:
+                        out[u] = replace(out[u], fuel_l=fuel)
+            except Exception:
+                log.exception("Niveaux de carburant Wialon indisponibles")
         return out
 
     def mileage_counter(self, unit_id: int) -> float | None:
