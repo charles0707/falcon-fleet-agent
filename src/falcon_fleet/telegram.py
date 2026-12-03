@@ -103,14 +103,22 @@ class TelegramClient:
         return self._call("sendMessage", chat_id=chat_id, text=text)
 
     @staticmethod
-    def _keyboard(buttons: list[tuple[str, str]]) -> dict:
-        return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in buttons]]}
+    def _keyboard(buttons: list) -> dict:
+        """Boutons sous le message : une ligne de (libellé, code), ou plusieurs lignes."""
+        rows = buttons if buttons and isinstance(buttons[0], list) else [buttons]
+        return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in row] for row in rows]}
 
-    def send_alert(self, chat_id: int, text: str, buttons: list[tuple[str, str]] | None = None,
-                   photo: tuple[bytes, str] | None = None) -> dict:
-        """Alerte au référent, avec la photo jointe et des boutons d'action sous le message.
-        Légende de photo limitée à 1 024 caractères : au-delà, la photo part seule puis le texte."""
-        markup = self._keyboard(buttons) if buttons else None
+    @staticmethod
+    def _menu(rows: list[list[str]]) -> dict:
+        """Menu permanent en bas de la conversation : un appui envoie le libellé comme message."""
+        return {"keyboard": [[{"text": label} for label in row] for row in rows], "resize_keyboard": True,
+                "is_persistent": True}
+
+    def send_alert(self, chat_id: int, text: str, buttons: list | None = None,
+                   photo: tuple[bytes, str] | None = None, menu: list[list[str]] | None = None) -> dict:
+        """Message avec, au choix, des boutons sous le message (prioritaires) ou le menu permanent, et la
+        photo jointe. Légende de photo limitée à 1 024 caractères : au-delà, la photo part seule puis le texte."""
+        markup = self._keyboard(buttons) if buttons else self._menu(menu) if menu else None
         if photo is not None:
             content, media_type = photo
             ext = "pdf" if media_type == "application/pdf" else "jpg"

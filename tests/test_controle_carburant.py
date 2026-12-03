@@ -441,4 +441,4 @@ def test_un_referent_sans_compte_chauffeur_est_reconnu(world):
     agent, tg = agent_for(store)
     agent.handle(tenant, m(1, "bonjour", chat=REFERENT))
     reply = tg.texts(REFERENT)[-1]
-    assert "référent flotte" in reply and "/avance" in reply and "ne vous reconnais pas" not in reply
+    assert "référent flotte" in reply and "Donner une avance" in reply and "ne vous reconnais pas" not in reply
