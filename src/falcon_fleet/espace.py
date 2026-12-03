@@ -29,7 +29,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, KINDS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
-from . import charts, espace_carte, espace_dossier, espace_gestion, ui
+from . import charts, compteur_wialon, espace_carte, espace_dossier, espace_gestion, ui
 from .espace_store import EspaceStore
 from .extraction import quota_of, quota_state
 from .store import PostgresStore
@@ -57,7 +57,7 @@ ERRORS = {
     "deja_traite": "Ce reçu a déjà été traité : rien n'a été changé.",
 }
 
-ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES, **espace_dossier.MESSAGES}
+ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES, **espace_dossier.MESSAGES, **compteur_wialon.MESSAGES}
 ALL_ERRORS = {**ERRORS, **espace_gestion.ERRORS, **espace_dossier.ERRORS}
 
 
@@ -213,12 +213,19 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
 <div class="btns">{% if it.expense_id %}{% if it.has_photo %}{{ viewer(base ~ '/pieces/' ~ it.expense_id, it.photo_key, 'a-' ~ it.expense_id, 'Voir la photo', it.title) }}{% endif %}
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
 <form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}
+{% if it.reading_id %}{% if it.has_photo %}{{ viewer(base ~ '/releves/' ~ it.reading_id ~ '/photo', it.photo_key, 'r-' ~ it.reading_id, 'Voir la photo', it.title) }}{% endif %}
+{% if user.role == 'gestion' %}<form method="post" action="{{ base }}/releves/{{ it.reading_id }}/wialon"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Mettre à jour Wialon</button></form>
+<form method="post" action="{{ base }}/releves/{{ it.reading_id }}/wialon/ignorer"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Ignorer</button></form>{% endif %}{% endif %}
 {% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
 <a class="btn" href="{{ base }}/gestion/entretiens#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
 {% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
 {% if it.document %}<a class="btn primary" href="{{ base }}/gestion/documents?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}">Saisir le nouveau document</a>{% endif %}
 {% if it.driver_id %}<a class="btn" href="{{ base }}/gestion/avances?chauffeur={{ it.driver_id }}">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
 {% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
+{% if o.wialon_history %}<section class="panel" id="compteurs-wialon"><div class="panel-head"><h2>Compteurs Wialon recalés sur les photos</h2><span>30 derniers jours · l'ancienne valeur Wialon est gardée</span></div>
+<div class="tablewrap"><table><thead><tr><th>Relevé</th><th>Véhicule</th><th class="num">Photo (km)</th><th class="num">Wialon avant (km)</th><th>Suite</th><th></th></tr></thead><tbody>
+{% for h in o.wialon_history %}<tr><td>{{ h.when }}</td><td>{{ h.vehicle }}</td><td class="num">{{ h.km }}</td><td class="num">{{ h.previous }}</td><td>{{ wialon_labels[h.status] }}</td>
+<td>{% if h.can_undo and user.role == 'gestion' %}<form method="post" action="{{ base }}/releves/{{ h.id }}/wialon/annuler"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Annuler</button></form>{% endif %}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
 {% elif view == 'parc' %}
 {% set docs_due = o.fleet|selectattr('doc_level', 'in', ['critical', 'warning'])|list|length %}{% set maint_due = o.fleet|selectattr('maint_level', 'in', ['critical', 'warning'])|list|length %}
 {{ stats([("Véhicules actifs", o.fleet|length, "suivis par l'assistant", ""),
@@ -491,10 +498,12 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                            expenses=st.expenses_between(t.id, month.start, month.end),
                            pending=st.pending_expenses(t.id), incidents=st.open_incidents(t.id),
                            balances=st.balances(t.id), driver_names={d["id"]: d["full_name"] for d in drivers},
-                           history=st.expenses_between(t.id, _months_back(month, month.trend_len - 1).start, month.end))
+                           history=st.expenses_between(t.id, _months_back(month, month.trend_len - 1).start, month.end),
+                           wialon=[{**r, "read_at": r["read_at"].astimezone(t.tz)}
+                                   for r in st.wialon_readings(t.id, compteur_wialon.since(now))])
         return page("home", request, t, user, page="home", view=view, titles=VIEWS,
                     view_url=f"/espace/{slug}" + (f"/{view}" if view != "synthese" else ""),
-                    o=o, mois=month.key, groups=GROUPS, charts=charts,
+                    o=o, mois=month.key, groups=GROUPS, charts=charts, wialon_labels=compteur_wialon.STATUS_LABELS,
                     trend_points=[(p.label, p.groups) for p in o.trend], chart_series=[(k, n) for k, n, _ in GROUPS],
                     month_total=sum(a for _, _, a in o.month_groups),
                     trend_l100=[(p.label, p.l_100km) for p in o.trend],
@@ -642,6 +651,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                                                  check_csrf=check_csrf, page=page, notify=deps.notify, roles=ROLES))
     espace_dossier.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                  check_csrf=check_csrf, page=page, serve=serve, save=save_file))
+    compteur_wialon.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
+                                                  check_csrf=check_csrf, telemetry=deps.telemetry, serve=serve))
     espace_carte.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require, page=page,
                                                telemetry=deps.telemetry, cache=deps.map_cache))
 

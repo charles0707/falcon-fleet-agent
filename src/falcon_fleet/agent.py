@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
-from . import releves
+from . import compteur_wialon, config, releves
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry, usage
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
@@ -628,7 +628,7 @@ class Agent:
             notes += self._fuel_checks(tenant, vehicle, msg, ex)
             if ex.fuel_level_pct <= rules.low_fuel_pct:
                 notes.append(Anomaly("niveau_bas", f"niveau de carburant bas ({ex.fuel_level_pct:.0f} %)"))
-        self.store.add_dashboard_reading(tenant.id, {
+        reading_id = self.store.add_dashboard_reading(tenant.id, {
             "vehicle_id": vehicle.id if vehicle else None, "driver_id": driver.id, "read_at": msg.sent_at,
             "odometer_km": ex.odometer_km, "fuel_level_pct": ex.fuel_level_pct,
             "warning_lights": ex.warning_lights, "file_key": key, "recorded": recorded, "file_sha256": sha256,
@@ -636,6 +636,8 @@ class Agent:
         if recorded and notes:
             self.notify_referents(tenant, f"{vehicle.label} : relevé de {driver.full_name} enregistré, à surveiller :"
                                           + "".join(f"\n• {a.text}" for a in notes))
+        if recorded:
+            self._sync_wialon(tenant, vehicle, driver, reading_id, ex.odometer_km)
         if ex.warning_lights and _engine_off(ex, rules):
             # Contact mis, moteur à l'arrêt : les voyants s'allument pour le test des ampoules, pas une panne.
             text += (" Moteur à l'arrêt : les voyants allumés au contact ne sont pas signalés. Si un voyant "
@@ -648,6 +650,37 @@ class Agent:
             self.notify_referents(tenant, f"{driver.full_name} ({vehicle.label if vehicle else 'sans véhicule'}) : "
                                           f"voyant(s) allumé(s) — {lights}.")
         self.reply(tenant, msg.chat_id, text, driver)
+
+    def _sync_wialon(self, tenant, vehicle, driver, reading_id, km: float) -> None:
+        """Relevé retenu : le compteur kilométrique Wialon est recalé sur la photo, ou soumis au référent
+        quand l'écart est trop grand."""
+        rules, client = tenant.rules, self.telemetry
+        if not (rules.wialon_odometer_sync and vehicle.wialon_unit_id and compteur_wialon.can_write(client)):
+            return
+        try:
+            current = client.mileage_counter(vehicle.wialon_unit_id)
+        except Exception:
+            log.exception("Compteur Wialon illisible pour %s", vehicle.label)
+            return
+        decision = compteur_wialon.decide(km, current, rules)
+        if decision is None:
+            return
+        if decision == "a_valider":
+            self.store.set_reading_wialon(tenant.id, reading_id, "a_valider", current)
+            gap = "illisible dans Wialon" if current is None else \
+                f"écart de {num(abs(km - current))} km avec Wialon ({num(current)} km)"
+            url = config.public_url()
+            where = f"{url.rstrip('/')}/espace/{tenant.slug}/alertes" if url else "l'espace client, rubrique Alertes"
+            self.notify_referents(tenant, f"{vehicle.label} : compteur photographié par {driver.full_name} à "
+                                          f"{num(km)} km, {gap}. Mise à jour du compteur Wialon à valider : {where}")
+            return
+        if compteur_wialon.apply(self.store, client, tenant.id, reading_id, vehicle.wialon_unit_id, km, current):
+            self.store.audit(tenant.id, "agent", "compteur_wialon", "dashboard_reading", reading_id,
+                             {"km": km, "avant": current})
+        else:
+            self.notify_referents(tenant, f"{vehicle.label} : Wialon a refusé la mise à jour du compteur à "
+                                          f"{num(km)} km. Vérifiez que l'accès Wialon a le droit de modifier "
+                                          "les compteurs.")
 
     def _reading_checks(self, tenant, vehicle, msg, ex: Extraction, sha256) -> tuple[list[Anomaly], list[Anomaly]]:
         """Photo ancienne ou déjà envoyée : (contrôles bloquants, remarques)."""

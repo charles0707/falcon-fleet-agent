@@ -731,3 +731,62 @@ def test_dossier_administratif(espace, pg):
     with psycopg.connect(pg[0]) as c:
         actions = {r[0] for r in c.execute("SELECT action FROM audit_log WHERE tenant_id = %s", (a,))}
     assert {"dossier_piece", "dossier_papier", "dossier_archive", "dossier_restaure"} <= actions
+
+
+def _plain(html):
+    return re.sub(r"[\u00a0\u202f]", " ", html)
+
+
+class FakeWialonCounter:
+    def __init__(self, counter):
+        self.counter, self.writes = counter, []
+
+    def mileage_counter(self, unit_id):
+        return self.counter
+
+    def set_mileage_counter(self, unit_id, km):
+        self.writes.append((unit_id, km))
+        self.counter = km
+        return km
+
+
+def test_compteur_wialon_valide_puis_annule_par_le_referent(espace, pg):
+    app, ids, _ = espace
+    admin_dsn, app_dsn = pg
+    a = ids["espace-a"]
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        v1 = c.execute("SELECT id FROM vehicles WHERE tenant_id = %s ORDER BY label LIMIT 1", (a,)).fetchone()[0]
+        c.execute("UPDATE vehicles SET wialon_unit_id = 1001 WHERE id = %s", (v1,))
+        rid = c.execute("""INSERT INTO dashboard_readings (tenant_id, vehicle_id, read_at, odometer_km, recorded,
+                           file_key, wialon_status, wialon_previous_km) VALUES (%s,%s,now(),168900,true,
+                           'espace-a/recu.jpg','a_valider',166000) RETURNING id""", (a, v1)).fetchone()[0]
+    wialon = FakeWialonCounter(166_100)
+    deps = EspaceDeps(store=EspaceStore(app_dsn), vault=Vault("cle-maitresse-de-test-0123456789"),
+                      telemetry=lambda t: wialon, secure_cookie=False)
+    app = create_app(PostgresStore(app_dsn), lambda t: None, espace=deps)
+
+    lecture = connect(app, "espace-a", "direction@a.example")
+    page = _plain(lecture.get("/espace/espace-a/alertes").text)
+    assert "compteur photographié à 168 900 km, Wialon à 166 000 km" in page and "Mettre à jour Wialon" not in page
+    assert lecture.get(f"/espace/espace-a/releves/{rid}/photo").status_code == 200
+    r = lecture.post(f"/espace/espace-a/releves/{rid}/wialon", data={"csrf": csrf_of(lecture, "espace-a")})
+    assert r.status_code == 403 and wialon.writes == []
+
+    g = connect(app, "espace-a", "referent@a.example")
+    csrf = csrf_of(g, "espace-a")
+    assert "Mettre à jour Wialon" in g.get("/espace/espace-a/alertes").text
+    r = g.post(f"/espace/espace-a/releves/{rid}/wialon", data={"csrf": csrf}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=compteur_wialon#compteurs-wialon")
+    assert wialon.writes == [(1001, 168_900.0)]
+    page = _plain(g.get("/espace/espace-a/alertes").text)
+    assert "Compteurs Wialon recalés" in page and "166 100" in page and "Recalé" in page
+    r = g.post(f"/espace/espace-a/releves/{rid}/wialon", data={"csrf": csrf}, follow_redirects=False)
+    assert "err=compteur_traite" in r.headers["location"]                  # déjà traité
+    g.post(f"/espace/espace-a/releves/{rid}/wialon/annuler", data={"csrf": csrf})
+    assert wialon.writes[-1] == (1001, 166_100.0)
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT wialon_status FROM dashboard_readings WHERE id = %s", (rid,)).fetchone()[0] == "annule"
+
+    b = connect(app, "espace-b", "direction@b.example")                    # autre client : rien
+    r = b.post(f"/espace/espace-b/releves/{rid}/wialon/annuler", data={"csrf": csrf_of(b, "espace-b")})
+    assert r.status_code == 404

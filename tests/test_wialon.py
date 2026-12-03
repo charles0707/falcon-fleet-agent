@@ -32,3 +32,24 @@ def test_positions_en_un_appel_groupe():
     assert [c[0] for c in calls] == ["token/login", "core/batch"]
     assert [x["params"]["id"] for x in calls[1][1]["params"]] == [11, 12, 13]
     assert client.positions([]) == {}
+
+
+def test_compteur_kilometrique_lu_et_recale():
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        q = httpx.QueryParams(request.content.decode())
+        svc, params = q["svc"], json.loads(q["params"])
+        calls.append((svc, params))
+        if svc == "token/login":
+            return httpx.Response(200, json={"eid": "sid-1"})
+        if svc == "core/search_item":
+            return httpx.Response(200, json={"item": {"id": 11, "cnm": 23_100}})
+        assert svc == "unit/update_mileage_counter"
+        return httpx.Response(200, json={"cnm": params["newValue"]})
+
+    client = WialonClient("jeton", http=httpx.Client(transport=httpx.MockTransport(handler)))
+    assert client.mileage_counter(11) == 23_100
+    assert client.set_mileage_counter(11, 23_476.4) == 23_476
+    assert calls[1][1] == {"id": 11, "flags": 0x2000}
+    assert calls[2] == ("unit/update_mileage_counter", {"itemId": 11, "newValue": 23_476})

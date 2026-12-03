@@ -124,3 +124,71 @@ def test_consommation_entre_deux_releves_et_niveau_bas(world):
     alert = tg.texts(REFERENT)[-1]
     assert "35 L disparus pour 200 km" in alert and "17.5 L/100 km" in alert and "niveau de carburant bas" in alert
     assert vehicle.odometer_km == 168_507                               # le relevé reste enregistré
+
+
+class WialonCounter(Gps):
+    """GPS plus compteur kilométrique Wialon lisible et modifiable."""
+
+    def __init__(self, counter, km=0, fail=False):
+        super().__init__(km)
+        self.counter, self.fail, self.writes = counter, fail, []
+
+    def mileage_counter(self, unit_id):
+        return self.counter
+
+    def set_mileage_counter(self, unit_id, km):
+        if self.fail:
+            raise RuntimeError("droits insuffisants")
+        self.writes.append((unit_id, km))
+        self.counter = km
+        return km
+
+
+def test_compteur_wialon_recale_sur_la_photo(world):
+    store, tenant, vehicle, _ = world
+    vehicle.wialon_unit_id = 1001
+    agent, tg = activated(world, reader(odometer_km=168_476.0))
+    agent.telemetry = wialon = WialonCounter(168_300)
+    agent.handle(tenant, at(1, T0))
+    assert wialon.writes == [(1001, 168_476.0)]
+    r = store.readings[-1]
+    assert r["wialon_status"] == "fait" and r["wialon_previous_km"] == 168_300
+    assert not tg.texts(REFERENT)                                       # écart faible : pas de message
+
+
+def test_compteur_wialon_ecart_important_a_valider(world):
+    store, tenant, vehicle, _ = world
+    vehicle.wialon_unit_id = 1001
+    agent, tg = activated(world, reader(odometer_km=168_476.0))
+    agent.telemetry = wialon = WialonCounter(166_000)
+    agent.handle(tenant, at(1, T0))
+    assert wialon.writes == [] and store.readings[-1]["wialon_status"] == "a_valider"
+    assert "écart de 2 476 km avec Wialon (166 000 km)" in tg.texts(REFERENT)[-1]
+    assert [r["id"] for r in store.wialon_readings(tenant.id, T0)] == [store.readings[-1]["id"]]
+
+
+def test_compteur_wialon_ecart_negligeable_ou_refus(world):
+    store, tenant, vehicle, _ = world
+    vehicle.wialon_unit_id = 1001
+    agent, tg = activated(world, reader(odometer_km=168_476.0))
+    agent.telemetry = wialon = WialonCounter(168_475.5)
+    agent.handle(tenant, at(1, T0))
+    assert wialon.writes == [] and store.readings[-1].get("wialon_status") is None
+    agent.telemetry = WialonCounter(168_300, fail=True)
+    agent.handle(tenant, at(2, T0 + timedelta(hours=1)))
+    assert store.readings[-1]["wialon_status"] == "erreur" and "Wialon a refusé" in tg.texts(REFERENT)[-1]
+
+
+def test_compteur_wialon_pas_touche_si_releve_non_retenu_ou_desactive(world):
+    store, tenant, vehicle, _ = world
+    vehicle.wialon_unit_id = 1001
+    reading(store, tenant, vehicle, T0 - timedelta(days=1), 168_307, None)
+    agent, tg = activated(world, reader(odometer_km=168_320.0))
+    agent.telemetry = wialon = WialonCounter(168_300, km=250)            # photo ancienne d'après le GPS
+    agent.handle(tenant, at(1, T0))
+    assert store.readings[-1]["recorded"] is False and wialon.writes == []
+    tenant.settings["rules"] = {"wialon_odometer_sync": False}
+    agent2, _ = activated(world, reader(odometer_km=168_476.0))
+    agent2.telemetry = wialon = WialonCounter(168_300)
+    agent2.handle(tenant, at(2, T0 + timedelta(hours=1)))
+    assert wialon.writes == []

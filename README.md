@@ -155,7 +155,7 @@ l'environnement (coffre de l'hébergeur ou fichier `.env` local, ignoré par git
 | `TELEGRAM_BOT_TOKEN__<SLUG>` | Facultatif, à la place de l'espace d'administration : jeton du bot du client |
 | `TELEGRAM_WEBHOOK_SECRET__<SLUG>` | Secret aléatoire vérifié à chaque appel du webhook |
 | `FILES_ROOT` | Dossier des pièces si `FILES_BACKEND=disk` (défaut `./data/pieces`) |
-| `WIALON_TOKEN__<SLUG>` | Facultatif : jeton Wialon **en lecture seule** du client (contrôles GPS, sonde, heures moteur) |
+| `WIALON_TOKEN__<SLUG>` | Facultatif : jeton Wialon du client (contrôles GPS, sonde, heures moteur) ; avec le droit de modifier les compteurs, le compteur kilométrique est recalé sur les photos du tableau de bord |
 | `SECRETS_KEY` | Clé maîtresse qui chiffre les jetons saisis dans l'espace d'administration. Ne jamais la changer |
 | `ADMIN_EMAIL`, `ADMIN_INITIAL_PASSWORD` | Premier administrateur, créé par `migrate` s'il n'existe pas |
 
@@ -175,7 +175,7 @@ client sans toucher à l'hébergement :
    `https://<service>/telegram/<client>/webhook` est branché avec un secret généré.
 3. **Paramètres** : fuseau horaire, référents et direction (identifiants Telegram), prix officiels
    du mois, échéances des documents, seuils d'écart de consommation, de prix et de délai des avances.
-4. **Wialon** : jeton en lecture seule, puis import des véhicules d'un groupe Wialon.
+4. **Wialon** : jeton (lecture, plus le droit de modifier les compteurs pour le recalage du kilométrage), puis import des véhicules d'un groupe Wialon.
 5. **Véhicules** : carburant, réservoir, consommation de référence (L/100 km et L/h), mode de
    contrôle (`km`, `heure`, `km_heure`).
 6. **Chauffeurs** : chaque chauffeur reçoit un lien d'activation `t.me/<bot>?start=<code>` à usage
