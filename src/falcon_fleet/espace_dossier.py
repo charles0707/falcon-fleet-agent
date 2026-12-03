@@ -70,17 +70,17 @@ DOSSIER = """{% extends "base" %}{% block title %}Administratif{% endblock %}{% 
 {% for p in papers %}<tr><td>{{ p.label }}</td><td>{{ p.current.number if p.current and p.current.number else '—' }}</td>
 <td>{{ p.current.expires_on.strftime('%d/%m/%Y') if p.current and p.current.expires_on else '—' }}</td>
 <td><span class="chip {{ p.level }}">{{ p.status }}</span></td>
-<td>{% if p.current and p.current.file_key %}<a class="btn" href="{{ base }}/administratif/fichier/doc/{{ p.current.id }}" target="_blank" rel="noopener">Voir</a>{% elif p.current %}<span class="chip muted">pas de copie</span>{% else %}—{% endif %}</td>
+<td>{% if p.current and p.current.file_key %}{{ viewer(base ~ '/administratif/fichier/doc/' ~ p.current.id, p.current.file_key, p.current.id, 'Voir', p.label ~ ' · ' ~ vehicle.label) }}{% elif p.current %}<span class="chip muted">pas de copie</span>{% else %}—{% endif %}</td>
 <td class="wrap-text">{% if p.old %}<details><summary>{{ p.old|length }} précédent{{ 's' if p.old|length > 1 }}</summary><ul class="plain">{% for o in p.old %}<li>{{ 'jusqu\\'au ' ~ o.expires_on.strftime('%d/%m/%Y') if o.expires_on else 'sans échéance' }} · saisi le {{ o.created_at.strftime('%d/%m/%Y') }}{% if o.file_key %} · <a href="{{ base }}/administratif/fichier/doc/{{ o.id }}" target="_blank" rel="noopener">voir</a>{% endif %}</li>{% endfor %}</ul></details>{% else %}—{% endif %}</td></tr>{% endfor %}</tbody></table></div></section>
 <section class="panel"><div class="panel-head"><h2>Autres pièces</h2><span>factures, contrats, constats, procès-verbaux…</span></div>
 {% if active %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Type</th><th>Intitulé</th><th>Note</th><th>Ajoutée par</th><th></th></tr></thead><tbody>
 {% for p in active %}<tr><td>{{ p.doc_date.strftime('%d/%m/%Y') if p.doc_date else p.created_at.strftime('%d/%m/%Y') }}</td><td>{{ kinds_labels.get(p.kind, p.kind) }}</td><td>{{ p.title }}</td><td class="wrap-text">{{ p.note or '' }}</td><td>{{ p.added_by }}</td>
-<td><div class="btns"><a class="btn" href="{{ base }}/administratif/fichier/piece/{{ p.id }}" target="_blank" rel="noopener">Voir</a>
+<td><div class="btns">{{ viewer(base ~ '/administratif/fichier/piece/' ~ p.id, p.file_key, p.id, 'Voir', p.title) }}
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/administratif/pieces/{{ p.id }}/archiver"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Archiver</button></form>{% endif %}</div></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucune autre pièce pour ce véhicule.</p>{% endif %}
 {% if archived %}<details><summary>Pièces archivées ({{ archived|length }})</summary><div class="tablewrap"><table><tbody>
 {% for p in archived %}<tr><td>{{ p.doc_date.strftime('%d/%m/%Y') if p.doc_date else p.created_at.strftime('%d/%m/%Y') }}</td><td>{{ kinds_labels.get(p.kind, p.kind) }}</td><td>{{ p.title }}</td>
-<td><div class="btns"><a class="btn" href="{{ base }}/administratif/fichier/piece/{{ p.id }}" target="_blank" rel="noopener">Voir</a>
+<td><div class="btns">{{ viewer(base ~ '/administratif/fichier/piece/' ~ p.id, p.file_key, p.id, 'Voir', p.title) }}
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/administratif/pieces/{{ p.id }}/restaurer"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Remettre</button></form>{% endif %}</div></td></tr>{% endfor %}</tbody></table></div></details>{% endif %}</section>
 {% if user.role == 'gestion' %}<section class="panel"><div class="panel-head"><h2>Ajouter une pièce</h2><span>photo ou PDF, 10 Mo au plus</span></div>
 <form method="post" action="{{ base }}/administratif/{{ vehicle.id }}" enctype="multipart/form-data" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">

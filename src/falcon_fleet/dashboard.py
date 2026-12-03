@@ -173,6 +173,7 @@ class Item:
     detail: str = ""
     expense_id: object = None  # reçu à vérifier : boutons Valider / Rejeter
     has_photo: bool = False
+    photo_key: str | None = None
     incident_id: object = None  # incident : bouton Clore
     plan_id: object = None      # entretien : bouton Fait
     document: tuple | None = None  # (véhicule, type) : saisir le nouveau document
@@ -481,7 +482,8 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
             what += f" pour {labels[e['vehicle_id']]}"
         o.queue.append(Item("warning", "À vérifier", f"{what}, envoyé par {who}",
                             (reasons + " · " if reasons else "") + f"reçu le {_expense_day(e):%d/%m/%Y}",
-                            expense_id=e["id"], has_photo=bool(e["receipt_file_key"])))
+                            expense_id=e["id"], has_photo=bool(e["receipt_file_key"]),
+                            photo_key=e["receipt_file_key"]))
 
     for i in incidents:
         when = i["occurred_at"] or i["created_at"]
