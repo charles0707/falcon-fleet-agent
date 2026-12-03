@@ -636,7 +636,11 @@ class Agent:
         if recorded and notes:
             self.notify_referents(tenant, f"{vehicle.label} : relevé de {driver.full_name} enregistré, à surveiller :"
                                           + "".join(f"\n• {a.text}" for a in notes))
-        if ex.warning_lights:
+        if ex.warning_lights and _engine_off(ex, rules):
+            # Contact mis, moteur à l'arrêt : les voyants s'allument pour le test des ampoules, pas une panne.
+            text += (" Moteur à l'arrêt : les voyants allumés au contact ne sont pas signalés. Si un voyant "
+                     "reste allumé moteur démarré, renvoie une photo moteur en marche.")
+        elif ex.warning_lights:
             lights = ", ".join(ex.warning_lights)
             self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
                                                          msg.sent_at, f"Voyants allumés : {lights}"))
@@ -786,6 +790,14 @@ def _fold(text: str) -> str:
 
 def _norm(plate: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", plate.upper())
+
+
+def _engine_off(ex: Extraction, rules) -> bool:
+    """Photo prise contact mis, moteur à l'arrêt : compte-tours à 0, ou, sans compte-tours lisible,
+    tant de voyants allumés à la fois que c'est le test des ampoules."""
+    if ex.engine_running is not None:
+        return not ex.engine_running
+    return len(ex.warning_lights) >= rules.bulb_check_min_lights
 
 
 def _fuel_text(pct, capacity) -> str:

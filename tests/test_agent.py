@@ -163,6 +163,33 @@ def test_dashboard_updates_odometer_and_flags_warning_lights(world):
     assert r["recorded"] and r["odometer_km"] == 170_264.0 and r["fuel_level_pct"] is None
 
 
+def test_voyants_moteur_a_l_arret_ne_sont_pas_signales(world):
+    # Contact mis, moteur à l'arrêt : test des ampoules, pas de panne.
+    store, tenant, vehicle, _ = world
+    agent, tg = activated(world, FakeReader(kind="tableau_de_bord", odometer_km=170_264.0, engine_running=False,
+                                            warning_lights=["huile moteur", "batterie"], amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    assert vehicle.odometer_km == 170_264.0 and not store.incidents
+    assert "Moteur à l'arrêt" in tg.texts(DRIVER_CHAT)[0] and not tg.texts(REFERENT)
+
+
+def test_beaucoup_de_voyants_sans_compte_tours_lisible_est_le_test_des_ampoules(world):
+    store, tenant, *_ = world
+    lights = ["huile", "batterie", "ABS", "airbag", "moteur", "frein à main"]
+    agent, tg = activated(world, FakeReader(kind="tableau_de_bord", odometer_km=170_264.0, warning_lights=lights,
+                                            amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    assert not store.incidents and not tg.texts(REFERENT)
+
+
+def test_voyant_moteur_en_marche_reste_signale(world):
+    store, tenant, *_ = world
+    agent, tg = activated(world, FakeReader(kind="tableau_de_bord", odometer_km=170_264.0, engine_running=True,
+                                            warning_lights=["huile moteur"], amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    assert store.incidents[0][2].kind == "panne" and "huile moteur" in tg.texts(REFERENT)[0]
+
+
 def test_releve_du_niveau_de_carburant_et_de_la_date(world):
     store, tenant, vehicle, _ = world
     vehicle.tank_capacity_l = 50
@@ -178,6 +205,12 @@ def test_releve_du_niveau_de_carburant_et_de_la_date(world):
 def test_niveau_de_carburant_lu_dans_la_reponse_du_modele():
     ex = Extraction.from_json({"kind": "tableau_de_bord", "confidence": 0.9, "summary": "", "fuel_level_pct": 137})
     assert ex.fuel_level_pct == 100
+
+
+def test_moteur_en_marche_lu_dans_la_reponse_du_modele():
+    base = {"kind": "tableau_de_bord", "confidence": 0.9, "summary": ""}
+    assert Extraction.from_json({**base, "engine_running": False}).engine_running is False
+    assert Extraction.from_json({**base, "engine_running": "oui"}).engine_running is None
     assert estimated_liters(25, 60) == 15 and estimated_liters(25, None) is None and estimated_liters(None, 60) is None
     assert Extraction.from_json({"kind": "tableau_de_bord", "confidence": 0.9, "summary": "",
                                  "fuel_level_pct": "n/a"}).fuel_level_pct is None

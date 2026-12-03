@@ -44,6 +44,9 @@ class Rules:
     gauge_consumption_gap_ratio: float = 0.40
     gauge_sensor_gap_pct: float = 20.0
     low_fuel_pct: float = 15.0
+    # Contact mis, moteur à l'arrêt, presque tous les voyants s'allument (test des ampoules) : au-delà de ce
+    # nombre de voyants, sans compte-tours lisible, on ne les traite pas comme une panne.
+    bulb_check_min_lights: int = 6
     # Bilan de consommation par km et par heure moteur, le lundi, sur les N derniers jours.
     consumption_window_days: int = 14
     consumption_min_l: float = 20.0
