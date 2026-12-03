@@ -5,9 +5,10 @@ from __future__ import annotations
 import hmac
 import logging
 from datetime import date
+from pathlib import Path
 from typing import Callable
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 
 from . import config
 from .agent import Agent
@@ -17,6 +18,8 @@ from .store import Store
 from .telegram import parse_callback, parse_update
 
 log = logging.getLogger("falcon_fleet")
+FONTS_DIR = Path(__file__).parent / "static" / "fonts"
+FONTS = {"plex-sans-400.woff2", "plex-sans-500.woff2", "plex-sans-600.woff2"}
 
 
 def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
@@ -32,6 +35,15 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
     if espace is not None:
         from .espace import build_router as espace_router
         app.include_router(espace_router(espace))
+
+    @app.get("/fonts/{name}")
+    def font(name: str) -> Response:
+        """Police de l'interface (IBM Plex Sans, licence OFL), servie par le service lui-même."""
+        if name not in FONTS:
+            raise HTTPException(status_code=404)
+        return Response((FONTS_DIR / name).read_bytes(), media_type="font/woff2",
+                        headers={"Cache-Control": "public, max-age=31536000, immutable",
+                                 "X-Content-Type-Options": "nosniff"})
 
     @app.get("/health")
     def health() -> dict:

@@ -66,7 +66,7 @@ def _tiles_origin() -> str:
 
 
 def csp() -> str:
-    return ("default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; "
+    return ("default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; "
             f"img-src 'self' data: {_tiles_origin()}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
 
 

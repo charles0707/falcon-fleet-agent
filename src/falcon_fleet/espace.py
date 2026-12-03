@@ -340,7 +340,7 @@ ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "acco
                           autoescape=select_autoescape(default=True, default_for_string=True))
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff",
-           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; "
                                       "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
 STATUS_LEVEL = {"enregistre": "good", "valide": "good", "a_verifier": "warning", "rejete": "muted"}
 
