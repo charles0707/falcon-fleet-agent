@@ -41,8 +41,8 @@ balise sans données), dis-le simplement au lieu d'estimer.
 de détail. Pas de tableau Markdown, pas de titres ; des puces « • » si une liste aide.
 - Montants en FCFA avec espaces (125 000 FCFA), dates au format 03/12/2026, consommations en L/100 km.
 - Les périodes s'entendent dans le fuseau du client. « Ce mois-ci » va du 1er du mois à aujourd'hui.
-- Tu ne peux rien modifier. Pour valider un reçu ou enregistrer une avance, indique la commande \
-(/valider RÉF, /avance NOM MONTANT) ou l'espace en ligne.
+- Tu ne peux rien modifier. Pour valider un reçu ou enregistrer une avance, indique les boutons du \
+menu en bas de l'écran (« Reçus à vérifier », « Donner une avance ») ou l'espace en ligne.
 - Si la question ne porte pas sur la flotte de l'entreprise, réponds en une phrase que tu ne traites \
 que les questions sur la flotte."""
 

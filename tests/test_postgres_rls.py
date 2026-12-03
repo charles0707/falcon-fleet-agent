@@ -298,3 +298,31 @@ def test_options_carburant_en_base(pg):
             {"code": "prix", "texte": "y"}]
         c.execute("DELETE FROM expenses WHERE id IN (%s, %s)", (only, other))
         c.execute("UPDATE vehicles SET model = NULL WHERE id = %s", (vid,))
+
+
+def test_etat_de_conversation_et_recus_a_verifier(pg):
+    import uuid
+    from datetime import datetime, timedelta, timezone
+    from falcon_fleet.models import Expense
+    admin_dsn, app_dsn = pg
+    with psycopg.connect(admin_dsn) as c:
+        tid, vid = c.execute("SELECT tenant_id, id FROM vehicles WHERE label = 'VL falcon'").fetchone()
+        other = c.execute("SELECT id FROM tenants WHERE slug = 'autre-client'").fetchone()[0]
+    store = PostgresStore(app_dsn)
+    now = datetime.now(timezone.utc)
+    store.set_chat_state(tid, 900, {"etape": "avance_montant", "chauffeur": "ab"})
+    assert store.chat_state(tid, 900, now - timedelta(minutes=15)) == {"etape": "avance_montant", "chauffeur": "ab"}
+    assert store.chat_state(tid, 900, now + timedelta(minutes=1)) is None          # trop ancien
+    assert store.chat_state(other, 900, now - timedelta(minutes=15)) is None        # cloisonné par client
+    store.set_chat_state(tid, 900, {"etape": "autre"})
+    assert store.chat_state(tid, 900, now - timedelta(minutes=15)) == {"etape": "autre"}
+    store.set_chat_state(tid, 900, None)
+    assert store.chat_state(tid, 900, now - timedelta(minutes=15)) is None
+    before, total = store.expenses_to_review(tid)
+    eid = store.add_expense(tid, Expense("carburant", vid, None, None, 15_000, liters=20, status="a_verifier",
+                                         receipt_file_key="falcon/x.jpg", vendor=f"S{uuid.uuid4().hex[:4]}"))
+    rows, total2 = store.expenses_to_review(tid, limit=50)
+    assert total2 == total + 1 and eid in [r[0] for r in rows]
+    e = dict(rows)[eid]
+    assert (e.amount_fcfa, e.liters, e.receipt_file_key) == (15_000, 20, "falcon/x.jpg")
+    assert store.expenses_to_review(other)[1] == 0

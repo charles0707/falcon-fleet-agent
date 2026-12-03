@@ -99,7 +99,7 @@ def test_lien_dalertes_dun_utilisateur_de_lespace(world):
     agent, tg = make_agent(store)
     agent.handle(tenant, msg(1, text="/start acode1", user=555))
     assert 555 in tenant.referent_chat_ids
-    assert "Bonjour Awa Koné" in tg.texts(555)[0] and "/avance" in tg.texts(555)[0]
+    assert "Bonjour Awa Koné" in tg.texts(555)[0] and "Donner une avance" in tg.texts(555)[0]
     agent.handle(tenant, msg(2, text="/start acode1", user=556))  # lien à usage unique
     assert "pas valable" in tg.texts(556)[0]
 

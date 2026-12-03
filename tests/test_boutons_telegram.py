@@ -11,14 +11,17 @@ from test_releves import T0, WialonCounter, answer, at, reader
 
 class ButtonTelegram:
     def __init__(self):
-        self.sent, self.alerts, self.answers, self.cleared = [], [], [], []
+        self.sent, self.alerts, self.answers, self.cleared, self.menus = [], [], [], [], []
 
     def send_message(self, chat_id, text):
         self.sent.append((chat_id, text))
         return {}
 
-    def send_alert(self, chat_id, text, buttons=None, photo=None):
-        self.alerts.append((chat_id, text, buttons, photo))
+    def send_alert(self, chat_id, text, buttons=None, photo=None, menu=None):
+        if buttons or photo:
+            self.alerts.append((chat_id, text, buttons, photo))
+        else:
+            self.menus.append((chat_id, menu))
         self.sent.append((chat_id, text))
         return {}
 
@@ -117,7 +120,7 @@ def test_changement_de_vehicule_confirme_par_bouton(world):
     agent, tg = buttons_agent(world, reader(odometer_km=23_476.0, plate_seen=None, fuel_level_pct=40))
     agent.handle(tenant, at(1, T0))
     agent.handle(tenant, answer(2, "Oui"))
-    [(_, text, buttons, photo)] = tg.alerts
+    [(_, text, buttons, photo)] = [a for a in tg.alerts if a[0] == REFERENT]
     assert "DOKKER → AA-193" in text and photo is not None
     agent.handle_callback(tenant, press(buttons[0][1]))
     assert driver.vehicle_id == gwm.id and gwm.odometer_km == 23_476
@@ -131,7 +134,7 @@ def test_changement_de_vehicule_refuse_par_bouton(world):
     agent, tg = buttons_agent(world, reader(odometer_km=23_476.0, plate_seen=None, fuel_level_pct=40))
     agent.handle(tenant, at(1, T0))
     agent.handle(tenant, answer(2, "Oui"))
-    agent.handle_callback(tenant, press(tg.alerts[0][2][1][1]))
+    agent.handle_callback(tenant, press(tg.alerts[-1][2][1][1]))
     assert driver.vehicle_id == vehicle.id and store.readings[-1]["change_status"] == "refuse"
     assert "n'a pas confirmé votre passage" in tg.texts(DRIVER_CHAT)[-1]
 

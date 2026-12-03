@@ -51,6 +51,8 @@ class Rules:
     fuel_gauge_photos_required: bool = False
     monthly_consumption_review: bool = False
     model_gap_ratio: float = 0.20
+    # Montants proposés en boutons quand le référent donne une avance depuis Telegram (FCFA).
+    advance_amounts_fcfa: tuple[int, ...] = (10_000, 20_000, 30_000, 50_000)
     # Contact mis, moteur à l'arrêt, presque tous les voyants s'allument (test des ampoules) : au-delà de ce
     # nombre de voyants, sans compte-tours lisible, on ne les traite pas comme une panne.
     bulb_check_min_lights: int = 6
@@ -104,6 +106,11 @@ class Rules:
                 continue
             if key == "document_alert_days":
                 raw = tuple(sorted({int(d) for d in raw}, reverse=True))
+            elif key == "advance_amounts_fcfa":
+                try:
+                    raw = tuple(sorted({int(a) for a in raw if int(a) > 0}))[:8] or cls.advance_amounts_fcfa
+                except (TypeError, ValueError):
+                    continue
             elif key in ("driver_contact_start", "driver_contact_end") and isinstance(raw, str):
                 raw = time.fromisoformat(raw)
             elif isinstance(getattr(cls, key, None), (int, float)) and not isinstance(getattr(cls, key), bool):

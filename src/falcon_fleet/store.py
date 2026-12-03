@@ -62,6 +62,9 @@ class Store(Protocol):
                                vendor: str | None, spent_on: date | None) -> date | None: ...
     def find_expense(self, tenant_id: UUID, ref: str) -> tuple[UUID, Expense] | None: ...
     def set_expense_status(self, tenant_id: UUID, expense_id: UUID, status: str) -> bool: ...
+    def expenses_to_review(self, tenant_id: UUID, limit: int = 10) -> tuple[list[tuple[UUID, Expense]], int]: ...
+    def chat_state(self, tenant_id: UUID, chat_id: int, since: datetime) -> dict | None: ...
+    def set_chat_state(self, tenant_id: UUID, chat_id: int, state: dict | None) -> None: ...
     def add_advance(self, tenant_id: UUID, driver_id: UUID, amount_fcfa: float, given_on: date,
                     method: str, given_by: int | None) -> UUID: ...
     def advances(self, tenant_id: UUID, driver_id: UUID | None = None) -> list[Advance]: ...
@@ -471,6 +474,35 @@ class PostgresStore:
                                     f(r["amount_fcfa"]), f(r["liters"]), status=r["status"],
                                     anomalies=r["anomalies"] or [])
 
+    def expenses_to_review(self, tenant_id, limit=10):
+        """Reçus « à vérifier », les plus anciens d'abord (au plus « limit »), et leur nombre total."""
+        with self._tx(tenant_id) as c:
+            total = c.execute("SELECT count(*) AS n FROM expenses WHERE status = 'a_verifier'").fetchone()["n"]
+            rows = c.execute("""SELECT * FROM expenses WHERE status = 'a_verifier' ORDER BY created_at
+                                LIMIT %s""", (limit,)).fetchall()
+        f = lambda x: float(x) if x is not None else None  # noqa: E731
+        return [(r["id"], Expense(r["category"], r["vehicle_id"], r["driver_id"], r["spent_on"], f(r["amount_fcfa"]),
+                                  f(r["liters"]), vendor=r["vendor"], receipt_file_key=r["receipt_file_key"],
+                                  status=r["status"], anomalies=r["anomalies"] or []))
+                for r in rows], total
+
+    def chat_state(self, tenant_id, chat_id, since):
+        """Étape en cours d'une conversation menée par boutons, si elle date d'après « since »."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("SELECT state FROM chat_states WHERE chat_id = %s AND updated_at >= %s",
+                            (chat_id, since)).fetchone()
+        return row["state"] if row else None
+
+    def set_chat_state(self, tenant_id, chat_id, state):
+        with self._tx(tenant_id) as c:
+            if state is None:
+                c.execute("DELETE FROM chat_states WHERE chat_id = %s", (chat_id,))
+            else:
+                c.execute("""INSERT INTO chat_states (tenant_id, chat_id, state) VALUES (%s, %s, %s)
+                             ON CONFLICT (tenant_id, chat_id) DO UPDATE SET state = EXCLUDED.state,
+                                                                          updated_at = now()""",
+                          (tenant_id, chat_id, json.dumps(state)))
+
     def set_expense_status(self, tenant_id, expense_id, status):
         """Décision du référent : seul un reçu encore « à vérifier » peut être tranché."""
         with self._tx(tenant_id) as c:
@@ -565,6 +597,7 @@ class MemoryStore:
         self.contact_codes: dict[tuple[UUID, str], dict] = {}
         self.ai_usage: list[dict] = []
         self.readings: list[dict] = []
+        self.chat_states: dict[tuple[UUID, int], tuple[dict, datetime]] = {}
 
     # Aides de construction pour les tests
     def add_tenant(self, slug: str, name: str, settings: dict | None = None) -> Tenant:
@@ -827,6 +860,20 @@ class MemoryStore:
             return None
         found = [(eid, e) for eid, e in self._expenses(tenant_id) if str(eid).startswith(ref)]
         return found[0] if len(found) == 1 else None
+
+    def expenses_to_review(self, tenant_id, limit=10):
+        rows = [(eid, e) for eid, e in self._expenses(tenant_id) if e.status == "a_verifier"]
+        return rows[:limit], len(rows)
+
+    def chat_state(self, tenant_id, chat_id, since):
+        found = self.chat_states.get((tenant_id, chat_id))
+        return found[0] if found and found[1] >= since else None
+
+    def set_chat_state(self, tenant_id, chat_id, state):
+        if state is None:
+            self.chat_states.pop((tenant_id, chat_id), None)
+        else:
+            self.chat_states[(tenant_id, chat_id)] = (state, datetime.now(timezone.utc))
 
     def set_expense_status(self, tenant_id, expense_id, status):
         for eid, e in self._expenses(tenant_id):

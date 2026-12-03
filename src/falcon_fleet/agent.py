@@ -13,7 +13,7 @@ import re
 import unicodedata
 import uuid
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Protocol
 
 from . import changement_vehicule, compteur_wialon, config, releves
@@ -59,18 +59,25 @@ HELP = (
     "• la photo du tableau de bord (compteur et jauge visibles) avant et après chaque plein ;\n"
     "• tout incident (panne, accident, amende), avec une photo et le lieu ;\n"
     "• la photo d'un document renouvelé (assurance, visite technique…).\n\n"
-    "Commandes : /echeances pour voir les échéances de votre véhicule, /solde pour vos avances "
-    "carburant, /aide pour ce message."
+    "Utilisez les boutons en bas de l'écran : « Mes échéances » pour les échéances de votre véhicule, "
+    "« Mon solde » pour vos avances carburant, « Aide » pour ce message."
 )
 
 REFERENT_HELP = (
-    "Commandes du référent :\n"
-    "• /avance NOM MONTANT [especes|mobile] : enregistrer une avance carburant remise à un chauffeur ;\n"
-    "• /solde : avances reçues, justifiées et restant à justifier, par chauffeur ;\n"
-    "• /valider RÉF ou /rejeter RÉF : traiter un reçu mis à vérifier (ou les boutons sous l'alerte).\n\n"
+    "Utilisez les boutons en bas de l'écran :\n"
+    "• « Donner une avance » : enregistrer en quelques appuis une avance carburant remise à un chauffeur ;\n"
+    "• « Soldes des avances » : avances reçues, justifiées et restant à justifier, par chauffeur ;\n"
+    "• « Reçus à vérifier » : les reçus en attente, avec la photo et les boutons Valider / Rejeter.\n"
+    "Les alertes qui demandent une décision arrivent avec leurs boutons.\n\n"
     "Vous pouvez aussi poser vos questions sur la flotte en écrivant simplement, par exemple : "
     "« où est le DOKKER ? », « combien de carburant ce mois-ci ? », « quels documents expirent bientôt ? »."
 )
+REFERENT_MENU = [["💰 Donner une avance", "📊 Soldes des avances"], ["🧾 Reçus à vérifier", "❓ Aide"]]
+DRIVER_MENU = [["📅 Mes échéances", "💰 Mon solde"], ["❓ Aide"]]
+MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "recus a verifier": "a_verifier",
+                "aide": "aide", "mes echeances": "echeances", "mon solde": "solde"}
+DRIVER_BUTTONS = ("vq", "aq")   # réponses Oui / Non du chauffeur
+ADVANCE_STATE_MINUTES = 15   # « Autre montant » : le montant tapé doit suivre dans ce délai
 METHODS = {"especes": "especes", "espèces": "especes", "cash": "especes", "mobile": "mobile_money",
            "wave": "mobile_money", "om": "mobile_money", "orange": "mobile_money", "momo": "mobile_money",
            "mtn": "mobile_money", "moov": "mobile_money"}
@@ -114,67 +121,92 @@ class Agent:
 
     # -- envoi ------------------------------------------------------------------------------------
 
-    def reply(self, tenant: Tenant, chat_id: int, text: str, driver: Driver | None = None) -> None:
-        self.messenger.send_message(chat_id, text)
+    @property
+    def has_buttons(self) -> bool:
+        """La messagerie sait poser des boutons : pas besoin de faire taper des commandes."""
+        return hasattr(self.messenger, "send_alert")
+
+    def reply(self, tenant: Tenant, chat_id: int, text: str, driver: Driver | None = None,
+              menu: list[list[str]] | None = None, buttons: list | None = None) -> None:
+        """Message simple ; « menu » : boutons permanents en bas de l'écran ; « buttons » : boutons sous le
+        message (ligne de (libellé, code) ou plusieurs lignes)."""
+        send_alert = getattr(self.messenger, "send_alert", None)
+        if send_alert and (menu or buttons):
+            send_alert(chat_id, text, buttons, None, menu=menu)
+        else:
+            self.messenger.send_message(chat_id, text)
         self.store.record_message(tenant.id, channel=self.channel, direction="out", chat_id=chat_id,
                                   external_id=None, body=text, driver_id=driver.id if driver else None)
 
     def notify_referents(self, tenant: Tenant, text: str, actions: list[tuple[str, str]] | None = None,
                          photo_key: str | None = None) -> None:
         """Prévient les référents. « actions » : boutons (libellé, code) sous le message, pour traiter
-        l'alerte depuis Telegram ; « photo_key » : la photo du chauffeur est jointe."""
+        l'alerte depuis Telegram ; « photo_key » : la photo du chauffeur est jointe. Sans bouton, le
+        message rappelle le menu du référent."""
+        for chat_id in tenant.referent_chat_ids:
+            self._alert(tenant, chat_id, text, actions, photo_key)
+
+    def _alert(self, tenant: Tenant, chat_id: int, text: str, actions=None, photo_key: str | None = None) -> None:
         send_alert = getattr(self.messenger, "send_alert", None)
         if not send_alert or not (actions or photo_key):
-            for chat_id in tenant.referent_chat_ids:
-                self.reply(tenant, chat_id, text)
-            return
+            return self.reply(tenant, chat_id, text, menu=REFERENT_MENU)
         photo = None
         if photo_key:
             try:
                 photo = self.files.load(tenant.slug, photo_key)
             except Exception:
                 log.exception("Photo %s non jointe à l'alerte", photo_key)
-        for chat_id in tenant.referent_chat_ids:
-            try:
-                send_alert(chat_id, text, actions, photo)
-            except Exception:
-                # Photo refusée par Telegram, par exemple : l'alerte part quand même, sans la photo.
-                log.exception("Alerte avec boutons non envoyée, envoi du texte seul")
-                send_alert(chat_id, text, actions, None)
-            self.store.record_message(tenant.id, channel=self.channel, direction="out", chat_id=chat_id,
-                                      external_id=None, body=text, driver_id=None)
+        try:
+            send_alert(chat_id, text, actions, photo)
+        except Exception:
+            # Photo refusée par Telegram, par exemple : l'alerte part quand même, sans la photo.
+            log.exception("Alerte avec boutons non envoyée, envoi du texte seul")
+            send_alert(chat_id, text, actions, None)
+        self.store.record_message(tenant.id, channel=self.channel, direction="out", chat_id=chat_id,
+                                  external_id=None, body=text, driver_id=None)
 
     # -- boutons sous les alertes ------------------------------------------------------------------
 
     def handle_callback(self, tenant: Tenant, cb: IncomingCallback) -> None:
-        """Appui du référent sur « Valider », « Ignorer »… sous une alerte : même effet que dans la
-        rubrique Alertes de l'espace client. Seuls les référents du client peuvent agir."""
+        """Appui sur un bouton sous un message du bot. Référent : traiter une alerte (même effet que la
+        rubrique Alertes de l'espace client) ou donner une avance ; seuls les référents du client peuvent
+        agir. Chauffeur : répondre Oui / Non à une question qui lui est posée."""
         answer = getattr(self.messenger, "answer_callback", None)
-        if cb.chat_id not in tenant.referent_chat_ids or cb.user_id != cb.chat_id:
+        kind, _, rest = cb.data.partition(":")
+        driver = self.store.find_driver_by_telegram(tenant.id, cb.user_id) if kind in DRIVER_BUTTONS else None
+        referent = cb.chat_id in tenant.referent_chat_ids and cb.user_id == cb.chat_id
+        if not (referent or (driver and driver.telegram_chat_id == cb.chat_id)):
             if answer:
-                answer(cb.callback_id, "Seul un référent flotte de ce client peut traiter cette alerte.")
+                answer(cb.callback_id, "Seul un référent flotte de ce client peut traiter cette alerte."
+                       if kind not in DRIVER_BUTTONS else "Cette question ne vous est pas adressée.")
             return
+        failed = False
         try:
-            kind, verb, ref = cb.data.split(":", 2)
-            outcome = self._act(tenant, cb.chat_id, kind, verb, ref)
+            verb, _, ref = rest.partition(":")
+            outcome = (self._driver_answer(tenant, driver, cb.chat_id, kind, verb, ref) if kind in DRIVER_BUTTONS
+                       else self._act(tenant, cb.chat_id, kind, verb, ref, cb.message_id))
         except Exception:
             log.exception("Bouton %s non traité (%s)", cb.data, tenant.slug)
-            outcome = "Je n'ai pas pu traiter cette alerte. Réessayez ou passez par l'espace client."
+            outcome, failed = "Je n'ai pas pu traiter cette demande. Réessayez dans un instant.", True
         if answer:
             try:
-                answer(cb.callback_id, outcome)
+                answer(cb.callback_id, outcome or "")
             except Exception:
                 log.exception("Réponse au bouton non envoyée")
         clear = getattr(self.messenger, "clear_buttons", None)
-        if clear and cb.message_id and not outcome.startswith("Je n'ai pas pu"):
+        if clear and cb.message_id and not failed:
             try:
                 clear(cb.chat_id, cb.message_id)
             except Exception:
                 log.exception("Boutons non retirés")
-        self.reply(tenant, cb.chat_id, outcome)
+        if outcome:
+            self.reply(tenant, cb.chat_id, outcome, driver if kind in DRIVER_BUTTONS else None,
+                       menu=None if kind in DRIVER_BUTTONS else REFERENT_MENU)
 
-    def _act(self, tenant, chat_id, kind: str, verb: str, ref: str) -> str:
+    def _act(self, tenant, chat_id, kind: str, verb: str, ref: str, message_id: int | None = None) -> str | None:
         actor = f"referent:{chat_id}"
+        if kind == "av":
+            return self._advance_step(tenant, chat_id, verb, ref, message_id)
         if kind == "dep" and verb in ("v", "r"):
             return self._review(tenant, chat_id, ref, verb == "v", quiet=True)
         reading_id = uuid.UUID(hex=ref)
@@ -191,6 +223,121 @@ class Agent:
             return changement_vehicule.MESSAGES[changement_vehicule.refuse(self.store, tenant, reading_id, actor,
                                                                            notify)]
         raise ValueError(f"Bouton inconnu : {kind}:{verb}")
+
+    def _driver_answer(self, tenant, driver, chat_id, kind: str, verb: str, ref: str) -> str | None:
+        """Oui / Non du chauffeur : changement de véhicule (vq) ou avance reçue (aq)."""
+        yes = verb == "o"
+        if kind == "vq":
+            change = self.store.pending_vehicle_change(
+                tenant.id, driver.id, datetime.now(timezone.utc) - timedelta(hours=tenant.rules.vehicle_change_answer_hours))
+            if not change or change["id"].hex != ref:
+                return "Cette question a déjà reçu une réponse ou n'est plus d'actualité."
+            self._answer_vehicle_change(tenant, driver, chat_id, change, yes)
+            return None
+        advance = next((a for a in self.store.advances(tenant.id, driver.id)
+                        if a.id.hex == ref and a.status == "en_attente"), None)
+        if advance is None:
+            return "Vous avez déjà répondu pour cette avance."
+        self._confirm_advance(tenant, driver, chat_id, advance, yes)
+        return None
+
+    # -- avance carburant donnée par boutons ------------------------------------------------------------
+
+    def _advance_start(self, tenant, chat_id) -> None:
+        drivers = self.store.list_drivers(tenant.id)
+        if not drivers:
+            return self.reply(tenant, chat_id, "Aucun chauffeur n'est enregistré.", menu=REFERENT_MENU)
+        self.store.set_chat_state(tenant.id, chat_id, None)
+        rows = [[(d.full_name, f"av:d:{d.id.hex}") for d in drivers[i:i + 2]] for i in range(0, len(drivers), 2)]
+        rows.append([("Annuler", "av:x:")])
+        self.reply(tenant, chat_id, "À quel chauffeur remettez-vous l'avance carburant ?", buttons=rows)
+
+    def _advance_driver(self, tenant, ref: str):
+        return next((d for d in self.store.list_drivers(tenant.id) if d.id.hex == ref), None)
+
+    def _advance_amounts(self, tenant, chat_id, driver) -> None:
+        amounts = tenant.rules.advance_amounts_fcfa
+        rows = [[(fcfa(a), f"av:m:{driver.id.hex}:{a}") for a in amounts[i:i + 2]] for i in range(0, len(amounts), 2)]
+        rows.append([("Autre montant", f"av:a:{driver.id.hex}"), ("Annuler", "av:x:")])
+        self.reply(tenant, chat_id, f"Quel montant remettez-vous à {driver.full_name} ?", buttons=rows)
+
+    def _advance_method(self, tenant, chat_id, driver, amount: int) -> None:
+        key = f"{driver.id.hex}:{amount}"
+        self.reply(tenant, chat_id, f"Avance de {fcfa(amount)} à {driver.full_name}. Comment l'avez-vous remise ?",
+                   buttons=[[("💵 En espèces", f"av:e:{key}"), ("📱 Par Mobile Money", f"av:w:{key}")],
+                            [("Annuler", "av:x:")]])
+
+    def _advance_step(self, tenant, chat_id, verb: str, ref: str, message_id) -> str | None:
+        if verb == "x":
+            self.store.set_chat_state(tenant.id, chat_id, None)
+            return "Avance annulée : rien n'a été enregistré."
+        driver_ref, _, amount = ref.partition(":")
+        driver = self._advance_driver(tenant, driver_ref)
+        if driver is None:
+            return "Ce chauffeur n'est plus actif : rien n'a été enregistré."
+        if verb == "d":
+            return self._advance_amounts(tenant, chat_id, driver)
+        if verb == "a":
+            self.store.set_chat_state(tenant.id, chat_id, {"etape": "avance_montant", "chauffeur": driver.id.hex})
+            return self.reply(tenant, chat_id, f"Écrivez le montant remis à {driver.full_name}, en FCFA "
+                                               "(par exemple 35000).")
+        if verb == "m":
+            return self._advance_method(tenant, chat_id, driver, int(amount))
+        if verb in ("e", "w"):
+            # Un seul enregistrement par message, même si le bouton est touché deux fois.
+            if message_id and self.store.record_message(tenant.id, channel=self.channel, direction="in",
+                                                        chat_id=chat_id, external_id=f"avance:{message_id}",
+                                                        body=f"avance {amount}") is None:
+                return "Cette avance est déjà enregistrée."
+            today = datetime.now(tenant.tz).date()
+            self._give_advance(tenant, chat_id, driver, int(amount), "especes" if verb == "e" else "mobile_money",
+                               today)
+            return None
+        raise ValueError(f"Étape d'avance inconnue : {verb}")
+
+    def _typed_amount(self, tenant, msg, text: str) -> bool:
+        """Montant tapé après « Autre montant ». True si le message a été pris en charge."""
+        state = self.store.chat_state(tenant.id, msg.chat_id,
+                                      datetime.now(timezone.utc) - timedelta(minutes=ADVANCE_STATE_MINUTES))
+        if not state or state.get("etape") != "avance_montant":
+            return False
+        self.store.set_chat_state(tenant.id, msg.chat_id, None)
+        m = re.fullmatch(r"(\d[\d .]*)\s*(?:f|fcfa|francs?)?", text.strip(), flags=re.IGNORECASE)
+        if not m:
+            return False   # autre message : l'avance en cours est abandonnée
+        amount = int(re.sub(r"\D", "", m[1]))
+        driver = self._advance_driver(tenant, state.get("chauffeur", ""))
+        if driver is None:
+            self.reply(tenant, msg.chat_id, "Ce chauffeur n'est plus actif : rien n'a été enregistré.",
+                       menu=REFERENT_MENU)
+        elif not 0 < amount <= 10_000_000:
+            self.store.set_chat_state(tenant.id, msg.chat_id, state)
+            self.reply(tenant, msg.chat_id, "Ce montant n'est pas valable. Écrivez-le en chiffres, par exemple 35000.")
+        else:
+            self._advance_method(tenant, msg.chat_id, driver, amount)
+        return True
+
+    def _pending_receipts(self, tenant, chat_id) -> None:
+        rows, total = self.store.expenses_to_review(tenant.id)
+        if not rows:
+            return self.reply(tenant, chat_id, "Aucun reçu à vérifier.", menu=REFERENT_MENU)
+        names = {d.id: d.full_name for d in self.store.list_drivers(tenant.id, with_inactive=True)}
+        labels = {v.id: v.label for v in self.store.list_vehicles(tenant.id)}
+        head = f"{total} reçu{'s' if total > 1 else ''} à vérifier"
+        self.reply(tenant, chat_id, head + (f", voici les {len(rows)} plus anciens :" if total > len(rows) else " :"),
+                   menu=REFERENT_MENU)
+        for expense_id, e in rows:
+            ref = expense_ref(expense_id)
+            details = ", ".join(x for x in (fcfa(e.amount_fcfa) if e.amount_fcfa is not None else None,
+                                            f"{num(e.liters)} L" if e.liters else None,
+                                            f"le {e.spent_on:%d/%m/%Y}" if e.spent_on else None) if x)
+            who = names.get(e.driver_id, "chauffeur inconnu")
+            veh = labels.get(e.vehicle_id, "sans véhicule")
+            lines = [f"Reçu {e.category} de {who} ({veh}) : {details or 'montant illisible'}."]
+            lines += [f"• {ANOMALY_TITLES.get(a.get('code'), a.get('code'))} : {a.get('texte')}"
+                      for a in e.anomalies if a.get("texte")]
+            self._alert(tenant, chat_id, "\n".join(lines), [("✅ Valider", f"dep:v:{ref}"), ("❌ Rejeter", f"dep:r:{ref}")],
+                        e.receipt_file_key)
 
     # -- point d'entrée ---------------------------------------------------------------------------
 
@@ -221,8 +368,20 @@ class Agent:
             return self._start(tenant, msg, text.removeprefix("/start").strip())
 
         command = text.split()[0].lower() if text else ""
-        if msg.chat_id in tenant.referent_chat_ids and command in ("/avance", "/solde", "/valider", "/rejeter", "/referent"):
-            return self._referent_command(tenant, msg, command, text, today)
+        choice = MENU_CHOICES.get(_fold(re.sub(r"^\W+", "", text))) if 0 < len(text) < 40 else None
+        if msg.chat_id in tenant.referent_chat_ids:
+            if text and self._typed_amount(tenant, msg, text):
+                return
+            if choice == "avance":
+                return self._advance_start(tenant, msg.chat_id)
+            if choice == "soldes":
+                return self._all_balances(tenant, msg.chat_id)
+            if choice == "a_verifier":
+                return self._pending_receipts(tenant, msg.chat_id)
+            if choice == "aide" and driver is None:
+                return self.reply(tenant, msg.chat_id, REFERENT_HELP, menu=REFERENT_MENU)
+            if command in ("/avance", "/solde", "/valider", "/rejeter", "/referent"):
+                return self._referent_command(tenant, msg, command, text, today)
 
         manager = msg.chat_id in tenant.referent_chat_ids or msg.chat_id in tenant.direction_chat_ids
         if manager and self.assistant is not None and text:
@@ -239,7 +398,7 @@ class Agent:
             # Référent sans compte chauffeur : il est reconnu, on lui rappelle ses commandes.
             return self.reply(tenant, msg.chat_id,
                               f"Bonjour. Vous êtes enregistré comme référent flotte de {tenant.name} : "
-                              "vous recevez les alertes et les reçus à vérifier.\n\n" + REFERENT_HELP)
+                              "vous recevez les alertes et les reçus à vérifier.\n\n" + REFERENT_HELP, menu=REFERENT_MENU)
 
         if driver is None:
             return self.reply(tenant, msg.chat_id,
@@ -247,11 +406,11 @@ class Agent:
                               "d'activation au référent flotte, puis ouvrez-le.\n\n"
                               f"Votre identifiant Telegram : {msg.user_id}")
 
-        if text.lower() in ("/aide", "/help", "aide"):
-            return self.reply(tenant, msg.chat_id, HELP, driver)
-        if text.lower().startswith("/echeances"):
+        if text.lower() in ("/aide", "/help", "aide") or choice == "aide":
+            return self.reply(tenant, msg.chat_id, HELP, driver, menu=DRIVER_MENU)
+        if text.lower().startswith("/echeances") or choice == "echeances":
             return self._deadlines(tenant, driver, msg.chat_id, today)
-        if command == "/solde":
+        if command == "/solde" or choice == "solde":
             return self._driver_balance(tenant, driver, msg.chat_id)
         answer = re.fullmatch(r"(oui|non)\W*(\d[\d .]*)?\W*", text.lower())
         if answer:
@@ -279,7 +438,8 @@ class Agent:
     def _start(self, tenant: Tenant, msg: IncomingMessage, code: str) -> None:
         known = self.store.find_driver_by_telegram(tenant.id, msg.user_id)
         if known:
-            return self.reply(tenant, msg.chat_id, f"Bonjour {known.full_name}, vous êtes déjà inscrit.\n\n{HELP}", known)
+            return self.reply(tenant, msg.chat_id, f"Bonjour {known.full_name}, vous êtes déjà inscrit.\n\n{HELP}", known,
+                              menu=DRIVER_MENU)
         driver = self.store.link_driver(tenant.id, code, msg.user_id, msg.chat_id) if code else None
         contact = self.store.link_contact(tenant.id, code, msg.chat_id) if code and driver is None else None
         if contact:
@@ -288,7 +448,8 @@ class Agent:
                              {"telegram_chat_id": msg.chat_id, "role": contact["role"]})
             if contact["role"] == "gestion":
                 return self.reply(tenant, msg.chat_id, f"Bonjour {contact['full_name']}. Vous recevrez ici les "
-                                  f"alertes de la flotte {tenant.name} et les reçus à vérifier.\n\n" + REFERENT_HELP)
+                                  f"alertes de la flotte {tenant.name} et les reçus à vérifier.\n\n" + REFERENT_HELP,
+                                  menu=REFERENT_MENU)
             return self.reply(tenant, msg.chat_id, f"Bonjour {contact['full_name']}. Vous recevrez ici les alertes "
                               f"importantes de la flotte {tenant.name} (documents à moins de 7 jours ou expirés).")
         if driver is None:
@@ -298,7 +459,7 @@ class Agent:
                          {"telegram_user_id": msg.user_id})
         vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
         veh = f" Véhicule affecté : {vehicle.label}." if vehicle else " Aucun véhicule ne vous est affecté pour l'instant."
-        self.reply(tenant, msg.chat_id, f"Bienvenue {driver.full_name}.{veh}\n\n{HELP}", driver)
+        self.reply(tenant, msg.chat_id, f"Bienvenue {driver.full_name}.{veh}\n\n{HELP}", driver, menu=DRIVER_MENU)
         self.notify_referents(tenant, f"{driver.full_name} a activé l'assistant flotte sur Telegram.")
 
     def _deadlines(self, tenant: Tenant, driver: Driver, chat_id: int, today: date) -> None:
@@ -465,7 +626,8 @@ class Agent:
             anomalies = [Anomaly("doublon", "reçu envoyé deux fois en même temps"), *anomalies]
             status, expense_id = save(anomalies)
         ref = expense_ref(expense_id)
-        review = f"Pour trancher : /valider {ref} ou /rejeter {ref}"
+        review = ("Validez ou rejetez avec les boutons ci-dessous." if self.has_buttons
+                  else f"Pour trancher : /valider {ref} ou /rejeter {ref}")
         buttons = {"actions": [("✅ Valider", f"dep:v:{ref}"), ("❌ Rejeter", f"dep:r:{ref}")], "photo_key": key}
         self.store.audit(tenant.id, "agent", "depense_creee", "expense", expense_id,
                          {"status": status, "anomalies": [a.code for a in anomalies]})
@@ -647,6 +809,10 @@ class Agent:
         driver = matches[0]
         if amount <= 0:
             return self.reply(tenant, chat_id, "Le montant doit être positif.")
+        self._give_advance(tenant, chat_id, driver, amount, method, today)
+
+    def _give_advance(self, tenant, chat_id, driver, amount: int, method: str, today) -> None:
+        """Enregistre l'avance remise par le référent et demande au chauffeur d'en confirmer la réception."""
         advance_id = self.store.add_advance(tenant.id, driver.id, amount, today, method, chat_id)
         self.store.audit(tenant.id, "referent", "avance_creee", "fuel_advance", advance_id,
                          {"montant": amount, "mode": method})
@@ -654,9 +820,10 @@ class Agent:
         text = f"Avance de {fcfa(amount)} {how} enregistrée pour {driver.full_name}.".replace("  ", " ")
         if driver.telegram_chat_id:
             try:
-                self.reply(tenant, driver.telegram_chat_id,
-                           f"Le référent a enregistré une avance carburant de {fcfa(amount)} {how} le "
-                           f"{today:%d/%m/%Y}. L'avez-vous bien reçue ? Répondez OUI ou NON.".replace("  ", " "), driver)
+                ask = f"Le référent a enregistré une avance carburant de {fcfa(amount)} {how} le {today:%d/%m/%Y}. " \
+                      "L'avez-vous bien reçue ?" + ("" if self.has_buttons else " Répondez OUI ou NON.")
+                self.reply(tenant, driver.telegram_chat_id, ask.replace("  ", " "), driver,
+                           buttons=[("✅ Oui, reçue", f"aq:o:{advance_id.hex}"), ("❌ Non", f"aq:n:{advance_id.hex}")])
                 text += " Je lui demande de confirmer la réception."
             except Exception:
                 # L'avance est enregistrée : ne pas inviter le référent à la ressaisir.
@@ -665,7 +832,7 @@ class Agent:
                          "enregistrée, ne la ressaisissez pas.")
         else:
             text += " Ce chauffeur n'a pas encore activé l'assistant : il ne peut pas confirmer."
-        self.reply(tenant, chat_id, text)
+        self.reply(tenant, chat_id, text, menu=REFERENT_MENU)
 
     def _all_balances(self, tenant, chat_id) -> None:
         lines = []
@@ -678,8 +845,8 @@ class Agent:
                 line += f" (depuis le {b.open_items[0][0].given_on:%d/%m/%Y})"
             lines.append(line)
         if not lines:
-            return self.reply(tenant, chat_id, "Aucune avance carburant en cours.")
-        self.reply(tenant, chat_id, "Avances carburant :\n" + "\n".join(lines))
+            return self.reply(tenant, chat_id, "Aucune avance carburant en cours.", menu=REFERENT_MENU)
+        self.reply(tenant, chat_id, "Avances carburant :\n" + "\n".join(lines), menu=REFERENT_MENU)
 
     def _review(self, tenant, chat_id, ref, accept: bool, quiet: bool = False) -> str | None:
         """/valider, /rejeter ou bouton sous l'alerte. « quiet » : le texte du résultat est rendu au lieu
@@ -727,7 +894,8 @@ class Agent:
             known = (f"à {vehicle.label} ({num(float(vehicle.odometer_km))} km)" if vehicle and vehicle.odometer_km
                      else f"à {vehicle.label}" if vehicle else "au véhicule qui vous est affecté")
             text = (f"Ce compteur ({num(ex.odometer_km)} km) ne correspond pas {known}, mais à {candidate.label} "
-                    f"({num(reference)} km). Avez-vous changé de véhicule ? Répondez OUI ou NON.")
+                    f"({num(reference)} km). Avez-vous changé de véhicule ?"
+                    + ("" if self.has_buttons else " Répondez OUI ou NON."))
         elif jump:
             text = (f"Ce relevé ({num(ex.odometer_km)} km) est très au-dessus du dernier connu pour {vehicle.label} "
                     f"({num(float(vehicle.odometer_km))} km). Je le transmets au référent pour vérification.")
@@ -805,7 +973,8 @@ class Agent:
             text += f" Voyant(s) allumé(s) : {lights}. Le référent est prévenu."
             self.notify_referents(tenant, f"{driver.full_name} ({vehicle.label if vehicle else 'sans véhicule'}) : "
                                           f"voyant(s) allumé(s) — {lights}.")
-        self.reply(tenant, msg.chat_id, text, driver)
+        question = [("Oui", f"vq:o:{reading_id.hex}"), ("Non", f"vq:n:{reading_id.hex}")] if change else None
+        self.reply(tenant, msg.chat_id, text, driver, buttons=question)
 
     def _wialon_km(self, vehicle) -> float | None:
         """Compteur Wialon du véhicule, None s'il n'est pas lisible."""
@@ -1024,7 +1193,8 @@ class Agent:
                 self.store.audit(tenant.id, "agent", "controle_jauge", "expense", fill["id"], {"texte": a.text})
                 ref = expense_ref(fill["id"])
                 out.append(Anomaly(a.code, f"reçu {ref} : {a.text}"
-                                   + (f". Reçu repassé à vérifier : /valider {ref} ou /rejeter {ref}"
+                                   + ((". Reçu repassé à vérifier (menu « Reçus à vérifier »)" if self.has_buttons
+                                       else f". Reçu repassé à vérifier : /valider {ref} ou /rejeter {ref}")
                                       if status == "a_verifier" else "")))
         if with_fuel and with_fuel[-1]["odometer_km"] is not None:
             prev = with_fuel[-1]
