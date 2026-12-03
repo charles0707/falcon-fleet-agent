@@ -256,6 +256,11 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
 <td class="num">{% if c.gap is not none %}<span class="chip {{ 'critical' if c.over else 'good' }}">{{ '⚠ ' if c.over }}{{ '+' if c.gap >= 0 }}{{ (c.gap * 100)|round|int }} %</span>{% else %}—{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucun plein de carburant en {{ o.month.label }}.</p>{% endif %}
 <p class="note">Il faut au moins deux pleins portant le compteur pour calculer une consommation. Alerte au-delà de {{ gap_pct }} % au-dessus de la référence du véhicule.</p></section>
+{% set by_model = o.consumption_review|selectattr('model_avg')|list %}{% if by_model %}<section class="panel" id="conso-modeles"><div class="panel-head"><h2>Comparaison entre véhicules du même modèle</h2><span>{{ o.month.label }} · L/100 km</span></div>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Modèle</th><th class="num">L/100 km</th><th class="num">Moyenne du modèle</th><th class="num">Écart</th></tr></thead><tbody>
+{% for r in by_model %}{% set over = r.model_gap > model_gap %}<tr><td>{{ r.label }}</td><td>{{ r.model }}</td><td class="num">{{ number(r.l_100km, 1) }}</td><td class="num">{{ number(r.model_avg, 1) }}</td>
+<td class="num"><span class="chip {{ 'critical' if over else 'good' }}">{{ '⚠ ' if over }}{{ '+' if r.model_gap >= 0 }}{{ (r.model_gap * 100)|round|int }} %</span></td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Moyenne des autres véhicules du même modèle sur la période. Alerte au-delà de {{ (model_gap * 100)|round|int }} % : des petits prélèvements répétés, invisibles plein par plein, se voient ici.</p></section>{% endif %}
 {% set shared = o.consumption|selectattr('drivers')|list %}{% if shared %}<section class="panel" id="conso-chauffeurs"><div class="panel-head"><h2>Véhicules à plusieurs chauffeurs</h2><span>{{ o.month.label }} · L/100 km par chauffeur</span></div>
 <div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Km</th><th class="num">Litres</th><th class="num">L/100 km</th><th class="num">Référence</th></tr></thead><tbody>
 {% for c in shared %}{% for name, km, liters, l100 in c.drivers %}<tr><td>{{ c.label if loop.first }}</td><td>{{ name }}</td><td class="num">{{ number(km) }}</td><td class="num">{{ number(liters) }}</td>
@@ -509,6 +514,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         return page("home", request, t, user, page="home", view=view, titles=VIEWS,
                     view_url=f"/espace/{slug}" + (f"/{view}" if view != "synthese" else ""),
                     o=o, mois=month.key, groups=GROUPS, charts=charts, wialon_labels=compteur_wialon.STATUS_LABELS,
+                    model_gap=t.rules.model_gap_ratio,
                     trend_points=[(p.label, p.groups) for p in o.trend], chart_series=[(k, n) for k, n, _ in GROUPS],
                     month_total=sum(a for _, _, a in o.month_groups),
                     trend_l100=[(p.label, p.l_100km) for p in o.trend],

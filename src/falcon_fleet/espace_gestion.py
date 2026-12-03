@@ -152,14 +152,15 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 {% else %}<p class="empty">Aucun incident ouvert.</p>{% endif %}</section>{% endif %}
 
 {% if section == 'vehicules' %}<section class="panel" id="vehicules"><div class="panel-head"><h2>Véhicules</h2><span>données utilisées par les contrôles du carburant</span></div>
-<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Immatriculation</th><th>Carburant</th><th>Réservoir (L)</th><th>Référence (L/100 km)</th><th></th></tr></thead><tbody>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Immatriculation</th><th>Modèle</th><th>Carburant</th><th>Réservoir (L)</th><th>Référence (L/100 km)</th><th></th></tr></thead><tbody>
 {% for v in vehicles if v.active %}{% set f = 'v-' ~ v.id %}<tr><td>{{ v.label }}</td>
 <td><input form="{{ f }}" name="plate" value="{{ v.plate or '' }}" class="km" aria-label="Immatriculation"></td>
+<td><input form="{{ f }}" name="model" value="{{ v.model or '' }}" class="km" aria-label="Modèle" placeholder="déduit du nom"></td>
 <td><select form="{{ f }}" name="fuel_type" aria-label="Carburant"><option value=""></option>{% for ft in ['super', 'gasoil'] %}<option {{ 'selected' if v.fuel_type == ft }}>{{ ft }}</option>{% endfor %}</select></td>
 <td><input form="{{ f }}" name="tank_capacity_l" value="{{ num(v.tank_capacity_l) }}" class="s" inputmode="decimal" aria-label="Réservoir"></td>
 <td><input form="{{ f }}" name="fuel_reference_l_100km" value="{{ num(v.fuel_reference_l_100km) }}" class="s" inputmode="decimal" aria-label="Référence"></td>
 <td><form id="{{ f }}" method="post" action="{{ base }}/gestion/vehicules/{{ v.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button></form></td></tr>{% endfor %}</tbody></table></div>
-<p class="note">Ajout ou retrait d'un véhicule : contactez FALCON (il est relié à sa balise de suivi).</p></section>{% endif %}
+<p class="note">Modèle : sert à comparer la consommation des véhicules du même modèle ; laissé vide, il est déduit du nom du véhicule (texte après le dernier « · » ou « / »). Ajout ou retrait d'un véhicule : contactez FALCON (il est relié à sa balise de suivi).</p></section>{% endif %}
 
 {% if section == 'equipe' %}<section class="panel" id="equipe"><div class="panel-head"><h2>Équipe et alertes Telegram</h2><span>qui consulte ce tableau de bord, qui reçoit les alertes</span></div>
 {% if not user.falcon %}<div class="callout"><b>Recevoir les alertes sur mon téléphone</b>
@@ -386,6 +387,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         t, user = manager(request, slug, f.get("csrf", ""))
         try:
             values = {"plate": (f.get("plate") or "").strip() or None, "fuel_type": f.get("fuel_type") or None,
+                      "model": (f.get("model") or "").strip()[:40] or None,
                       "tank_capacity_l": _num(f.get("tank_capacity_l")),
                       "fuel_reference_l_100km": _num(f.get("fuel_reference_l_100km"))}
         except ValueError:

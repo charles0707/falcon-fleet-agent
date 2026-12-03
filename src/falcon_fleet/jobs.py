@@ -66,6 +66,10 @@ def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date | Non
             report += _advance_reminders(store, sender, tenant, today)
         except Exception:
             log.exception("Relances des avances en échec pour le client %s", tenant.slug)
+        try:
+            report += _monthly_consumption(store, sender, tenant, today)
+        except Exception:
+            log.exception("Bilan mensuel de consommation en échec pour le client %s", tenant.slug)
         source = (telemetry or {}).get(tenant.slug)
         if source is not None:
             try:
@@ -240,3 +244,39 @@ def _consumption_review(store: Store, sender: Sender, tenant: Tenant, today: dat
         except Exception:
             log.exception("Bilan de consommation en échec (%s, %s)", tenant.slug, v.label)
     return report
+
+
+MONTH_NAMES = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
+               "octobre", "novembre", "décembre"]
+
+
+def _monthly_consumption(store: Store, sender: Sender, tenant: Tenant, today: date) -> list[SentAlert]:
+    """Option du client : début de mois, bilan de la consommation du mois précédent, chaque véhicule comparé
+    à sa référence et aux véhicules du même modèle. Envoyé une fois aux référents (retenté jusqu'au 7)."""
+    import uuid
+
+    from .bilan_conso import alert_text, review
+    from .dashboard import consumption_of
+
+    rules = tenant.rules
+    if not rules.monthly_consumption_review or today.day > 7:
+        return []
+    end = today.replace(day=1) - timedelta(days=1)
+    start = end.replace(day=1)
+    ref = uuid.uuid5(uuid.NAMESPACE_URL, f"falcon-fleet/bilan-mensuel/{tenant.id}")
+    stage = f"mensuel:{start:%Y-%m}"
+    if stage in store.alerts_sent(tenant.id, "carburant", ref):
+        return []
+    fills = store.fuel_fills(tenant.id, start, end)
+    vehicles = [{"id": v.id, "label": v.label, "model": v.model, "fuel_reference_l_100km": v.fuel_reference_l_100km}
+                for v in store.list_vehicles(tenant.id)]
+    consumption = {v["id"]: consumption_of([f for f in fills if f["vehicle_id"] == v["id"]]) for v in vehicles}
+    text = alert_text(f"{MONTH_NAMES[start.month - 1]} {start.year}", review(vehicles, consumption, rules))
+    if text and not tenant.referent_chat_ids:
+        return []   # non marqué : partira dès qu'un référent sera configuré
+    for chat_id in tenant.referent_chat_ids if text else []:
+        _send(store, sender, tenant, chat_id, text)
+    store.mark_alert_sent(tenant.id, "carburant", ref, stage)
+    store.audit(tenant.id, "agent", "bilan_conso_mensuel", "tenant", tenant.id, {"mois": f"{start:%Y-%m}",
+                                                                                  "alerte": bool(text)})
+    return [SentAlert(tenant.slug, "carburant", "bilan mensuel", stage, len(tenant.referent_chat_ids))] if text else []

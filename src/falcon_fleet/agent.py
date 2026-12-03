@@ -76,7 +76,9 @@ METHODS = {"especes": "especes", "espèces": "especes", "cash": "especes", "mobi
            "mtn": "mobile_money", "moov": "mobile_money"}
 METHOD_LABELS = {"especes": "en espèces", "mobile_money": "par Mobile Money", "autre": ""}
 ANOMALY_TITLES = {"doublon": "Doublon", "capacite": "Capacité du réservoir", "prix": "Prix au litre",
-                  "position": "Position GPS", "sonde": "Sonde carburant"}
+                  "position": "Position GPS", "sonde": "Sonde carburant", "jauge": "Jauge avant / après le plein",
+                  "jauge_avant_manquante": "Photo de la jauge avant le plein",
+                  "jauge_apres_attendue": "Photo de la jauge après le plein"}
 
 # Accord en genre : « panne signalée », « accident signalé ».
 INCIDENT_LABELS = {"panne": "Panne signalée", "accident": "Accident signalé",
@@ -371,17 +373,23 @@ class Agent:
     def _expense(self, tenant, driver, vehicle, msg, ex: Extraction, key, sure, sha256: str | None = None) -> None:
         plate_mismatch = _plate_mismatch(vehicle, ex)
         category = CATEGORY_BY_KIND[ex.kind]
-        anomalies = self._receipt_anomalies(tenant, vehicle, ex, category, sha256)
+        anomalies = self._receipt_anomalies(tenant, vehicle, ex, category, sha256, msg.sent_at)
+        # Seule la photo d'après le plein manque : le reçu sera compté à sa réception.
+        waiting_after = [a.code for a in anomalies] == ["jauge_apres_attendue"] and sure and vehicle \
+            and not plate_mismatch
         def save(anomalies):
             status = "enregistre" if (sure and vehicle and not plate_mismatch and not anomalies) else "a_verifier"
             duplicate = any(a.code == "doublon" for a in anomalies)
+            flagged = [{"code": a.code, "texte": a.text} for a in anomalies]
+            if waiting_after and len(flagged) == 1:
+                flagged[0]["seul"] = True
             return status, self.store.add_expense(tenant.id, Expense(
                 category=category, vehicle_id=vehicle.id if vehicle else None,
                 driver_id=driver.id, spent_on=ex.date, amount_fcfa=ex.amount_fcfa, liters=ex.liters,
                 odometer_km=ex.odometer_km, vendor=ex.vendor, receipt_file_key=key,
                 extraction_confidence=ex.confidence, status=status, receipt_number=ex.receipt_number,
                 receipt_time=ex.receipt_time, file_sha256=None if duplicate else sha256,
-                anomalies=[{"code": a.code, "texte": a.text} for a in anomalies]))
+                anomalies=flagged))
         try:
             status, expense_id = save(anomalies)
         except DuplicateReceipt:  # même photo enregistrée à l'instant par un envoi simultané
@@ -419,10 +427,17 @@ class Agent:
             self.notify_referents(tenant, f"Reçu de {driver.full_name}, sans véhicule affecté : {ex.summary} "
                                           f"(pièce {key}).\n{review}")
             return
+        if waiting_after and [a.code for a in anomalies] == ["jauge_apres_attendue"]:
+            self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Envoyez maintenant la photo du tableau de "
+                                            "bord après le plein : le reçu sera comptabilisé dès sa réception.", driver)
+            return
         if anomalies:
             # Le chauffeur n'est pas mis en cause : le référent tranche.
+            missing_before = any(a.code == "jauge_avant_manquante" for a in anomalies)
             self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Il est transmis au référent "
-                                            "pour vérification avant d'être comptabilisé.", driver)
+                                            "pour vérification avant d'être comptabilisé."
+                                            + (" Pensez à envoyer la photo du tableau de bord avant chaque plein, "
+                                               "puis après." if missing_before else ""), driver)
             when = f" à {ex.receipt_time:%H:%M}" if ex.receipt_time else ""
             lines = [f"⚠️ {KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : {summary}{when}.",
                      "À vérifier :"]
@@ -443,7 +458,8 @@ class Agent:
         self.notify_referents(tenant, f"🔎 {KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : "
                                       f"{summary}, {doubt}. À confirmer sur la photo, pièce {key}.\n{review}")
 
-    def _receipt_anomalies(self, tenant, vehicle, ex: Extraction, category: str, sha256: str | None) -> list[Anomaly]:
+    def _receipt_anomalies(self, tenant, vehicle, ex: Extraction, category: str, sha256: str | None,
+                           sent_at: datetime | None = None) -> list[Anomaly]:
         rules = tenant.rules
         dup = self.store.find_duplicate_expense(tenant.id, file_sha256=sha256, receipt_number=ex.receipt_number,
                                                 vendor=ex.vendor, spent_on=ex.date)
@@ -474,7 +490,26 @@ class Agent:
                                                             float(after[0]["fuel_level_pct"]),
                                                             vehicle.tank_capacity_l, ex.liters, rules)):
                 anomalies.append(a)
+        if rules.fuel_gauge_photos_required and vehicle and sent_at:
+            anomalies += self._gauge_photos(tenant, vehicle, ex, sent_at)
         return anomalies
+
+    def _gauge_photos(self, tenant, vehicle, ex: Extraction, sent_at) -> list[Anomaly]:
+        """Option du client : un plein n'est compté qu'avec la photo de la jauge avant et après."""
+        window = timedelta(hours=tenant.rules.fill_photo_window_hours)
+        timed = bool(ex.date and ex.receipt_time)
+        at = datetime.combine(ex.date, ex.receipt_time, tenant.tz) if timed else sent_at
+        photos = [r for r in self.store.dashboard_readings(tenant.id, vehicle.id, at - window, max(at, sent_at))
+                  if r["fuel_level_pct"] is not None]
+        before = [r for r in photos if r["read_at"] <= at]
+        after = [r for r in photos if r["read_at"] > at]
+        if not timed and len(before) >= 2:   # heure du reçu illisible : deux photos avant l'envoi suffisent
+            before, after = before[:1], before[1:]
+        if not before:
+            return [Anomaly("jauge_avant_manquante", "pas de photo de la jauge avant le plein")]
+        if not after:
+            return [Anomaly("jauge_apres_attendue", "photo de la jauge après le plein pas encore reçue")]
+        return []
 
     # -- avances de carburant ---------------------------------------------------------------------
 
@@ -660,7 +695,11 @@ class Agent:
         else:
             text = "Photo du tableau de bord reçue."
         if recorded and ex.fuel_level_pct is not None:
-            notes += self._fuel_checks(tenant, vehicle, msg, ex)
+            checks, counted = self._fuel_checks(tenant, vehicle, msg, ex)
+            notes += checks
+            if counted:
+                text += (" Votre reçu de carburant est maintenant comptabilisé." if counted == 1 else
+                         f" Vos {counted} reçus de carburant sont maintenant comptabilisés.")
             if ex.fuel_level_pct <= rules.low_fuel_pct:
                 notes.append(Anomaly("niveau_bas", f"niveau de carburant bas ({ex.fuel_level_pct:.0f} %)"))
         reading_id = self.store.add_dashboard_reading(tenant.id, {
@@ -872,9 +911,19 @@ class Agent:
                 log.exception("Lecture Wialon impossible pour %s", vehicle.label)
         return blocking, notes
 
-    def _fuel_checks(self, tenant, vehicle, msg, ex: Extraction) -> list[Anomaly]:
-        """Relevé retenu avec un niveau de carburant : plein contrôlé par la photo d'avant, et
-        consommation depuis le relevé précédent."""
+    def _fuel_checks(self, tenant, vehicle, msg, ex: Extraction) -> tuple[list[Anomaly], int]:
+        """Relevé retenu avec un niveau de carburant : plein contrôlé par la photo d'avant, consommation
+        depuis le relevé précédent, et reçus qui n'attendaient que cette photo d'après le plein.
+        Renvoie (contrôles en échec, nombre de reçus désormais comptés)."""
+        out, counted = self._fuel_checks_by_gauge(tenant, vehicle, msg, ex), 0
+        window = timedelta(hours=tenant.rules.fill_photo_window_hours)
+        for fill in self.store.fuel_expenses_between(tenant.id, vehicle.id, msg.sent_at - window, msg.sent_at):
+            if self.store.clear_expense_anomaly(tenant.id, fill["id"], "jauge_apres_attendue") == "enregistre":
+                counted += 1
+                self.store.audit(tenant.id, "agent", "jauge_apres_recue", "expense", fill["id"], None)
+        return out, counted
+
+    def _fuel_checks_by_gauge(self, tenant, vehicle, msg, ex: Extraction) -> list[Anomaly]:
         rules, now, out = tenant.rules, msg.sent_at, []
         window = timedelta(hours=rules.fill_photo_window_hours)
         cap = vehicle.tank_capacity_l

@@ -47,6 +47,8 @@ class Store(Protocol):
     def wialon_readings(self, tenant_id: UUID, since: datetime) -> list[dict]: ...
     def fuel_expenses_between(self, tenant_id: UUID, vehicle_id: UUID, start: datetime, end: datetime) -> list[dict]: ...
     def flag_expense(self, tenant_id: UUID, expense_id: UUID, anomaly: dict) -> str | None: ...
+    def clear_expense_anomaly(self, tenant_id: UUID, expense_id: UUID, code: str) -> str | None: ...
+    def fuel_fills(self, tenant_id: UUID, start: date, end: date) -> list[dict]: ...
     def current_documents(self, tenant_id: UUID, vehicle_id: UUID | None = None) -> list[VehicleDocument]: ...
     def maintenance_plans(self, tenant_id: UUID) -> list[MaintenancePlan]: ...
     def alerts_sent(self, tenant_id: UUID, kind: str, ref_id: UUID) -> set[str]: ...
@@ -161,7 +163,8 @@ class PostgresStore:
         return Vehicle(r["id"], r["tenant_id"], r["label"], r["category"], r["plate"],
                        f(r["odometer_km"]), f(r["fuel_reference_l_100km"]), f(r["fuel_reference_l_h"]),
                        r["fuel_control"], r["fuel_type"], f(r["tank_capacity_l"]), r["wialon_unit_id"],
-                       r.get("odometer_at"), r.get("odometer_source"))
+                       r.get("odometer_at"), r.get("odometer_source"),
+                       model=r.get("model"))
 
     def record_message(self, tenant_id, *, channel, direction, chat_id, external_id, body,
                        driver_id=None, media_file_key=None):
@@ -344,6 +347,29 @@ class PostgresStore:
             row = c.execute("""UPDATE expenses SET anomalies = anomalies || %s::jsonb,
                                    status = CASE WHEN status = 'enregistre' THEN 'a_verifier' ELSE status END
                                WHERE id = %s RETURNING status""", (json.dumps([anomaly]), expense_id)).fetchone()
+            return row["status"] if row else None
+
+    def fuel_fills(self, tenant_id, start, end):
+        """Pleins de carburant comptés (enregistrés ou validés) de la période, tous véhicules."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT id, vehicle_id, driver_id, liters, odometer_km, spent_on, created_at
+                                FROM expenses WHERE category = 'carburant' AND status IN ('enregistre', 'valide')
+                                  AND coalesce(spent_on, created_at::date) BETWEEN %s AND %s""",
+                             (start, end)).fetchall()
+
+    def clear_expense_anomaly(self, tenant_id, expense_id, code):
+        """Retire un contrôle levé (photo attendue reçue). Un reçu « à vérifier » pour ce seul motif est
+        enregistré. Renvoie le statut du reçu, ou None s'il ne portait pas ce contrôle."""
+        with self._tx(tenant_id) as c:
+            row = c.execute(
+                """UPDATE expenses SET
+                       anomalies = (SELECT coalesce(jsonb_agg(a), '[]'::jsonb) FROM jsonb_array_elements(anomalies) a
+                                    WHERE a->>'code' <> %(code)s),
+                       status = CASE WHEN status = 'a_verifier' AND jsonb_array_length(anomalies) = 1
+                                          AND anomalies @> %(only)s::jsonb THEN 'enregistre' ELSE status END
+                   WHERE id = %(id)s AND anomalies @> %(has)s::jsonb RETURNING status""",
+                {"code": code, "id": expense_id, "has": json.dumps([{"code": code}]),
+                 "only": json.dumps([{"code": code, "seul": True}])}).fetchone()
             return row["status"] if row else None
 
     def open_incident(self, tenant_id, i: Incident):
@@ -713,6 +739,25 @@ class MemoryStore:
                 e.anomalies.append(anomaly)
                 if e.status == "enregistre":
                     e.status = "a_verifier"
+                return e.status
+        return None
+
+    def fuel_fills(self, tenant_id, start, end):
+        return [{"id": eid, "vehicle_id": e.vehicle_id, "driver_id": e.driver_id, "liters": e.liters,
+                 "odometer_km": e.odometer_km, "spent_on": e.spent_on, "created_at": datetime.now(timezone.utc)}
+                for t, eid, e in self.expenses
+                if t == tenant_id and e.category == "carburant" and e.status in ("enregistre", "valide")
+                and e.spent_on and start <= e.spent_on <= end]
+
+    def clear_expense_anomaly(self, tenant_id, expense_id, code):
+        for t, eid, e in self.expenses:
+            if t == tenant_id and eid == expense_id:
+                found = [a for a in e.anomalies if a.get("code") == code]
+                if not found:
+                    return None
+                e.anomalies = [a for a in e.anomalies if a.get("code") != code]
+                if e.status == "a_verifier" and not e.anomalies and found[0].get("seul"):
+                    e.status = "enregistre"
                 return e.status
         return None
 
