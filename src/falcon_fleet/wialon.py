@@ -1,7 +1,9 @@
-"""Lecture seule des données Wialon (position, vitesse, niveau de carburant, contact, compteur).
+"""Données Wialon (position, vitesse, niveau de carburant, contact, compteur).
 
-Utilise l'API distante Wialon Hosting avec un jeton en lecture seule propre à chaque client
-(variable WIALON_TOKEN__<SLUG>). Rien n'est jamais écrit dans Wialon.
+Utilise l'API distante Wialon Hosting avec le jeton propre à chaque client (variable
+WIALON_TOKEN__<SLUG> ou jeton chiffré saisi dans /admin). La seule écriture est le compteur
+kilométrique de l'unité, recalé sur le relevé photographié du tableau de bord ; elle demande un
+jeton avec le droit de modifier les compteurs.
 
 Les capteurs sont repérés par leur type tel que configuré dans Wialon : « fuel level »,
 « engine operation », « mileage ». Un capteur absent ou muet donne des valeurs None, et les
@@ -31,6 +33,14 @@ class Telemetry(Protocol):
         ...
 
     def samples(self, unit_id: int, start: datetime, end: datetime) -> list[Sample]: ...
+
+
+class OdometerWriter(Protocol):
+    """Compteur kilométrique d'une unité Wialon (lu et recalé)."""
+
+    def mileage_counter(self, unit_id: int) -> float | None: ...
+
+    def set_mileage_counter(self, unit_id: int, km: float) -> float: ...
 
 
 class WialonError(RuntimeError):
@@ -121,6 +131,18 @@ class WialonClient:
             out[uid] = Position(lat=float(pos["y"]), lon=float(pos["x"]), speed_kmh=float(pos.get("s") or 0),
                                 course=int(pos.get("c") or 0), at=datetime.fromtimestamp(pos["t"], tz=timezone.utc))
         return out
+
+    def mileage_counter(self, unit_id: int) -> float | None:
+        """Valeur actuelle du compteur kilométrique de l'unité (km), None si Wialon ne la donne pas."""
+        item = self._call("core/search_item", {"id": int(unit_id), "flags": 0x2000}).get("item") or {}
+        value = item.get("cnm")
+        return float(value) if isinstance(value, (int, float)) else None
+
+    def set_mileage_counter(self, unit_id: int, km: float) -> float:
+        """Recale le compteur kilométrique de l'unité. Renvoie la valeur enregistrée par Wialon."""
+        answer = self._call("unit/update_mileage_counter", {"itemId": int(unit_id), "newValue": round(float(km))})
+        value = answer.get("cnm") if isinstance(answer, dict) else None
+        return float(value) if isinstance(value, (int, float)) else float(round(km))
 
     def samples(self, unit_id: int, start: datetime, end: datetime) -> list[Sample]:
         loaded = self._call("messages/load_interval", {

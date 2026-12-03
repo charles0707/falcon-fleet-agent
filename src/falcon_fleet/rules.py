@@ -47,6 +47,11 @@ class Rules:
     # Contact mis, moteur à l'arrêt, presque tous les voyants s'allument (test des ampoules) : au-delà de ce
     # nombre de voyants, sans compte-tours lisible, on ne les traite pas comme une panne.
     bulb_check_min_lights: int = 6
+    # Compteur kilométrique Wialon recalé sur le relevé photographié (relevé retenu seulement) : sous
+    # min_gap rien à faire, au-delà de validation_km le référent valide dans l'espace client.
+    wialon_odometer_sync: bool = True
+    wialon_odometer_min_gap_km: float = 2.0
+    wialon_odometer_validation_km: float = 500.0
     # Bilan de consommation par km et par heure moteur, le lundi, sur les N derniers jours.
     consumption_window_days: int = 14
     consumption_min_l: float = 20.0

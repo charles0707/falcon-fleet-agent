@@ -178,6 +178,7 @@ class Item:
     plan_id: object = None      # entretien : bouton Fait
     document: tuple | None = None  # (véhicule, type) : saisir le nouveau document
     driver_id: object = None    # avance : voir le chauffeur
+    reading_id: object = None   # compteur Wialon à valider : boutons Mettre à jour / Ignorer
 
 
 @dataclass
@@ -291,6 +292,7 @@ class Overview:
     deadlines: list[Deadline] = field(default_factory=list)
     advances: list[AdvanceRow] = field(default_factory=list)
     report: list[tuple[str, str, str]] = field(default_factory=list)
+    wialon_history: list[dict] = field(default_factory=list)   # compteurs Wialon recalés récemment
 
 
 ANOMALY_TITLES = {"doublon": "Doublon", "capacite": "Capacité du réservoir", "prix": "Prix au litre",
@@ -411,7 +413,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
                    documents: list, plans: list, expenses: list[dict], pending: list[dict],
                    incidents: list[dict], balances: dict, driver_names: dict,
                    previous: list[dict] | None = None, history: list[dict] | None = None,
-                   history_months: int | None = None) -> Overview:
+                   history_months: int | None = None, wialon: list[dict] | None = None) -> Overview:
     o = Overview(month=month, today=today)
     active = [v for v in vehicles if v["active"]]
     labels = {v["id"]: v["label"] for v in vehicles}
@@ -484,6 +486,24 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
                             (reasons + " · " if reasons else "") + f"reçu le {_expense_day(e):%d/%m/%Y}",
                             expense_id=e["id"], has_photo=bool(e["receipt_file_key"]),
                             photo_key=e["receipt_file_key"]))
+
+    for r in wialon or []:   # read_at déjà à l'heure du client
+        km, before = _f(r["odometer_km"]), _f(r["wialon_previous_km"])
+        if r["wialon_status"] in ("a_valider", "erreur"):
+            who = driver_names.get(r["driver_id"], "chauffeur inconnu")
+            wialon_text = f"Wialon à {number(before)} km" if before is not None else "Wialon illisible"
+            detail = (f"Écart de {number(abs(km - before))} km · " if before is not None and km is not None else "")
+            if r["wialon_status"] == "erreur":
+                detail = "Wialon a refusé la mise à jour (droits de l'accès Wialon ?) · " + detail
+            o.queue.append(Item("warning", "Compteur Wialon",
+                                f"{r['vehicle_label']} : compteur photographié à {number(km)} km, {wialon_text}",
+                                detail + f"relevé du {r['read_at']:%d/%m/%Y à %H:%M}, envoyé par {who}",
+                                reading_id=r["id"], has_photo=bool(r["file_key"]), photo_key=r["file_key"]))
+        elif r["wialon_status"] in ("fait", "annule", "ignore"):
+            o.wialon_history.append({"id": r["id"], "when": f"{r['read_at']:%d/%m/%Y %H:%M}",
+                                     "vehicle": r["vehicle_label"], "km": number(km), "previous": number(before),
+                                     "status": r["wialon_status"],
+                                     "can_undo": r["wialon_status"] == "fait" and before is not None})
 
     for i in incidents:
         when = i["occurred_at"] or i["created_at"]

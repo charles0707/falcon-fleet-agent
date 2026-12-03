@@ -36,6 +36,10 @@ class Store(Protocol):
     def add_dashboard_reading(self, tenant_id: UUID, reading: dict) -> UUID: ...
     def dashboard_readings(self, tenant_id: UUID, vehicle_id: UUID, start: datetime, end: datetime) -> list[dict]: ...
     def find_duplicate_reading(self, tenant_id: UUID, file_sha256: str) -> datetime | None: ...
+    def set_reading_wialon(self, tenant_id: UUID, reading_id: UUID, status: str,
+                           previous_km: float | None) -> None: ...
+    def wialon_reading(self, tenant_id: UUID, reading_id: UUID) -> dict | None: ...
+    def wialon_readings(self, tenant_id: UUID, since: datetime) -> list[dict]: ...
     def fuel_expenses_between(self, tenant_id: UUID, vehicle_id: UUID, start: datetime, end: datetime) -> list[dict]: ...
     def flag_expense(self, tenant_id: UUID, expense_id: UUID, anomaly: dict) -> str | None: ...
     def current_documents(self, tenant_id: UUID, vehicle_id: UUID | None = None) -> list[VehicleDocument]: ...
@@ -64,6 +68,10 @@ class Store(Protocol):
 
 
 COUNTED_EXPENSES = ("enregistre", "valide")
+
+WIALON_READING = """r.id, r.vehicle_id, r.driver_id, r.read_at, r.odometer_km::float AS odometer_km, r.file_key,
+                    r.wialon_status, r.wialon_previous_km::float AS wialon_previous_km, r.wialon_updated_at,
+                    v.label AS vehicle_label, v.wialon_unit_id"""
 
 
 def expense_ref(expense_id: UUID) -> str:
@@ -221,6 +229,27 @@ class PostgresStore:
                                 FROM dashboard_readings WHERE vehicle_id = %s AND recorded
                                   AND read_at BETWEEN %s AND %s ORDER BY read_at""",
                              (vehicle_id, start, end)).fetchall()
+
+    def set_reading_wialon(self, tenant_id, reading_id, status, previous_km):
+        """Suite donnée au compteur Wialon pour ce relevé ; previous_km None garde l'ancienne valeur notée."""
+        with self._tx(tenant_id) as c:
+            c.execute("""UPDATE dashboard_readings SET wialon_status = %s, wialon_updated_at = now(),
+                                wialon_previous_km = coalesce(%s, wialon_previous_km) WHERE id = %s""",
+                      (status, previous_km, reading_id))
+
+    def wialon_reading(self, tenant_id, reading_id):
+        with self._tx(tenant_id) as c:
+            return c.execute(f"""SELECT {WIALON_READING} FROM dashboard_readings r
+                                 JOIN vehicles v ON v.id = r.vehicle_id WHERE r.id = %s""", (reading_id,)).fetchone()
+
+    def wialon_readings(self, tenant_id, since):
+        """Compteurs Wialon à valider ou en erreur, et ceux recalés ou annulés depuis « since »."""
+        with self._tx(tenant_id) as c:
+            return c.execute(f"""SELECT {WIALON_READING} FROM dashboard_readings r
+                                 JOIN vehicles v ON v.id = r.vehicle_id
+                                 WHERE r.wialon_status IN ('a_valider', 'erreur')
+                                    OR (r.wialon_status IS NOT NULL AND r.wialon_updated_at >= %s)
+                                 ORDER BY r.read_at DESC""", (since,)).fetchall()
 
     def find_duplicate_reading(self, tenant_id, file_sha256):
         with self._tx(tenant_id) as c:
@@ -524,6 +553,29 @@ class MemoryStore:
     def dashboard_readings(self, tenant_id, vehicle_id, start, end):
         return sorted((r for r in self.readings if r["tenant_id"] == tenant_id and r["vehicle_id"] == vehicle_id
                        and r["recorded"] and start <= r["read_at"] <= end), key=lambda r: r["read_at"])
+
+    def set_reading_wialon(self, tenant_id, reading_id, status, previous_km):
+        r = next(r for r in self.readings if r["tenant_id"] == tenant_id and r["id"] == reading_id)
+        r.update(wialon_status=status, wialon_updated_at=datetime.now(timezone.utc))
+        if previous_km is not None:
+            r["wialon_previous_km"] = previous_km
+
+    def _wialon_row(self, r):
+        v = self.vehicles.get(r["vehicle_id"])
+        return {"id": r["id"], "vehicle_id": r["vehicle_id"], "driver_id": r["driver_id"], "read_at": r["read_at"],
+                "odometer_km": r["odometer_km"], "file_key": r["file_key"],
+                "wialon_status": r.get("wialon_status"), "wialon_previous_km": r.get("wialon_previous_km"),
+                "wialon_updated_at": r.get("wialon_updated_at"), "vehicle_label": v.label if v else None,
+                "wialon_unit_id": v.wialon_unit_id if v else None}
+
+    def wialon_reading(self, tenant_id, reading_id):
+        r = next((r for r in self.readings if r["tenant_id"] == tenant_id and r["id"] == reading_id), None)
+        return self._wialon_row(r) if r and r["vehicle_id"] else None
+
+    def wialon_readings(self, tenant_id, since):
+        rows = [self._wialon_row(r) for r in self.readings if r["tenant_id"] == tenant_id and r.get("wialon_status")
+                and (r["wialon_status"] in ("a_valider", "erreur") or r["wialon_updated_at"] >= since)]
+        return sorted(rows, key=lambda r: r["read_at"], reverse=True)
 
     def find_duplicate_reading(self, tenant_id, file_sha256):
         return next((r["read_at"] for r in self.readings
