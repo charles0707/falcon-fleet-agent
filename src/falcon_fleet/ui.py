@@ -506,6 +506,24 @@ a.hubcard em{border-radius:4px;font-weight:500;padding:0 6px;line-height:20px}
 .login-head h1{font-size:18px;font-weight:600}
 .narrow.panel{border-radius:10px}
 
+/* formulaires dans les tableaux : une ligne par enregistrement, boutons toujours visibles */
+td form.formrow,td form.inline{flex-wrap:nowrap}
+td .btns{justify-content:flex-end;flex-wrap:wrap;width:max-content;max-width:196px;margin-left:auto;gap:6px}
+td form.validate{flex-wrap:wrap;justify-content:flex-end;gap:6px;width:180px}td form.validate select{max-width:100%;flex:1 1 100%}
+td input.m{width:128px;color:var(--ink)}td input.s{width:62px}td select{max-width:150px}
+th,td{padding-left:10px;padding-right:10px}
+td.wrap-text{min-width:150px;max-width:240px}
+section.panel>.maplegend{margin:0}#entretiens td:nth-child(7){white-space:normal;min-width:150px}#entretiens td input.m{width:110px}#entretiens td form.formrow{flex-direction:column;align-items:stretch;gap:4px}
+td.two small{display:block;color:var(--muted);font-size:12px;line-height:1.35}
+td.wrap-text small{font-size:12px;line-height:1.4;display:block}
+td .btn{height:28px;padding:0 10px;font-size:12.5px}
+/* cases à cocher avec libellé */
+label.check{display:flex!important;align-items:flex-start;gap:10px;font-weight:400;color:var(--ink)}
+label.check input[type=checkbox],label input[type=checkbox]{display:inline-block;width:16px;height:16px;margin:2px 0 0;flex:none}
+.options{border-color:var(--line);border-radius:8px;padding:12px 16px}
+.options legend{font-size:13px;color:var(--ink)}
+.fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;align-items:end}
+
 @media (max-width:900px){
 .app{grid-template-columns:minmax(0,1fr);background:none}
 .side{border-right:0;border-bottom:1px solid var(--line);padding:12px 12px 8px}
