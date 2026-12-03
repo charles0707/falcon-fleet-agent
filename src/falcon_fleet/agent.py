@@ -19,7 +19,7 @@ from typing import Protocol
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
-from .files import FileStore, media_type_for
+from .files import FileStore, compress_image, media_type_for
 from .maintenance import maintenance_due, maintenance_next_text
 from .models import Driver, Expense, Incident, Tenant
 from .store import DuplicateReceipt, Store, expense_ref
@@ -237,7 +237,8 @@ class Agent:
         file_id = msg.photo_file_id or msg.document_file_id
         content, path = self.messenger.download_file(file_id)
         media_type = media_type_for(path, msg.document_mime)
-        key = self.files.save(tenant.slug, content, media_type)
+        # L'agent lit la photo d'origine ; seule une version allégée est rangée.
+        key = self.files.save(tenant.slug, *compress_image(content, media_type))
         vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
         context = f"Véhicule du chauffeur : {vehicle.label} ({vehicle.plate or 'immatriculation inconnue'})." if vehicle else ""
         if msg.text:

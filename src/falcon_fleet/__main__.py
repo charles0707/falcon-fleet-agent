@@ -97,7 +97,19 @@ def main(argv: list[str] | None = None) -> None:
     s.add_argument("--migrate", action="store_true", help="appliquer les migrations avant de démarrer")
     sub.add_parser("daily")
     sub.add_parser("migrate")
+    c = sub.add_parser("compress-files", help="alléger les photos déjà rangées (mesure seule sans --apply)")
+    c.add_argument("--apply", action="store_true")
     args = p.parse_args(argv)
+
+    if args.cmd == "compress-files":
+        from .files import compress_stored
+        admin = config.admin_database_url()
+        if not admin:
+            sys.exit("Variable ADMIN_DATABASE_URL absente")
+        n, before, after = compress_stored(admin, apply=args.apply)
+        verb = "allégées" if args.apply else "à alléger (rien de modifié, ajoutez --apply)"
+        print(f"{n} photos {verb} : {before / 1e6:.1f} Mo -> {after / 1e6:.1f} Mo")
+        return
 
     if args.cmd == "check-bot":
         me = _client(args.slug).get_me()
