@@ -82,7 +82,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <title>{% block title %}Tableau de bord{% endblock %} · {{ t.name }} · Falcon Fleet</title>
 <style>{{ ui_css|safe }}</style>{% block head %}{% endblock %}</head><body>
 {% if user %}<div class="app"><aside class="side">
-<a class="logo" href="{{ base }}"><b>F</b><span><strong>Falcon Fleet</strong><small>Gestion de flotte</small></span></a>
+<a class="logo" href="{{ base }}"><img src="/marque/logo-blanc.png" alt="FALCON" width="100" height="28"><span><strong>Fleet</strong><small>Gestion de flotte</small></span></a>
 <div class="org">{% if user.falcon %}<small>Client</small>
 <form method="get" action="/admin/espace"><select name="client" aria-label="Changer de client">{% for c in clients %}<option value="{{ c.slug }}" {{ 'selected' if c.slug == t.slug }}>{{ c.name }}</option>{% endfor %}</select><button>Ouvrir</button></form>
 {% else %}<small>Entreprise</small><strong>{{ t.name }}</strong>{% endif %}</div>
@@ -111,7 +111,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 {% block single %}{% endblock %}</div>{% endif %}</body></html>"""
 
 LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block single %}
-<section class="panel narrow"><div class="login-head"><span class="logo-mark">F</span><h1>{{ t.name }}</h1><p class="m">Connexion au tableau de bord de la flotte</p></div>
+<section class="panel narrow"><div class="login-head"><img class="logo-full" src="/marque/logo.png" alt="FALCON Control Systems" width="160" height="45"><h1>{{ t.name }}</h1><p class="m">Connexion au tableau de bord de la flotte</p></div>
 <form method="post" action="{{ base }}/connexion" class="stack"><input type="hidden" name="csrf" value="{{ login_csrf }}">
 <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
 <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>

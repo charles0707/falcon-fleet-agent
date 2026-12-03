@@ -369,15 +369,15 @@ html.map-full,html.map-full body{overflow:hidden}.mpop{display:flex;flex-directi
 @font-face{font-family:"Plex";src:url(/fonts/plex-sans-500.woff2) format("woff2");font-weight:500;font-display:swap}
 @font-face{font-family:"Plex";src:url(/fonts/plex-sans-600.woff2) format("woff2");font-weight:600 700;font-display:swap}
 :root{--bg:#f5f6f8;--surface:#fff;--surface-2:#f8f9fa;--ink:#121a21;--ink-2:#3b4752;--muted:#6a7580;--line:#e2e5e9;--grid:#eef0f2;
---chrome:#0e2a36;--chrome-2:#173a49;--chrome-ink:#c9d6dc;
---brand:#005a72;--brand-ink:#0e2a36;--accent:#1f6fcf;--accent-hover:#1a5fb2;--accent-soft:#edf4fc;
+--chrome:#063f4f;--chrome-2:#0b4d5f;--chrome-ink:#c4d9df;
+--brand:#005b73;--brand-ink:#063f4f;--accent:#1f6fcf;--accent-hover:#1a5fb2;--accent-soft:#edf4fc;
 --s-carburant:#2a6cc4;--s-entretien:#d9822b;--s-autres:#a9bccb;
 --critical:#b42318;--critical-soft:#fdf1f0;--warning:#9a4a07;--warning-soft:#fdf6ec;--good:#0b6b52;--good-soft:#ecf6f2;
 --info:#1f5fae;--info-soft:#eef4fb;--shadow:none;--r:6px}
 body{font-family:"Plex","IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:13.5px;line-height:1.5;background:var(--bg);color:var(--ink);font-feature-settings:"kern"}
 .value,.num,td.num,.total,.d,.report b,.stepper .cur,.dlegend b,.vmeta{font-variant-numeric:tabular-nums lining-nums}
 
-/* bande du haut : bleu nuit pétrole, discrète */
+/* bande du haut : pétrole profond, teinte foncée du logo FALCON (#005b73) */
 .topbar{height:56px;padding:0 28px;background:var(--chrome);box-shadow:none;border-bottom:1px solid var(--chrome)}
 .topbar .crumbs{font-size:13px}.topbar .crumbs,.topbar .crumbs a{color:var(--chrome-ink)}.topbar .crumbs span:last-child{color:#fff;font-weight:500}
 .topbar .logout .btn{height:30px;padding:0 10px;border:1px solid rgba(255,255,255,.18);background:transparent;color:var(--chrome-ink);font-weight:500;font-size:12.5px}
@@ -385,7 +385,10 @@ body{font-family:"Plex","IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Robot
 .side .logo{height:56px;margin:-16px -12px 12px;padding:0 18px;background:var(--chrome);gap:10px}
 .side .logo b,.logo-mark{width:28px;height:28px;border-radius:5px;background:#fff;color:var(--brand);font-weight:700;font-size:14px}
 .logo-mark{background:var(--brand);color:#fff}
-.side .logo strong{color:#fff;font-size:14px;font-weight:600;letter-spacing:0}.side .logo small{color:var(--chrome-ink);font-size:11px}
+.side .logo img{display:block;height:28px;width:auto}
+.side .logo span{padding-left:10px;border-left:1px solid rgba(255,255,255,.22)}
+.side .logo strong{color:#fff;font-size:13px;font-weight:600;letter-spacing:.02em}.side .logo small{color:var(--chrome-ink);font-size:10.5px}
+.login-head .logo-full{display:block;margin:0 auto 6px;height:44px;width:auto}
 
 /* menu latéral blanc, sélection sobre */
 .app{grid-template-columns:232px minmax(0,1fr);background:linear-gradient(to right,var(--surface) 231px,var(--line) 231px,var(--line) 232px,transparent 232px)}
