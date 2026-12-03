@@ -50,7 +50,7 @@ INCIDENT_WORDS = {
 }
 FIELD_LABELS = {"date": "la date", "amount_fcfa": "le montant", "liters": "les litres",
                 "odometer_km": "le kilométrage", "doc_type": "le type de document",
-                "expires_on": "la date d'échéance"}
+                "expires_on": "la date d'échéance", "fuel_level_pct": "le niveau de carburant"}
 
 HELP = (
     "Je suis l'assistant flotte. Envoyez-moi ici :\n"
@@ -355,7 +355,10 @@ class Agent:
         return found
 
     def _ask_back(self, ex: Extraction) -> str:
-        missing = [FIELD_LABELS.get(f, f) for f in (ex.missing_required() or ex.unreadable_fields)]
+        # Le niveau de carburant n'est jamais exigé : un compteur bien lu ne doit pas être redemandé pour lui.
+        missing = [FIELD_LABELS.get(f, f) for f in (ex.missing_required() or [
+            f for f in ex.unreadable_fields if not (ex.kind == "tableau_de_bord" and "carburant" in f.lower()
+                                                       or f == "fuel_level_pct")])]
         if missing:
             return f"Je n'arrive pas à lire {', '.join(missing)}. Pouvez-vous renvoyer une photo plus nette, à plat et bien éclairée ?"
         return "La photo est difficile à lire. Pouvez-vous en renvoyer une plus nette, à plat et bien éclairée ?"
@@ -688,6 +691,6 @@ def _norm(plate: str) -> str:
 
 def _fuel_text(pct, capacity) -> str:
     if pct is None:
-        return ""
+        return " (niveau de carburant non lu : cadrez bien la jauge E-F la prochaine fois)"
     liters = estimated_liters(pct, capacity)
     return f", carburant {pct:.0f} %" + (f" (environ {liters:.0f} L sur {float(capacity):g} L)" if liters is not None else "")
