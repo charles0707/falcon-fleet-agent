@@ -50,3 +50,11 @@ def test_compression_des_pieces_deja_rangees(pg):
         size, content = c.execute("SELECT size_bytes, content FROM stored_files WHERE key = %s", (key,)).fetchone()
         assert size == len(content) < len(big) / 4
         c.execute("DELETE FROM stored_files WHERE key = %s", (key,))
+
+
+def test_piece_locale_relue_pour_l_alerte(tmp_path):
+    from falcon_fleet.files import LocalFileStore
+    files = LocalFileStore(tmp_path)
+    key = files.save("falcon", b"\xff\xd8photo", "image/jpeg")
+    assert files.load("falcon", key) == (b"\xff\xd8photo", "image/jpeg")
+    assert files.load("autre", key) is None and files.load("falcon", "falcon/../../x") is None

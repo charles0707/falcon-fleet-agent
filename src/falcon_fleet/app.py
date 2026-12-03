@@ -14,7 +14,7 @@ from .agent import Agent
 from .jobs import Sender, run_daily_alerts
 from .models import Tenant
 from .store import Store
-from .telegram import parse_update
+from .telegram import parse_callback, parse_update
 
 log = logging.getLogger("falcon_fleet")
 
@@ -51,7 +51,12 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
             expected, x_telegram_bot_api_secret_token
         ):
             raise HTTPException(status_code=403)
-        msg = parse_update(await request.json())
+        update = await request.json()
+        cb = parse_callback(update)
+        if cb is not None:
+            background.add_task(_safe_callback, agent_for(tenant), tenant, cb)
+            return {"ok": True}
+        msg = parse_update(update)
         if msg is not None:
             # Réponse immédiate à Telegram ; la lecture de la photo peut prendre quelques secondes.
             background.add_task(_safe_handle, agent_for(tenant), tenant, msg)
@@ -77,6 +82,13 @@ def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: d
             log.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
     except Exception:
         log.exception("Échec des alertes du jour")
+
+
+def _safe_callback(agent: Agent, tenant: Tenant, cb) -> None:
+    try:
+        agent.handle_callback(tenant, cb)
+    except Exception:
+        log.exception("Échec du traitement d'un bouton (client %s)", tenant.slug)
 
 
 def _safe_handle(agent: Agent, tenant: Tenant, msg) -> None:

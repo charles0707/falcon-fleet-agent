@@ -46,6 +46,7 @@ def compress_image(content: bytes, media_type: str) -> tuple[bytes, str]:
 
 class FileStore(Protocol):
     def save(self, tenant_slug: str, content: bytes, media_type: str) -> str: ...
+    def load(self, tenant_slug: str, key: str) -> tuple[bytes, str] | None: ...
 
 
 class LocalFileStore:
@@ -60,6 +61,15 @@ class LocalFileStore:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
         return key
+
+    def load(self, tenant_slug: str, key: str) -> tuple[bytes, str] | None:
+        """Pièce rangée (contenu, type), ou None. Une clé d'un autre client n'est jamais lue."""
+        if not key.startswith(f"{tenant_slug}/") or ".." in key:
+            return None
+        path = self.root / key
+        if not path.is_file():
+            return None
+        return path.read_bytes(), mimetypes.guess_type(key)[0] or "application/octet-stream"
 
 
 class PostgresFileStore:
@@ -76,6 +86,18 @@ class PostgresFileStore:
             conn.execute("SET client_encoding TO 'UTF8'")
             self._insert(conn, tenant_slug, key, content, media_type)
         return key
+
+    def load(self, tenant_slug: str, key: str) -> tuple[bytes, str] | None:
+        """Pièce rangée (contenu, type), ou None ; lecture cloisonnée au client."""
+        import psycopg
+
+        with psycopg.connect(self._dsn, connect_timeout=10) as conn, conn.transaction():
+            row = conn.execute("SELECT id FROM tenants WHERE slug = %s", (tenant_slug,)).fetchone()
+            if row is None:
+                return None
+            conn.execute("SELECT set_config('app.tenant_id', %s, true)", (str(row[0]),))
+            found = conn.execute("SELECT content, media_type FROM stored_files WHERE key = %s", (key,)).fetchone()
+        return (bytes(found[0]), found[1]) if found else None
 
     @staticmethod
     def _insert(conn, tenant_slug: str, key: str, content: bytes, media_type: str) -> None:
