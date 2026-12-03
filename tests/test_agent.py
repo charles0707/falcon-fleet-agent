@@ -517,3 +517,4 @@ def test_releve_incertain_ne_redemande_pas_la_jauge(world):
 def test_consigne_de_lecture_de_la_jauge():
     from falcon_fleet.extraction import SYSTEM
     assert "E et F" in SYSTEM and "compteur de vitesse" in SYSTEM and "confidence porte sur le kilométrage" in SYSTEM
+    assert "bout fin" in SYSTEM and "graduation du milieu" in SYSTEM

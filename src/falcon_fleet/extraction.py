@@ -95,9 +95,16 @@ Règles :
   Relève aussi le niveau de carburant en pourcentage dans fuel_level_pct. Cherche la jauge partout :
   elle est souvent petite, logée dans le bas du compteur de vitesse ou du compte-tours, avec les
   lettres E et F (ou 0 et 1, ou ½) et une icône de pompe ; elle peut aussi être une barre de segments
-  sur l'écran central. Un affichage chiffré (« 35 % ») se reprend tel quel ; pour une aiguille, situe
-  sa pointe sur l'arc entre E (0) et F (100) : à mi-chemin = 50, au quart côté E = 25, aux trois
-  quarts = 75 ; pour des segments, segments allumés / segments au total. Une estimation à 10 % près
+  sur l'écran central. Un affichage chiffré (« 35 % ») se reprend tel quel ; pour des segments,
+  segments allumés / segments au total. Pour une aiguille, procède en trois temps :
+  1. Trouve le pivot : c'est le bout large de l'aiguille, sur le moyeu, au centre de l'arc E-F (sur
+     les petites jauges, sous l'arc). La pointe est le bout fin, près des graduations : c'est elle
+     qui donne le niveau, même si elle est courte ; ne lis jamais le niveau sur le bout large.
+  2. Compte les graduations de E à F (souvent 9, dont la graduation du milieu, souvent près de
+     l'icône de pompe) et repère entre quelles graduations tombe la pointe.
+  3. Niveau = rang de la graduation sous la pointe / nombre d'intervalles x 100 (E = 0, F = 100).
+     Ne prends pas la position de l'icône de pompe pour le milieu : seule la graduation du milieu
+     vaut 50. Une aiguille presque verticale mais penchée vers E est sous 50, vers F au-dessus. Une estimation à 10 % près
   suffit : ne mets pas le niveau dans unreadable_fields dès que l'aiguille ou les segments sont
   visibles. Voyant de réserve allumé sans jauge lisible = 10. Jauge réellement absente ou cachée : null.
   Dis dans engine_running si le moteur tourne : true si l'aiguille du compte-tours est au-dessus de 0
