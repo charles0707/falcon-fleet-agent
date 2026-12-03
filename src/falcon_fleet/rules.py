@@ -32,6 +32,18 @@ class Rules:
     receipt_window_minutes: int = 45
     sensor_gap_min_l: float = 5.0
     sensor_gap_ratio: float = 0.15
+    # Relevés du tableau de bord (releves.py).
+    gps_km_tolerance: float = 15.0          # km d'écart tolérés entre compteur photographié et GPS
+    gps_km_ratio: float = 0.10
+    gps_check_max_days: int = 7             # relevé précédent pris en compte pour la comparaison GPS
+    dashboard_clock_tolerance_minutes: int = 30
+    fill_photo_window_hours: int = 3        # photo « avant » et « après » le plein
+    gauge_gap_min_l: float = 10.0
+    gauge_gap_ratio: float = 0.25
+    gauge_consumption_min_km: float = 100.0
+    gauge_consumption_gap_ratio: float = 0.40
+    gauge_sensor_gap_pct: float = 20.0
+    low_fuel_pct: float = 15.0
     # Bilan de consommation par km et par heure moteur, le lundi, sur les N derniers jours.
     consumption_window_days: int = 14
     consumption_min_l: float = 20.0

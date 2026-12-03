@@ -34,6 +34,10 @@ class Store(Protocol):
                      expires_on: date | None, file_key: str | None) -> UUID: ...
     def open_incident(self, tenant_id: UUID, incident: Incident) -> UUID: ...
     def add_dashboard_reading(self, tenant_id: UUID, reading: dict) -> UUID: ...
+    def dashboard_readings(self, tenant_id: UUID, vehicle_id: UUID, start: datetime, end: datetime) -> list[dict]: ...
+    def find_duplicate_reading(self, tenant_id: UUID, file_sha256: str) -> datetime | None: ...
+    def fuel_expenses_between(self, tenant_id: UUID, vehicle_id: UUID, start: datetime, end: datetime) -> list[dict]: ...
+    def flag_expense(self, tenant_id: UUID, expense_id: UUID, anomaly: dict) -> str | None: ...
     def current_documents(self, tenant_id: UUID, vehicle_id: UUID | None = None) -> list[VehicleDocument]: ...
     def maintenance_plans(self, tenant_id: UUID) -> list[MaintenancePlan]: ...
     def alerts_sent(self, tenant_id: UUID, kind: str, ref_id: UUID) -> set[str]: ...
@@ -199,15 +203,51 @@ class PostgresStore:
         with self._tx(tenant_id) as c:
             rid = c.execute(
                 """INSERT INTO dashboard_readings (tenant_id, vehicle_id, driver_id, read_at, odometer_km,
-                       fuel_level_pct, warning_lights, file_key, recorded) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
-                   RETURNING id""",
+                       fuel_level_pct, warning_lights, file_key, recorded, file_sha256, anomalies)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, r["vehicle_id"], r["driver_id"], r["read_at"], r["odometer_km"], r["fuel_level_pct"],
-                 list(r["warning_lights"]), r["file_key"], r["recorded"])).fetchone()["id"]
+                 list(r["warning_lights"]), r["file_key"], r["recorded"], r.get("file_sha256"),
+                 json.dumps(r.get("anomalies") or []))).fetchone()["id"]
             if r["recorded"] and r["vehicle_id"] and r["fuel_level_pct"] is not None:
                 c.execute("""UPDATE vehicles SET fuel_level_pct = %s, fuel_level_at = %s
                              WHERE id = %s AND (fuel_level_at IS NULL OR fuel_level_at <= %s)""",
                           (r["fuel_level_pct"], r["read_at"], r["vehicle_id"], r["read_at"]))
             return rid
+
+    def dashboard_readings(self, tenant_id, vehicle_id, start, end):
+        """Relevés retenus d'un véhicule sur la période, du plus ancien au plus récent."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT read_at, odometer_km::float AS odometer_km, fuel_level_pct
+                                FROM dashboard_readings WHERE vehicle_id = %s AND recorded
+                                  AND read_at BETWEEN %s AND %s ORDER BY read_at""",
+                             (vehicle_id, start, end)).fetchall()
+
+    def find_duplicate_reading(self, tenant_id, file_sha256):
+        with self._tx(tenant_id) as c:
+            row = c.execute("""SELECT read_at FROM dashboard_readings WHERE file_sha256 = %s
+                               ORDER BY read_at LIMIT 1""", (file_sha256,)).fetchone()
+            return row["read_at"] if row else None
+
+    def fuel_expenses_between(self, tenant_id, vehicle_id, start, end):
+        """Reçus de carburant non rejetés d'un véhicule, datés à l'heure du ticket si elle est lue
+        (sinon à l'heure d'envoi), entre start et end."""
+        with self._tx(tenant_id) as c:
+            tz = c.execute("SELECT timezone FROM tenants WHERE id = %s", (tenant_id,)).fetchone()["timezone"]
+            return c.execute(
+                """SELECT id, liters::float AS liters, status, at FROM (
+                       SELECT id, liters, status,
+                              CASE WHEN spent_on IS NOT NULL AND receipt_time IS NOT NULL
+                                   THEN (spent_on + receipt_time) AT TIME ZONE %s ELSE created_at END AS at
+                       FROM expenses WHERE vehicle_id = %s AND category = 'carburant' AND status <> 'rejete') e
+                   WHERE at BETWEEN %s AND %s ORDER BY at""", (tz, vehicle_id, start, end)).fetchall()
+
+    def flag_expense(self, tenant_id, expense_id, anomaly):
+        """Ajoute un contrôle en échec à un reçu ; un reçu enregistré repasse « à vérifier »."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("""UPDATE expenses SET anomalies = anomalies || %s::jsonb,
+                                   status = CASE WHEN status = 'enregistre' THEN 'a_verifier' ELSE status END
+                               WHERE id = %s RETURNING status""", (json.dumps([anomaly]), expense_id)).fetchone()
+            return row["status"] if row else None
 
     def open_incident(self, tenant_id, i: Incident):
         with self._tx(tenant_id) as c:
@@ -480,6 +520,35 @@ class MemoryStore:
         rid = uuid.uuid4()
         self.readings.append({"id": rid, "tenant_id": tenant_id, **reading})
         return rid
+
+    def dashboard_readings(self, tenant_id, vehicle_id, start, end):
+        return sorted((r for r in self.readings if r["tenant_id"] == tenant_id and r["vehicle_id"] == vehicle_id
+                       and r["recorded"] and start <= r["read_at"] <= end), key=lambda r: r["read_at"])
+
+    def find_duplicate_reading(self, tenant_id, file_sha256):
+        return next((r["read_at"] for r in self.readings
+                     if r["tenant_id"] == tenant_id and r.get("file_sha256") == file_sha256), None)
+
+    def fuel_expenses_between(self, tenant_id, vehicle_id, start, end):
+        out = []
+        tz = self.tenants[tenant_id].tz if tenant_id in self.tenants else timezone.utc
+        for t, eid, e in self.expenses:
+            if t != tenant_id or e.vehicle_id != vehicle_id or e.category != "carburant" or e.status == "rejete":
+                continue
+            at = (datetime.combine(e.spent_on, e.receipt_time, tz) if e.spent_on and e.receipt_time
+                  else getattr(e, "created_at", None) or datetime.now(timezone.utc))
+            if start <= at <= end:
+                out.append({"id": eid, "liters": e.liters, "status": e.status, "at": at})
+        return sorted(out, key=lambda x: x["at"])
+
+    def flag_expense(self, tenant_id, expense_id, anomaly):
+        for t, eid, e in self.expenses:
+            if t == tenant_id and eid == expense_id:
+                e.anomalies.append(anomaly)
+                if e.status == "enregistre":
+                    e.status = "a_verifier"
+                return e.status
+        return None
 
     def open_incident(self, tenant_id, incident):
         iid = uuid.uuid4()

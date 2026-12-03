@@ -16,7 +16,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
-from .controls import Anomaly, advance_balance, check_receipt, check_telemetry
+from . import releves
+from .controls import Anomaly, advance_balance, check_receipt, check_telemetry, usage
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
 from .files import FileStore, compress_image, media_type_for
@@ -55,7 +56,7 @@ FIELD_LABELS = {"date": "la date", "amount_fcfa": "le montant", "liters": "les l
 HELP = (
     "Je suis l'assistant flotte. Envoyez-moi ici :\n"
     "• la photo de chaque reçu (carburant, péage, réparation), le jour même ;\n"
-    "• la photo du tableau de bord quand je vous la demande ;\n"
+    "• la photo du tableau de bord (compteur et jauge visibles) avant et après chaque plein ;\n"
     "• tout incident (panne, accident, amende), avec une photo et le lieu ;\n"
     "• la photo d'un document renouvelé (assurance, visite technique…).\n\n"
     "Commandes : /echeances pour voir les échéances de votre véhicule, /solde pour vos avances "
@@ -283,7 +284,7 @@ class Agent:
         if ex.kind in CATEGORY_BY_KIND:
             return self._expense(tenant, driver, vehicle, msg, ex, key, sure, hashlib.sha256(content).hexdigest())
         if ex.kind == "tableau_de_bord":
-            return self._dashboard(tenant, driver, vehicle, msg, ex, sure, key)
+            return self._dashboard(tenant, driver, vehicle, msg, ex, sure, key, hashlib.sha256(content).hexdigest())
         if ex.kind == "document_vehicule":
             return self._vehicle_document(tenant, driver, vehicle, msg, ex, key, sure)
         self.reply(tenant, msg.chat_id, "Photo bien reçue, je la transmets au référent.", driver)
@@ -457,6 +458,18 @@ class Agent:
                 anomalies += check_telemetry(samples, at, ex.liters, rules)
             except Exception:  # Wialon indisponible : le reçu suit son cours sans ce contrôle
                 log.exception("Lecture Wialon impossible pour %s", vehicle.label)
+        if vehicle and vehicle.tank_capacity_l and ex.liters and ex.date and ex.receipt_time:
+            # Photos du tableau de bord avant et après le plein déjà reçues (reçu envoyé en dernier).
+            at = datetime.combine(ex.date, ex.receipt_time, tenant.tz)
+            window = timedelta(hours=rules.fill_photo_window_hours)
+            near = [r for r in self.store.dashboard_readings(tenant.id, vehicle.id, at - window, at + window)
+                    if r["fuel_level_pct"] is not None]
+            before = [r for r in near if r["read_at"] <= at]
+            after = [r for r in near if r["read_at"] > at]
+            if before and after and (a := releves.fill_gap(float(before[-1]["fuel_level_pct"]),
+                                                            float(after[0]["fuel_level_pct"]),
+                                                            vehicle.tank_capacity_l, ex.liters, rules)):
+                anomalies.append(a)
         return anomalies
 
     # -- avances de carburant ---------------------------------------------------------------------
@@ -575,8 +588,13 @@ class Agent:
                 self.reply(tenant, driver.telegram_chat_id, f"Votre reçu {what} n'a pas été accepté par le "
                                                             "référent. Rapprochez-vous de lui si besoin.", driver)
 
-    def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure, key=None) -> None:
+    def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure, key=None, sha256=None) -> None:
         recorded = False
+        rules = tenant.rules
+        blocking: list[Anomaly] = []      # relevé non retenu, le référent tranche
+        notes: list[Anomaly] = []         # relevé retenu, le référent est prévenu
+        if vehicle and sure and ex.odometer_km:
+            blocking, notes = self._reading_checks(tenant, vehicle, msg, ex, sha256)
         if vehicle and sure and ex.odometer_km and _plate_mismatch(vehicle, ex):
             text = (f"Ce tableau de bord semble être celui du véhicule {ex.plate_seen}, alors que vous êtes "
                     f"affecté à {vehicle.label}. Je le transmets au référent pour vérification.")
@@ -589,6 +607,11 @@ class Agent:
             self.notify_referents(tenant, f"{vehicle.label} : relevé de {num(ex.odometer_km)} km envoyé par "
                                           f"{driver.full_name}, inférieur au dernier connu "
                                           f"({num(float(vehicle.odometer_km))} km). Non enregistré, à vérifier.")
+        elif vehicle and sure and ex.odometer_km and blocking:
+            text = "Photo du tableau de bord reçue. Je la transmets au référent pour vérification."
+            self.notify_referents(tenant, f"{vehicle.label} : relevé de {num(ex.odometer_km)} km envoyé par "
+                                          f"{driver.full_name}, non enregistré :"
+                                          + "".join(f"\n• {a.text}" for a in blocking))
         elif vehicle and sure and ex.odometer_km:
             self.store.update_odometer(tenant.id, vehicle.id, ex.odometer_km, "photo")
             self.store.audit(tenant.id, "agent", "releve_compteur", "vehicle", vehicle.id,
@@ -601,10 +624,18 @@ class Agent:
             text = self._ask_back(ex)
         else:
             text = "Photo du tableau de bord reçue."
+        if recorded and ex.fuel_level_pct is not None:
+            notes += self._fuel_checks(tenant, vehicle, msg, ex)
+            if ex.fuel_level_pct <= rules.low_fuel_pct:
+                notes.append(Anomaly("niveau_bas", f"niveau de carburant bas ({ex.fuel_level_pct:.0f} %)"))
         self.store.add_dashboard_reading(tenant.id, {
             "vehicle_id": vehicle.id if vehicle else None, "driver_id": driver.id, "read_at": msg.sent_at,
             "odometer_km": ex.odometer_km, "fuel_level_pct": ex.fuel_level_pct,
-            "warning_lights": ex.warning_lights, "file_key": key, "recorded": recorded})
+            "warning_lights": ex.warning_lights, "file_key": key, "recorded": recorded, "file_sha256": sha256,
+            "anomalies": [{"code": a.code, "texte": a.text} for a in blocking + notes]})
+        if recorded and notes:
+            self.notify_referents(tenant, f"{vehicle.label} : relevé de {driver.full_name} enregistré, à surveiller :"
+                                          + "".join(f"\n• {a.text}" for a in notes))
         if ex.warning_lights:
             lights = ", ".join(ex.warning_lights)
             self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
@@ -613,6 +644,74 @@ class Agent:
             self.notify_referents(tenant, f"{driver.full_name} ({vehicle.label if vehicle else 'sans véhicule'}) : "
                                           f"voyant(s) allumé(s) — {lights}.")
         self.reply(tenant, msg.chat_id, text, driver)
+
+    def _reading_checks(self, tenant, vehicle, msg, ex: Extraction, sha256) -> tuple[list[Anomaly], list[Anomaly]]:
+        """Photo ancienne ou déjà envoyée : (contrôles bloquants, remarques)."""
+        rules, now = tenant.rules, msg.sent_at
+        blocking, notes = [], []
+        if sha256 and (first := self.store.find_duplicate_reading(tenant.id, sha256)):
+            blocking.append(Anomaly("photo_deja_envoyee", f"photo déjà envoyée le "
+                                                          f"{first.astimezone(tenant.tz):%d/%m/%Y à %H:%M}"))
+        gap = releves.clock_gap_minutes(ex.display_time, now.astimezone(tenant.tz))
+        if gap is not None and gap > rules.dashboard_clock_tolerance_minutes:
+            # Horloge souvent mal réglée : simple remarque, le GPS tranche quand il est là.
+            notes.append(Anomaly("heure_affichee", f"le tableau de bord affiche {ex.display_time:%H:%M}, photo "
+                                                   f"envoyée à {now.astimezone(tenant.tz):%H:%M}"))
+        if self.telemetry and vehicle.wialon_unit_id:
+            previous = self.store.dashboard_readings(tenant.id, vehicle.id,
+                                                     now - timedelta(days=rules.gps_check_max_days), now)
+            previous = [r for r in previous if r["odometer_km"] is not None]
+            try:
+                if previous:
+                    last = previous[-1]
+                    samples = self.telemetry.samples(vehicle.wialon_unit_id, last["read_at"], now)
+                    if len(samples) >= 2 and (a := releves.gps_gap(ex.odometer_km, float(last["odometer_km"]),
+                                                                   usage(samples).distance_km,
+                                                                   last["read_at"].astimezone(tenant.tz), rules)):
+                        blocking.append(a)
+                if ex.fuel_level_pct is not None and vehicle.tank_capacity_l:
+                    recent = [s for s in self.telemetry.samples(vehicle.wialon_unit_id, now - timedelta(minutes=30), now)
+                              if s.fuel_l is not None]
+                    if recent and (a := releves.sensor_gap(ex.fuel_level_pct, recent[-1].fuel_l,
+                                                           vehicle.tank_capacity_l, rules)):
+                        notes.append(a)
+            except Exception:  # Wialon indisponible : le relevé suit son cours sans ce contrôle
+                log.exception("Lecture Wialon impossible pour %s", vehicle.label)
+        return blocking, notes
+
+    def _fuel_checks(self, tenant, vehicle, msg, ex: Extraction) -> list[Anomaly]:
+        """Relevé retenu avec un niveau de carburant : plein contrôlé par la photo d'avant, et
+        consommation depuis le relevé précédent."""
+        rules, now, out = tenant.rules, msg.sent_at, []
+        window = timedelta(hours=rules.fill_photo_window_hours)
+        cap = vehicle.tank_capacity_l
+        if not cap:
+            return out
+        with_fuel = [r for r in self.store.dashboard_readings(tenant.id, vehicle.id,
+                                                              now - timedelta(days=rules.gps_check_max_days), now)
+                     if r["fuel_level_pct"] is not None and r["read_at"] < now]
+        fills = self.store.fuel_expenses_between(tenant.id, vehicle.id, now - window, now)
+        for fill in fills:   # photo d'après le plein : on cherche la photo d'avant
+            before = [r for r in with_fuel if fill["at"] - window <= r["read_at"] <= fill["at"]]
+            if before and (a := releves.fill_gap(float(before[-1]["fuel_level_pct"]), ex.fuel_level_pct, cap,
+                                                  fill["liters"], rules)):
+                status = self.store.flag_expense(tenant.id, fill["id"], {"code": a.code, "texte": a.text})
+                self.store.audit(tenant.id, "agent", "controle_jauge", "expense", fill["id"], {"texte": a.text})
+                ref = expense_ref(fill["id"])
+                out.append(Anomaly(a.code, f"reçu {ref} : {a.text}"
+                                   + (f". Reçu repassé à vérifier : /valider {ref} ou /rejeter {ref}"
+                                      if status == "a_verifier" else "")))
+        if with_fuel and with_fuel[-1]["odometer_km"] is not None:
+            prev = with_fuel[-1]
+            purchased = sum(f["liters"] or 0 for f in self.store.fuel_expenses_between(
+                tenant.id, vehicle.id, prev["read_at"], now))
+            _, a = releves.consumption_gap(km=ex.odometer_km - float(prev["odometer_km"]),
+                                           before_pct=float(prev["fuel_level_pct"]), after_pct=ex.fuel_level_pct,
+                                           purchased_l=purchased, capacity_l=cap,
+                                           reference_l_100km=vehicle.fuel_reference_l_100km, rules=rules)
+            if a:
+                out.append(a)
+        return out
 
     def _vehicle_document(self, tenant, driver, vehicle, msg, ex: Extraction, key, sure) -> None:
         if vehicle is None or ex.doc_type not in DOC_LABELS:
