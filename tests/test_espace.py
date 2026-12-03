@@ -100,7 +100,7 @@ def espace(pg):
         for slug in ("espace-a", "espace-b"):
             tid = ids[slug]
             for table in ("ai_usage", "alerts_sent", "client_users", "audit_log", "fuel_advances", "incidents", "expenses", "stored_files",
-                          "maintenance_plans", "vehicle_documents", "messages", "drivers", "vehicles"):
+                          "maintenance_plans", "vehicle_pieces", "vehicle_documents", "messages", "drivers", "vehicles"):
                 c.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tid,))
             c.execute("DELETE FROM tenants WHERE id = %s", (tid,))
 
@@ -654,3 +654,75 @@ def test_outils_de_l_assistant_sur_la_vraie_base(espace, pg):
     assert tools.run("incidents", {})["incidents"][0]["description"] == "Batterie à plat"
     other = FleetTools(st, st.get_tenant("espace-b"), TODAY)
     assert other.run("flotte", {})["vehicules"] == []
+
+
+def _png() -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+    out = BytesIO()
+    Image.effect_noise((1200, 900), 40).convert("RGB").resize((2400, 1800)).save(out, "PNG")  # ~6 Mo
+    return out.getvalue()
+
+
+def test_dossier_administratif(espace, pg):
+    app, ids, _ = espace
+    a = ids["espace-a"]
+    with psycopg.connect(pg[0]) as c:
+        dokker = c.execute("SELECT id FROM vehicles WHERE tenant_id = %s AND label LIKE '4868%%'", (a,)).fetchone()[0]
+    base = "/espace/espace-a/administratif"
+
+    lecteur = connect(app, "espace-a", "direction@a.example")
+    page = lecteur.get(base)
+    assert page.status_code == 200 and "Dossiers complets" in page.text and "0/2" in page.text
+    assert "carte grise, assurance, vignette" in page.text          # la visite technique est déjà là
+    assert "Ranger la pièce" not in lecteur.get(f"{base}/{dokker}").text
+    csrf = csrf_of(lecteur, "espace-a")
+    r = lecteur.post(f"{base}/{dokker}", data={"csrf": csrf, "type": "piece:autre", "title": "x"},
+                     files={"file": ("a.pdf", b"%PDF-1.4 x", "application/pdf")}, follow_redirects=False)
+    assert r.status_code == 403
+
+    ref = connect(app, "espace-a", "referent@a.example")
+    csrf = csrf_of(ref, "espace-a")
+
+    def send(kind, content, **fields):
+        return ref.post(f"{base}/{dokker}", data={"csrf": csrf, "type": kind, **fields},
+                        files={"file": ("piece", content, "application/octet-stream")},
+                        follow_redirects=False).headers["location"]
+
+    png = _png()
+    assert send("piece:facture_achat", png).endswith("err=intitule")
+    assert send("doc:assurance", b"%PDF-1.4 x").endswith("err=echeance")
+    assert send("piece:autre", b"MZ pas une image", title="Virus").endswith("err=fichier")
+    assert send("piece:facture_achat", png, title="Facture CFAO", doc_date="2024-03-12",
+                note="Achat neuf").endswith("ok=piece")
+    assert send("doc:assurance", b"%PDF-1.4 ancienne", expires_on="2026-12-31").endswith("ok=papier")
+    assert send("doc:assurance", b"%PDF-1.4 nouvelle", expires_on="2027-12-31", number="AX-77").endswith("ok=papier")
+    assert send("doc:carte_grise", png).endswith("ok=papier")      # sans échéance
+
+    folder = ref.get(f"{base}/{dokker}").text
+    assert "Facture CFAO" in folder and "Achat neuf" in folder and "31/12/2027" in folder and "AX-77" in folder
+    assert "1 précédent" in folder and "EN VIGUEUR" in folder
+    piece_id = re.search(r"fichier/piece/([0-9a-f-]+)", folder)[1]
+    doc_ids = re.findall(r"fichier/doc/([0-9a-f-]+)", folder)
+    photo = ref.get(f"{base}/fichier/piece/{piece_id}")
+    assert photo.status_code == 200 and photo.headers["content-type"] == "image/jpeg"
+    assert len(photo.content) < len(png) / 3 and "sandbox" in photo.headers["content-security-policy"]
+    pdfs = {lecteur.get(f"{base}/fichier/doc/{d}").content for d in doc_ids}
+    assert {b"%PDF-1.4 ancienne", b"%PDF-1.4 nouvelle"} <= pdfs     # l'historique reste consultable
+    binder = lecteur.get(base).text                                 # DOKKER : il ne manque plus que la vignette
+    assert ">3/4<" in binder and "<td class=\"wrap-text\">vignette</td>" in binder and ">2/3<" in binder
+
+    r = ref.post(f"{base}/pieces/{piece_id}/archiver", data={"csrf": csrf}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=archive")
+    assert "Pièces archivées (1)" in ref.get(f"{base}/{dokker}").text
+    ref.post(f"{base}/pieces/{piece_id}/restaurer", data={"csrf": csrf})
+    assert "Pièces archivées" not in ref.get(f"{base}/{dokker}").text
+
+    b = connect(app, "espace-b", "direction@b.example")
+    assert b.get(f"/espace/espace-b/administratif/{dokker}").status_code == 404
+    assert b.get(f"/espace/espace-b/administratif/fichier/piece/{piece_id}").status_code == 404
+    assert b.get(f"/espace/espace-b/administratif/fichier/doc/{doc_ids[0]}").status_code == 404
+    with psycopg.connect(pg[0]) as c:
+        actions = {r[0] for r in c.execute("SELECT action FROM audit_log WHERE tenant_id = %s", (a,))}
+    assert {"dossier_piece", "dossier_papier", "dossier_archive", "dossier_restaure"} <= actions

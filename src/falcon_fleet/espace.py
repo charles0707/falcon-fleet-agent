@@ -29,7 +29,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, KINDS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
-from . import charts, espace_carte, espace_gestion, ui
+from . import charts, espace_carte, espace_dossier, espace_gestion, ui
 from .espace_store import EspaceStore
 from .extraction import quota_of, quota_state
 from .store import PostgresStore
@@ -57,8 +57,8 @@ ERRORS = {
     "deja_traite": "Ce reçu a déjà été traité : rien n'a été changé.",
 }
 
-ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES}
-ALL_ERRORS = {**ERRORS, **espace_gestion.ERRORS}
+ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES, **espace_dossier.MESSAGES}
+ALL_ERRORS = {**ERRORS, **espace_gestion.ERRORS, **espace_dossier.ERRORS}
 
 
 @dataclass
@@ -93,6 +93,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <a href="{{ base }}/carte" class="{{ 'on' if page == 'carte' }}">{{ icon('map') }}Carte en direct</a>
 <a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' and not filtre }}">{{ icon('receipt') }}Dépenses et reçus</a>
 {% if page == 'depenses' %}<div class="subitems">{% for key, label in expense_filters.items() if key %}<a href="{{ base }}/depenses?mois={{ mois }}&amp;filtre={{ key }}" class="sub {{ 'on' if filtre == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
+<a href="{{ base }}/administratif" class="{{ 'on' if page == 'administratif' }}">{{ icon('folder') }}Administratif</a>
 {% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' and section == 'synthese' }}">{{ icon('fleet') }}Gestion de la flotte</a>
 {% if page == 'gestion' %}<div class="subitems">{% for key, label in [('documents', 'Documents'), ('entretiens', 'Entretiens'), ('chauffeurs', 'Chauffeurs'), ('avances', 'Avances carburant'), ('incidents', 'Incidents'), ('vehicules', 'Véhicules'), ('equipe', 'Équipe et alertes')] %}<a href="{{ base }}/gestion/{{ key }}" class="sub {{ 'on' if section == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}{% endif %}
 <a href="{{ base }}/compte" class="{{ 'on' if page == 'compte' }}">{{ icon('user') }}Mon compte</a>
@@ -319,7 +320,7 @@ EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "account": ACCOUNT, "home": HOME,
                                              "expenses": EXPENSES, "period": PERIOD, "gestion": espace_gestion.GESTION,
-                                             "carte": espace_carte.CARTE}),
+                                             "carte": espace_carte.CARTE, "dossier": espace_dossier.DOSSIER}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff",
@@ -577,17 +578,31 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         e = st.expense(t.id, expense_id)
         if not e or not e["receipt_file_key"]:
             raise HTTPException(status_code=404)
-        found = st.stored_file(t.id, e["receipt_file_key"])
+        return serve(t, e["receipt_file_key"])
+
+    def serve(t, key: str) -> Response:
+        """Pièce du client (reçu, papier, facture…), affichée sans rien pouvoir exécuter."""
+        found = st.stored_file(t.id, key)
         if found:
             media_type, content = found["media_type"], bytes(found["content"])
         else:
-            content, media_type = _local_file(deps.files_root, e["receipt_file_key"], t.slug)
+            content, media_type = _local_file(deps.files_root, key, t.slug)
         if media_type not in ("image/jpeg", "image/png", "image/webp", "application/pdf"):
             media_type = "application/octet-stream"
         return Response(content, media_type=media_type,
                         headers={**HEADERS, "Content-Security-Policy": "default-src 'none'; img-src 'self'; "
                                                                       "frame-ancestors 'none'; sandbox",
                                  "Content-Disposition": "inline"})
+
+    def save_file(t, content: bytes, media_type: str) -> str:
+        key = espace_dossier.new_key(t.slug, media_type)
+        if deps.files_root:  # développement : pièces sur disque
+            path = Path(deps.files_root) / key
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        else:
+            st.save_file(t.id, key, content, media_type)
+        return key
 
     def review(request: Request, slug: str, expense_id: UUID, csrf: str, accept: bool, vehicle: str = ""):
         t = tenant_or_404(slug)
@@ -624,6 +639,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
 
     espace_gestion.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                  check_csrf=check_csrf, page=page, notify=deps.notify, roles=ROLES))
+    espace_dossier.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
+                                                 check_csrf=check_csrf, page=page, serve=serve, save=save_file))
     espace_carte.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require, page=page,
                                                telemetry=deps.telemetry, cache=deps.map_cache))
 

@@ -185,6 +185,64 @@ class EspaceStore(PostgresStore):
         with self._tx(tenant_id) as c:
             return c.execute("SELECT media_type, content FROM stored_files WHERE key = %s", (key,)).fetchone()
 
+    def save_file(self, tenant_id: UUID, key: str, content: bytes, media_type: str) -> None:
+        """Range une pièce ajoutée depuis l'espace client (même table que les photos reçues par le bot)."""
+        with self._tx(tenant_id) as c:
+            c.execute("""INSERT INTO stored_files (tenant_id, key, media_type, size_bytes, content)
+                         VALUES (%s, %s, %s, %s, %s)""", (tenant_id, key, media_type, len(content), content))
+
+    # -- dossier administratif des véhicules -----------------------------------------------------------
+
+    def binder_counts(self, tenant_id: UUID) -> dict:
+        """Par véhicule : types de documents à échéance en vigueur, pièces classées et fichiers joints."""
+        with self._tx(tenant_id) as c:
+            docs = c.execute("""SELECT vehicle_id, array_agg(doc_type) AS types,
+                                       count(*) FILTER (WHERE file_key IS NOT NULL) AS with_file
+                                FROM vehicle_documents WHERE status = 'en_vigueur' GROUP BY vehicle_id""").fetchall()
+            pieces = c.execute("""SELECT vehicle_id, count(*) AS n FROM vehicle_pieces WHERE archived_at IS NULL
+                                  GROUP BY vehicle_id""").fetchall()
+        out: dict = {}
+        for r in docs:
+            out.setdefault(r["vehicle_id"], {})["types"] = set(r["types"])
+            out[r["vehicle_id"]]["with_file"] = r["with_file"]
+        for r in pieces:
+            out.setdefault(r["vehicle_id"], {})["pieces"] = r["n"]
+        return out
+
+    def vehicle_document_history(self, tenant_id: UUID, vehicle_id: UUID) -> list[dict]:
+        """Tous les documents à échéance du véhicule, en vigueur puis remplacés, du plus récent au plus ancien."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT id, doc_type, number, expires_on, file_key, status, created_at
+                                FROM vehicle_documents WHERE vehicle_id = %s
+                                ORDER BY status = 'remplace', created_at DESC""", (vehicle_id,)).fetchall()
+
+    def vehicle_document(self, tenant_id: UUID, doc_id: UUID) -> dict | None:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT * FROM vehicle_documents WHERE id = %s", (doc_id,)).fetchone()
+
+    def vehicle_pieces(self, tenant_id: UUID, vehicle_id: UUID) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT * FROM vehicle_pieces WHERE vehicle_id = %s
+                                ORDER BY archived_at IS NOT NULL, coalesce(doc_date, created_at::date) DESC,
+                                         created_at DESC""", (vehicle_id,)).fetchall()
+
+    def vehicle_piece(self, tenant_id: UUID, piece_id: UUID) -> dict | None:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT * FROM vehicle_pieces WHERE id = %s", (piece_id,)).fetchone()
+
+    def add_piece(self, tenant_id: UUID, vehicle_id: UUID, *, kind: str, title: str, doc_date: date | None,
+                  note: str | None, file_key: str, media_type: str, added_by: str) -> UUID:
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """INSERT INTO vehicle_pieces (tenant_id, vehicle_id, kind, title, doc_date, note, file_key,
+                       media_type, added_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (tenant_id, vehicle_id, kind, title, doc_date, note, file_key, media_type, added_by)).fetchone()["id"]
+
+    def set_piece_archived(self, tenant_id: UUID, piece_id: UUID, archived: bool) -> dict | None:
+        with self._tx(tenant_id) as c:
+            return c.execute("""UPDATE vehicle_pieces SET archived_at = CASE WHEN %s THEN now() END
+                                WHERE id = %s RETURNING vehicle_id""", (archived, piece_id)).fetchone()
+
     # -- gestion du parc (partagée avec l'espace d'administration) ---------------------------------
 
     def update_vehicle(self, tenant_id: UUID, vehicle_id: UUID, values: dict) -> None:
