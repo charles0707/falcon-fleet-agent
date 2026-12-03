@@ -21,7 +21,7 @@ from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
 from .files import FileStore, compress_image, media_type_for
 from .maintenance import maintenance_due, maintenance_next_text
-from .models import Driver, Expense, Incident, Tenant
+from .models import Driver, Expense, Incident, Tenant, estimated_liters
 from .store import DuplicateReceipt, Store, expense_ref
 from .telegram import IncomingMessage
 from .wialon import Telemetry
@@ -593,8 +593,7 @@ class Agent:
             recorded = True
             when = msg.sent_at.astimezone(tenant.tz)
             text = (f"Relevé du {when:%d/%m/%Y} à {when:%H:%M} enregistré pour {vehicle.label} : "
-                    f"{num(ex.odometer_km)} km" + (f", carburant {ex.fuel_level_pct:.0f} %"
-                                                    if ex.fuel_level_pct is not None else "") + ".")
+                    f"{num(ex.odometer_km)} km" + _fuel_text(ex.fuel_level_pct, vehicle.tank_capacity_l) + ".")
         elif not (vehicle and sure):
             text = self._ask_back(ex)
         else:
@@ -685,3 +684,10 @@ def _fold(text: str) -> str:
 
 def _norm(plate: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", plate.upper())
+
+
+def _fuel_text(pct, capacity) -> str:
+    if pct is None:
+        return ""
+    liters = estimated_liters(pct, capacity)
+    return f", carburant {pct:.0f} %" + (f" (environ {liters:.0f} L sur {float(capacity):g} L)" if liters is not None else "")

@@ -14,6 +14,7 @@ from .controls import AdvanceBalance
 from .deadlines import DOC_LABELS, DocStatus, days_left, document_status
 from .maintenance import MaintenanceStatus, maintenance_due, maintenance_next_text
 from .rules import Rules
+from .models import estimated_liters
 
 # Dépenses comptées dans les totaux : enregistrées ou validées (un reçu « à vérifier » ou rejeté
 # n'est pas compté tant que le référent ne l'a pas tranché).
@@ -205,7 +206,8 @@ def _fuel_cells(v: dict) -> tuple[str, str, str]:
     if pct is None:
         return "—", "", "muted"
     at = v.get("fuel_level_at")
-    return (f"{pct} %", f"photo, {at:%d/%m/%Y %H:%M}" if at else "photo",
+    liters = estimated_liters(pct, v.get("tank_capacity_l"))
+    return (f"{pct} %" + (f" · ≈ {liters:.0f} L" if liters is not None else ""), f"photo, {at:%d/%m/%Y %H:%M}" if at else "photo",
             "critical" if pct <= 15 else "warning" if pct <= 30 else "good")
 
 

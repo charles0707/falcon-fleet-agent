@@ -19,7 +19,7 @@ from .dashboard import consumption_by_driver, consumption_of
 from .deadlines import DOC_LABELS, DocStatus, days_left, document_status
 from .extraction import MODEL, Usage
 from .maintenance import MaintenanceStatus, maintenance_due
-from .models import Tenant
+from .models import Tenant, estimated_liters
 
 log = logging.getLogger("falcon_fleet")
 
@@ -168,6 +168,7 @@ class FleetTools:
                 "compteur_km": _r(v.get("odometer_km")),
                 "reference_l_100km": _r(v.get("fuel_reference_l_100km"), 1),
                 "carburant_pct": v.get("fuel_level_pct"),
+                "carburant_litres_estimes": estimated_liters(v.get("fuel_level_pct"), v.get("tank_capacity_l")),
                 "carburant_releve_le": v["fuel_level_at"].astimezone(self.tenant.tz).strftime("%d/%m/%Y %H:%M")
                 if v.get("fuel_level_at") else None,
                 "position": None if p is None else {
