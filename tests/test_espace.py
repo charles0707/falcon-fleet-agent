@@ -790,3 +790,36 @@ def test_compteur_wialon_valide_puis_annule_par_le_referent(espace, pg):
     b = connect(app, "espace-b", "direction@b.example")                    # autre client : rien
     r = b.post(f"/espace/espace-b/releves/{rid}/wialon/annuler", data={"csrf": csrf_of(b, "espace-b")})
     assert r.status_code == 404
+
+
+def test_changement_de_vehicule_confirme_par_le_referent(espace, pg):
+    app, ids, sent = espace
+    admin_dsn, _ = pg
+    a = ids["espace-a"]
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        v1, d1 = c.execute("""SELECT v.id, d.id FROM drivers d JOIN vehicles v ON v.id = d.vehicle_id
+                              WHERE d.tenant_id = %s LIMIT 1""", (a,)).fetchone()
+        c.execute("UPDATE drivers SET telegram_chat_id = 555 WHERE id = %s", (d1,))
+        gwm = c.execute("""INSERT INTO vehicles (tenant_id, label, plate, odometer_km) VALUES
+                           (%s, 'GREAT WALL', 'AA-193 VB-01', 23400) RETURNING id""", (a,)).fetchone()[0]
+        rid, rid2 = [c.execute("""INSERT INTO dashboard_readings (tenant_id, vehicle_id, driver_id, read_at, odometer_km,
+                                  fuel_level_pct, recorded, file_key, proposed_vehicle_id, change_status)
+                                  VALUES (%s,%s,%s,now(),%s,40,false,'espace-a/recu.jpg',%s,'a_confirmer')
+                                  RETURNING id""", (a, v1, d1, km, gwm)).fetchone()[0] for km in (23476, 23480)]
+    g = connect(app, "espace-a", "referent@a.example")
+    csrf = csrf_of(g, "espace-a")
+    page = _plain(g.get("/espace/espace-a/alertes").text)
+    assert "est passé de 4868 LL 01 · DOKKER à GREAT WALL" in page and "Compteur photographié à 23 476 km" in page
+    r = g.post(f"/espace/espace-a/releves/{rid}/vehicule/confirmer", data={"csrf": csrf}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=vehicule_confirme")
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT vehicle_id FROM drivers WHERE id = %s", (d1,)).fetchone()[0] == gwm
+        assert c.execute("SELECT odometer_km, fuel_level_pct FROM vehicles WHERE id = %s", (gwm,)).fetchone() == (23476, 40)
+        assert c.execute("SELECT vehicle_id, recorded FROM dashboard_readings WHERE id = %s", (rid,)).fetchone() == (gwm, True)
+    assert sent[-1][1] == 555 and "vous êtes maintenant affecté à GREAT WALL" in sent[-1][2]
+    r = g.post(f"/espace/espace-a/releves/{rid}/vehicule/confirmer", data={"csrf": csrf}, follow_redirects=False)
+    assert r.headers["location"].endswith("err=vehicule_traite")
+    g.post(f"/espace/espace-a/releves/{rid2}/vehicule/refuser", data={"csrf": csrf})
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT change_status FROM dashboard_readings WHERE id = %s", (rid2,)).fetchone()[0] == "refuse"
+    assert "n'a pas confirmé votre passage sur GREAT WALL" in sent[-1][2]

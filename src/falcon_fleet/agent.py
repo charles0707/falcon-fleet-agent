@@ -184,6 +184,10 @@ class Agent:
             return self._driver_balance(tenant, driver, msg.chat_id)
         answer = re.fullmatch(r"(oui|non)\W*(\d[\d .]*)?\W*", text.lower())
         if answer:
+            change = None if answer[2] else self.store.pending_vehicle_change(
+                tenant.id, driver.id, msg.sent_at - timedelta(hours=tenant.rules.vehicle_change_answer_hours))
+            if change:
+                return self._answer_vehicle_change(tenant, driver, msg.chat_id, change, answer[1] == "oui")
             pending = [a for a in self.store.advances(tenant.id, driver.id) if a.status == "en_attente"]
             if answer[2]:
                 amount = int(re.sub(r"\D", "", answer[2]))
@@ -593,14 +597,45 @@ class Agent:
         rules = tenant.rules
         blocking: list[Anomaly] = []      # relevé non retenu, le référent tranche
         notes: list[Anomaly] = []         # relevé retenu, le référent est prévenu
-        if vehicle and sure and ex.odometer_km:
+        change, jump = None, False   # autre véhicule du parc qui correspond au compteur ; saut inexpliqué
+        if sure and ex.odometer_km and rules.vehicle_change_check and len(_norm(ex.plate_seen or "")) < 5:
+            if not self._fits(vehicle, ex.odometer_km, msg.sent_at, rules):
+                change = self._matching_vehicle(tenant, vehicle, ex.odometer_km, msg.sent_at, rules)
+                jump = change is None and vehicle is not None and vehicle.odometer_km is not None \
+                    and ex.odometer_km >= float(vehicle.odometer_km)
+        frozen = None   # compteur bloqué : (première photo au même kilométrage, km GPS depuis, ou None)
+        if vehicle and sure and ex.odometer_km and not change and not jump:
+            frozen = self._frozen_odometer(tenant, vehicle, ex.odometer_km, msg.sent_at, sha256)
+        if vehicle and sure and ex.odometer_km and not change and not frozen:
             blocking, notes = self._reading_checks(tenant, vehicle, msg, ex, sha256)
-        if vehicle and sure and ex.odometer_km and _plate_mismatch(vehicle, ex):
+        if change:
+            candidate, reference = change
+            known = (f"à {vehicle.label} ({num(float(vehicle.odometer_km))} km)" if vehicle and vehicle.odometer_km
+                     else f"à {vehicle.label}" if vehicle else "au véhicule qui vous est affecté")
+            text = (f"Ce compteur ({num(ex.odometer_km)} km) ne correspond pas {known}, mais à {candidate.label} "
+                    f"({num(reference)} km). Avez-vous changé de véhicule ? Répondez OUI ou NON.")
+        elif jump:
+            text = (f"Ce relevé ({num(ex.odometer_km)} km) est très au-dessus du dernier connu pour {vehicle.label} "
+                    f"({num(float(vehicle.odometer_km))} km). Je le transmets au référent pour vérification.")
+            self.notify_referents(tenant, f"{vehicle.label} : relevé de {num(ex.odometer_km)} km envoyé par "
+                                          f"{driver.full_name}, alors que le dernier connu est de "
+                                          f"{num(float(vehicle.odometer_km))} km, et aucun véhicule du parc ne "
+                                          "correspond. Non enregistré, à vérifier (autre véhicule ?).")
+        elif frozen:
+            text = self._report_frozen(tenant, vehicle, driver, msg, ex.odometer_km, *frozen)
+            blocking.append(Anomaly("compteur_bloque", f"compteur bloqué à {num(ex.odometer_km)} km"))
+        elif vehicle is None and sure and ex.odometer_km:
+            text = "Aucun véhicule ne vous est affecté : je transmets ce relevé au référent."
+            self.notify_referents(tenant, f"Relevé de {num(ex.odometer_km)} km envoyé par {driver.full_name}, qui "
+                                          "n'a aucun véhicule affecté et dont le compteur ne correspond à aucun "
+                                          "véhicule du parc. Non enregistré.")
+        elif vehicle and sure and ex.odometer_km and _plate_mismatch(vehicle, ex):
             text = (f"Ce tableau de bord semble être celui du véhicule {ex.plate_seen}, alors que vous êtes "
                     f"affecté à {vehicle.label}. Je le transmets au référent pour vérification.")
             self.notify_referents(tenant, f"Relevé de {num(ex.odometer_km)} km envoyé par {driver.full_name} "
                                           f"pour {ex.plate_seen} (affecté à {vehicle.label}). Non enregistré, à vérifier.")
-        elif vehicle and sure and ex.odometer_km and vehicle.odometer_km and ex.odometer_km < float(vehicle.odometer_km):
+        elif vehicle and sure and ex.odometer_km and vehicle.odometer_km and ex.odometer_km < float(vehicle.odometer_km) \
+                and vehicle.odometer_source != "gps":   # kilométrage GPS d'un compteur en panne : la photo reprend la main
             # Un compteur ne recule pas : photo ancienne ou lecture erronée.
             text = (f"Ce relevé ({num(ex.odometer_km)} km) est inférieur au dernier connu pour {vehicle.label} "
                     f"({num(float(vehicle.odometer_km))} km). Je le transmets au référent pour vérification.")
@@ -632,7 +667,8 @@ class Agent:
             "vehicle_id": vehicle.id if vehicle else None, "driver_id": driver.id, "read_at": msg.sent_at,
             "odometer_km": ex.odometer_km, "fuel_level_pct": ex.fuel_level_pct,
             "warning_lights": ex.warning_lights, "file_key": key, "recorded": recorded, "file_sha256": sha256,
-            "anomalies": [{"code": a.code, "texte": a.text} for a in blocking + notes]})
+            "anomalies": [{"code": a.code, "texte": a.text} for a in blocking + notes],
+            "proposed_vehicle_id": change[0].id if change else None, "change_status": "question" if change else None})
         if recorded and notes:
             self.notify_referents(tenant, f"{vehicle.label} : relevé de {driver.full_name} enregistré, à surveiller :"
                                           + "".join(f"\n• {a.text}" for a in notes))
@@ -644,12 +680,133 @@ class Agent:
                      "reste allumé moteur démarré, renvoie une photo moteur en marche.")
         elif ex.warning_lights:
             lights = ", ".join(ex.warning_lights)
+            if change:
+                vehicle = change[0]
             self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
                                                          msg.sent_at, f"Voyants allumés : {lights}"))
             text += f" Voyant(s) allumé(s) : {lights}. Le référent est prévenu."
             self.notify_referents(tenant, f"{driver.full_name} ({vehicle.label if vehicle else 'sans véhicule'}) : "
                                           f"voyant(s) allumé(s) — {lights}.")
         self.reply(tenant, msg.chat_id, text, driver)
+
+    def _wialon_km(self, vehicle) -> float | None:
+        """Compteur Wialon du véhicule, None s'il n'est pas lisible."""
+        if not (vehicle and vehicle.wialon_unit_id and compteur_wialon.can_write(self.telemetry)):
+            return None
+        try:
+            return self.telemetry.mileage_counter(vehicle.wialon_unit_id)
+        except Exception:
+            log.exception("Compteur Wialon illisible pour %s", vehicle.label)
+            return None
+
+    def _fits(self, vehicle, km: float, now, rules) -> bool:
+        """Le compteur photographié peut-il être celui de ce véhicule ? Un compteur inconnu ne permet pas
+        d'en douter ; le compteur Wialon tranche quand le dernier relevé connu ne colle pas."""
+        if vehicle is None:
+            return False
+        if vehicle.odometer_source == "gps":   # compteur en panne suivi au GPS : réparé, il repart d'en dessous
+            return True
+        if releves.odometer_fits(km, vehicle.odometer_km, vehicle.odometer_at, now, rules) is not False:
+            return True
+        wialon_km = self._wialon_km(vehicle)
+        return wialon_km is not None and abs(km - wialon_km) <= rules.vehicle_change_wialon_km
+
+    def _matching_vehicle(self, tenant, vehicle, km: float, now, rules):
+        """Autre véhicule actif du parc dont le compteur (Wialon, sinon dernier relevé) correspond à la photo :
+        (véhicule, compteur de référence), le plus proche, ou None."""
+        best = None
+        for v in self.store.list_vehicles(tenant.id):
+            if vehicle and v.id == vehicle.id:
+                continue
+            wialon_km = self._wialon_km(v)
+            if wialon_km is not None and abs(km - wialon_km) <= rules.vehicle_change_wialon_km:
+                ref = wialon_km
+            elif releves.odometer_fits(km, v.odometer_km, v.odometer_at, now, rules):
+                ref = v.odometer_km
+            else:
+                continue
+            if best is None or abs(km - ref) < abs(km - best[1]):
+                best = (v, ref)
+        return best
+
+    def _frozen_odometer(self, tenant, vehicle, km: float, now, sha256):
+        """Compteur bloqué : la même valeur sur plusieurs photos alors que le véhicule roule (GPS, ou pleins
+        de carburant sans GPS). Renvoie (date de la première photo, km GPS depuis ou None), ou None."""
+        rules = tenant.rules
+        if sha256 and self.store.find_duplicate_reading(tenant.id, sha256):
+            return None   # même photo renvoyée : autre contrôle
+        rows = [r for r in self.store.recent_readings(tenant.id, vehicle.id, now - timedelta(days=rules.frozen_odometer_days))
+                if r["odometer_km"] is not None and r["read_at"] < now
+                and not any(a.get("code") == "photo_deja_envoyee" for a in (r["anomalies"] or []))]
+        same = []
+        for r in reversed(rows):
+            if abs(float(r["odometer_km"]) - km) > 1:
+                break
+            same.append(r)
+        if len(same) + 1 < rules.frozen_odometer_readings:
+            return None
+        first = same[-1]["read_at"]
+        if self.telemetry and vehicle.wialon_unit_id:
+            try:
+                samples = self.telemetry.samples(vehicle.wialon_unit_id, first, now)
+            except Exception:
+                log.exception("Lecture Wialon impossible pour %s", vehicle.label)
+                return None
+            gps = usage(samples).distance_km if len(samples) >= 2 else 0.0
+            return (first, gps) if gps >= rules.frozen_odometer_min_gps_km else None
+        if now - first >= timedelta(days=1) and self.store.fuel_expenses_between(tenant.id, vehicle.id, first, now):
+            return (first, None)
+        return None
+
+    def _report_frozen(self, tenant, vehicle, driver, msg, km: float, first, gps_km) -> str:
+        """Compteur en panne : incident et référent prévenus une fois ; le kilométrage GPS fait avancer le
+        compteur du véhicule (entretiens) jusqu'à ce qu'une photo montre un compteur qui repart."""
+        since = first.astimezone(tenant.tz)
+        if gps_km is not None:
+            estimate = km + gps_km
+            if vehicle.odometer_km is None or estimate > float(vehicle.odometer_km):
+                self.store.update_odometer(tenant.id, vehicle.id, estimate, "gps")
+            why = (f"le GPS compte {num(gps_km)} km depuis. Le kilométrage GPS ({num(estimate)} km) sert aux "
+                   "entretiens jusqu'à la réparation.")
+        else:
+            why = "des pleins de carburant ont été faits entre-temps (pas de GPS pour suivre le kilométrage)."
+        ref = uuid.uuid5(uuid.NAMESPACE_URL, f"falcon-fleet/compteur-bloque/{vehicle.id}/{round(km)}")
+        if "signale" not in self.store.alerts_sent(tenant.id, "compteur_bloque", ref):
+            self.store.mark_alert_sent(tenant.id, "compteur_bloque", ref, "signale")
+            self.store.open_incident(tenant.id, Incident("panne", vehicle.id, driver.id, msg.sent_at,
+                                                         f"Compteur kilométrique probablement en panne : bloqué à "
+                                                         f"{num(km)} km depuis le {since:%d/%m/%Y}"))
+            self.notify_referents(tenant, f"{vehicle.label} : compteur kilométrique probablement en panne, bloqué à "
+                                          f"{num(km)} km sur les photos depuis le {since:%d/%m/%Y}, alors que {why} "
+                                          "Un incident est ouvert.")
+        elif gps_km is not None:
+            self.store.audit(tenant.id, "agent", "compteur_bloque_gps", "vehicle", vehicle.id,
+                             {"photo": km, "gps": gps_km})
+        return (f"Votre compteur semble bloqué à {num(km)} km alors que le véhicule roule. Le référent est prévenu ; "
+                "continuez à envoyer vos photos du tableau de bord.")
+
+    def _answer_vehicle_change(self, tenant, driver, chat_id, change: dict, yes: bool) -> None:
+        km, proposed = change["odometer_km"], change["proposed_label"]
+        if yes:
+            if not self.store.set_vehicle_change(tenant.id, change["id"], "a_confirmer", "question"):
+                return
+            self.store.audit(tenant.id, "chauffeur", "changement_vehicule", "dashboard_reading", change["id"],
+                             {"avant": change["vehicle_label"], "apres": proposed})
+            self.reply(tenant, chat_id, f"Merci. Le référent va confirmer votre affectation à {proposed} ; votre "
+                                        f"relevé de {num(km)} km y sera alors enregistré.", driver)
+            self.notify_referents(tenant, f"{driver.full_name} indique avoir changé de véhicule : "
+                                          f"{change['vehicle_label'] or 'aucun véhicule'} → {proposed} (compteur "
+                                          f"photographié à {num(km)} km). À confirmer : {_alerts_link(tenant)}")
+            return
+        if not self.store.set_vehicle_change(tenant.id, change["id"], "non", "question"):
+            return
+        self.reply(tenant, chat_id, "D'accord. Ce relevé n'est pas enregistré : je le transmets au référent "
+                                    "pour vérification.", driver)
+        self.notify_referents(tenant, f"Relevé de {num(km)} km envoyé par {driver.full_name} : il ne correspond pas "
+                                      f"à {change['vehicle_label'] or 'son véhicule'}"
+                                      + (f" ({num(change['vehicle_km'])} km)" if change["vehicle_km"] else "")
+                                      + f", mais le chauffeur dit ne pas avoir changé de véhicule ({proposed} "
+                                        "correspondait). Non enregistré, à vérifier.")
 
     def _sync_wialon(self, tenant, vehicle, driver, reading_id, km: float) -> None:
         """Relevé retenu : le compteur kilométrique Wialon est recalé sur la photo, ou soumis au référent
@@ -669,8 +826,7 @@ class Agent:
             self.store.set_reading_wialon(tenant.id, reading_id, "a_valider", current)
             gap = "illisible dans Wialon" if current is None else \
                 f"écart de {num(abs(km - current))} km avec Wialon ({num(current)} km)"
-            url = config.public_url()
-            where = f"{url.rstrip('/')}/espace/{tenant.slug}/alertes" if url else "l'espace client, rubrique Alertes"
+            where = _alerts_link(tenant)
             self.notify_referents(tenant, f"{vehicle.label} : compteur photographié par {driver.full_name} à "
                                           f"{num(km)} km, {gap}. Mise à jour du compteur Wialon à valider : {where}")
             return
@@ -699,7 +855,7 @@ class Agent:
                                                      now - timedelta(days=rules.gps_check_max_days), now)
             previous = [r for r in previous if r["odometer_km"] is not None]
             try:
-                if previous:
+                if previous and vehicle.odometer_source != "gps":   # compteur réparé : il a « perdu » des km
                     last = previous[-1]
                     samples = self.telemetry.samples(vehicle.wialon_unit_id, last["read_at"], now)
                     if len(samples) >= 2 and (a := releves.gps_gap(ex.odometer_km, float(last["odometer_km"]),
@@ -810,6 +966,11 @@ class Agent:
             return
         self.reply(tenant, msg.chat_id, "Message bien reçu, je le transmets au référent.", driver)
         self.notify_referents(tenant, f"Message de {driver.full_name} ({veh}) : {text}")
+
+
+def _alerts_link(tenant) -> str:
+    url = config.public_url()
+    return f"{url.rstrip('/')}/espace/{tenant.slug}/alertes" if url else "l'espace client, rubrique Alertes"
 
 
 def _plate_mismatch(vehicle, ex: Extraction) -> bool:

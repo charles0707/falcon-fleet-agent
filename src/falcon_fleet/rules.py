@@ -52,6 +52,21 @@ class Rules:
     wialon_odometer_sync: bool = True
     wialon_odometer_min_gap_km: float = 2.0
     wialon_odometer_validation_km: float = 500.0
+    # Changement de véhicule : un compteur qui recule ou avance de plus que ce qu'un véhicule roule depuis
+    # son dernier relevé (vehicle_max_km_per_day par jour, au moins vehicle_change_min_jump_km) n'est pas
+    # celui du véhicule affecté ; le bot cherche alors dans le parc le véhicule dont le compteur correspond.
+    vehicle_change_check: bool = True
+    vehicle_max_km_per_day: float = 800.0
+    vehicle_change_min_jump_km: float = 1500.0
+    vehicle_change_unknown_days: float = 30.0
+    vehicle_change_wialon_km: float = 300.0
+    vehicle_change_answer_hours: float = 24.0
+    # Compteur en panne : frozen_odometer_readings photos au même kilométrage (à 1 km près) sur
+    # frozen_odometer_days jours, alors que le GPS compte au moins frozen_odometer_min_gps_km depuis la première
+    # (sans GPS : un plein de carburant entre-temps et au moins un jour d'écart).
+    frozen_odometer_readings: int = 3
+    frozen_odometer_days: float = 30.0
+    frozen_odometer_min_gps_km: float = 30.0
     # Bilan de consommation par km et par heure moteur, le lundi, sur les N derniers jours.
     consumption_window_days: int = 14
     consumption_min_l: float = 20.0

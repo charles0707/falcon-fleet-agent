@@ -234,3 +234,37 @@ def test_controles_des_releves_en_base(pg):
         assert c.execute("SELECT anomalies FROM expenses WHERE id = %s", (eid,)).fetchone()[0][-1]["code"] == "jauge"
         c.execute("DELETE FROM expenses WHERE id = %s", (eid,))
         c.execute("DELETE FROM dashboard_readings WHERE vehicle_id = %s", (vid,))
+
+
+def test_changement_de_vehicule_et_compteur_bloque_en_base(pg):
+    import uuid
+    from datetime import datetime, timedelta, timezone
+    admin_dsn, app_dsn = pg
+    with psycopg.connect(admin_dsn) as c:
+        tid, vid = c.execute("SELECT tenant_id, id FROM vehicles WHERE label = 'VL falcon'").fetchone()
+        other = c.execute("""INSERT INTO vehicles (tenant_id, label, odometer_km) VALUES (%s, 'Autre falcon', 500)
+                             RETURNING id""", (tid,)).fetchone()[0]
+        did = c.execute("""INSERT INTO drivers (tenant_id, full_name, vehicle_id) VALUES (%s, 'Change', %s)
+                           RETURNING id""", (tid, vid)).fetchone()[0]
+    store = PostgresStore(app_dsn)
+    t0 = datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)
+    rid = store.add_dashboard_reading(tid, {"vehicle_id": vid, "driver_id": did, "read_at": t0, "odometer_km": 520,
+                                            "fuel_level_pct": None, "warning_lights": [], "file_key": None,
+                                            "recorded": False, "proposed_vehicle_id": other, "change_status": "question"})
+    p = store.pending_vehicle_change(tid, did, t0 - timedelta(hours=1))
+    assert p["id"] == rid and p["proposed_label"] == "Autre falcon" and p["vehicle_label"] == "VL falcon"
+    assert store.set_vehicle_change(tid, rid, "a_confirmer", "question")
+    assert not store.set_vehicle_change(tid, rid, "a_confirmer", "question")
+    assert store.pending_vehicle_change(tid, did, t0 - timedelta(hours=1)) is None
+    assert [r["odometer_km"] for r in store.recent_readings(tid, vid, t0 - timedelta(days=1))] == [520]
+    store.update_odometer(tid, other, 600, "gps")
+    assert store.get_vehicle(tid, other).odometer_source == "gps"
+    ref = uuid.uuid4()
+    store.mark_alert_sent(tid, "compteur_bloque", ref, "signale")
+    store.mark_alert_sent(tid, "quota_claude", ref, "80")
+    assert store.alerts_sent(tid, "compteur_bloque", ref) == {"signale"}
+    with psycopg.connect(admin_dsn) as c:
+        c.execute("DELETE FROM alerts_sent WHERE ref_id = %s", (ref,))
+        c.execute("DELETE FROM dashboard_readings WHERE id = %s", (rid,))
+        c.execute("DELETE FROM drivers WHERE id = %s", (did,))
+        c.execute("DELETE FROM vehicles WHERE id = %s", (other,))

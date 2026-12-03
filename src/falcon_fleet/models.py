@@ -51,6 +51,8 @@ class Vehicle:
     fuel_type: str | None = None
     tank_capacity_l: float | None = None
     wialon_unit_id: int | None = None
+    odometer_at: datetime | None = None
+    odometer_source: str | None = None   # photo, wialon, gps (compteur en panne : kilométrage GPS)…
 
 
 @dataclass

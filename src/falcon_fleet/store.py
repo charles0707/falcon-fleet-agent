@@ -39,6 +39,11 @@ class Store(Protocol):
     def set_reading_wialon(self, tenant_id: UUID, reading_id: UUID, status: str,
                            previous_km: float | None) -> None: ...
     def wialon_reading(self, tenant_id: UUID, reading_id: UUID) -> dict | None: ...
+    def pending_vehicle_change(self, tenant_id: UUID, driver_id: UUID, since: datetime) -> dict | None: ...
+    def recent_readings(self, tenant_id: UUID, vehicle_id: UUID, since: datetime) -> list[dict]: ...
+    def set_vehicle_change(self, tenant_id: UUID, reading_id: UUID, status: str, expected: str) -> bool: ...
+    def vehicle_changes(self, tenant_id: UUID) -> list[dict]: ...
+    def confirm_vehicle_change(self, tenant_id: UUID, reading_id: UUID) -> dict | None: ...
     def wialon_readings(self, tenant_id: UUID, since: datetime) -> list[dict]: ...
     def fuel_expenses_between(self, tenant_id: UUID, vehicle_id: UUID, start: datetime, end: datetime) -> list[dict]: ...
     def flag_expense(self, tenant_id: UUID, expense_id: UUID, anomaly: dict) -> str | None: ...
@@ -68,6 +73,12 @@ class Store(Protocol):
 
 
 COUNTED_EXPENSES = ("enregistre", "valide")
+
+CHANGE_READING = """r.id, r.driver_id, r.vehicle_id, r.read_at, r.odometer_km::float AS odometer_km, r.fuel_level_pct,
+                    r.file_key, r.proposed_vehicle_id, r.change_status, v.label AS vehicle_label,
+                    v.odometer_km::float AS vehicle_km, p.label AS proposed_label, p.odometer_km::float AS proposed_km,
+                    p.wialon_unit_id AS proposed_unit_id, d.full_name AS driver_name,
+                    d.telegram_chat_id AS driver_chat_id"""
 
 WIALON_READING = """r.id, r.vehicle_id, r.driver_id, r.read_at, r.odometer_km::float AS odometer_km, r.file_key,
                     r.wialon_status, r.wialon_previous_km::float AS wialon_previous_km, r.wialon_updated_at,
@@ -149,7 +160,8 @@ class PostgresStore:
         f = lambda x: float(x) if x is not None else None  # noqa: E731
         return Vehicle(r["id"], r["tenant_id"], r["label"], r["category"], r["plate"],
                        f(r["odometer_km"]), f(r["fuel_reference_l_100km"]), f(r["fuel_reference_l_h"]),
-                       r["fuel_control"], r["fuel_type"], f(r["tank_capacity_l"]), r["wialon_unit_id"])
+                       r["fuel_control"], r["fuel_type"], f(r["tank_capacity_l"]), r["wialon_unit_id"],
+                       r.get("odometer_at"), r.get("odometer_source"))
 
     def record_message(self, tenant_id, *, channel, direction, chat_id, external_id, body,
                        driver_id=None, media_file_key=None):
@@ -211,11 +223,13 @@ class PostgresStore:
         with self._tx(tenant_id) as c:
             rid = c.execute(
                 """INSERT INTO dashboard_readings (tenant_id, vehicle_id, driver_id, read_at, odometer_km,
-                       fuel_level_pct, warning_lights, file_key, recorded, file_sha256, anomalies)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                       fuel_level_pct, warning_lights, file_key, recorded, file_sha256, anomalies,
+                       proposed_vehicle_id, change_status)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, r["vehicle_id"], r["driver_id"], r["read_at"], r["odometer_km"], r["fuel_level_pct"],
                  list(r["warning_lights"]), r["file_key"], r["recorded"], r.get("file_sha256"),
-                 json.dumps(r.get("anomalies") or []))).fetchone()["id"]
+                 json.dumps(r.get("anomalies") or []), r.get("proposed_vehicle_id"),
+                 r.get("change_status"))).fetchone()["id"]
             if r["recorded"] and r["vehicle_id"] and r["fuel_level_pct"] is not None:
                 c.execute("""UPDATE vehicles SET fuel_level_pct = %s, fuel_level_at = %s
                              WHERE id = %s AND (fuel_level_at IS NULL OR fuel_level_at <= %s)""",
@@ -240,7 +254,7 @@ class PostgresStore:
     def wialon_reading(self, tenant_id, reading_id):
         with self._tx(tenant_id) as c:
             return c.execute(f"""SELECT {WIALON_READING} FROM dashboard_readings r
-                                 JOIN vehicles v ON v.id = r.vehicle_id WHERE r.id = %s""", (reading_id,)).fetchone()
+                                 LEFT JOIN vehicles v ON v.id = r.vehicle_id WHERE r.id = %s""", (reading_id,)).fetchone()
 
     def wialon_readings(self, tenant_id, since):
         """Compteurs Wialon à valider ou en erreur, et ceux recalés ou annulés depuis « since »."""
@@ -250,6 +264,60 @@ class PostgresStore:
                                  WHERE r.wialon_status IN ('a_valider', 'erreur')
                                     OR (r.wialon_status IS NOT NULL AND r.wialon_updated_at >= %s)
                                  ORDER BY r.read_at DESC""", (since,)).fetchall()
+
+    def recent_readings(self, tenant_id, vehicle_id, since):
+        """Tous les relevés d'un véhicule depuis « since », retenus ou non, du plus ancien au plus récent."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT read_at, odometer_km::float AS odometer_km, recorded, anomalies
+                                FROM dashboard_readings WHERE vehicle_id = %s AND read_at >= %s
+                                ORDER BY read_at""", (vehicle_id, since)).fetchall()
+
+    def pending_vehicle_change(self, tenant_id, driver_id, since):
+        """Dernière question « As-tu changé de véhicule ? » restée sans réponse du chauffeur."""
+        with self._tx(tenant_id) as c:
+            return c.execute(f"""SELECT {CHANGE_READING} FROM dashboard_readings r
+                                 JOIN vehicles p ON p.id = r.proposed_vehicle_id
+                                 LEFT JOIN vehicles v ON v.id = r.vehicle_id LEFT JOIN drivers d ON d.id = r.driver_id
+                                 WHERE r.driver_id = %s AND r.change_status = 'question' AND r.read_at >= %s
+                                 ORDER BY r.read_at DESC LIMIT 1""", (driver_id, since)).fetchone()
+
+    def set_vehicle_change(self, tenant_id, reading_id, status, expected):
+        """Passe le changement de véhicule de « expected » à « status ». False s'il a déjà été traité."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""UPDATE dashboard_readings SET change_status = %s
+                                WHERE id = %s AND change_status = %s""", (status, reading_id, expected)).rowcount == 1
+
+    def vehicle_changes(self, tenant_id):
+        """Changements de véhicule annoncés par les chauffeurs, à confirmer par le référent."""
+        with self._tx(tenant_id) as c:
+            return c.execute(f"""SELECT {CHANGE_READING} FROM dashboard_readings r
+                                 JOIN vehicles p ON p.id = r.proposed_vehicle_id
+                                 LEFT JOIN vehicles v ON v.id = r.vehicle_id LEFT JOIN drivers d ON d.id = r.driver_id
+                                 WHERE r.change_status = 'a_confirmer' ORDER BY r.read_at""").fetchall()
+
+    def confirm_vehicle_change(self, tenant_id, reading_id):
+        """Le référent confirme : le chauffeur est affecté au nouveau véhicule et le relevé y est enregistré
+        (compteur et niveau de carburant). Renvoie le relevé, ou None s'il a déjà été traité."""
+        with self._tx(tenant_id) as c:
+            r = c.execute(f"""SELECT {CHANGE_READING} FROM dashboard_readings r
+                              JOIN vehicles p ON p.id = r.proposed_vehicle_id
+                              LEFT JOIN vehicles v ON v.id = r.vehicle_id LEFT JOIN drivers d ON d.id = r.driver_id
+                              WHERE r.id = %s AND r.change_status = 'a_confirmer' FOR UPDATE OF r""",
+                          (reading_id,)).fetchone()
+            if r is None:
+                return None
+            c.execute("""UPDATE dashboard_readings SET change_status = 'confirme', vehicle_id = proposed_vehicle_id,
+                                recorded = true WHERE id = %s""", (reading_id,))
+            if r["driver_id"]:
+                c.execute("UPDATE drivers SET vehicle_id = %s WHERE id = %s", (r["proposed_vehicle_id"], r["driver_id"]))
+            c.execute("""UPDATE vehicles SET odometer_km = %s, odometer_source = 'photo', odometer_at = now()
+                         WHERE id = %s AND (odometer_km IS NULL OR odometer_km <= %s)""",
+                      (r["odometer_km"], r["proposed_vehicle_id"], r["odometer_km"]))
+            if r["fuel_level_pct"] is not None:
+                c.execute("""UPDATE vehicles SET fuel_level_pct = %s, fuel_level_at = %s
+                             WHERE id = %s AND (fuel_level_at IS NULL OR fuel_level_at <= %s)""",
+                          (r["fuel_level_pct"], r["read_at"], r["proposed_vehicle_id"], r["read_at"]))
+            return r
 
     def find_duplicate_reading(self, tenant_id, file_sha256):
         with self._tx(tenant_id) as c:
@@ -533,7 +601,7 @@ class MemoryStore:
     def update_odometer(self, tenant_id, vehicle_id, km, source):
         v = self.get_vehicle(tenant_id, vehicle_id)
         if v:
-            v.odometer_km = km
+            v.odometer_km, v.odometer_at, v.odometer_source = km, datetime.now(timezone.utc), source
 
     def add_document(self, tenant_id, vehicle_id, *, doc_type, number, expires_on, file_key):
         for d in self.documents:
@@ -570,12 +638,58 @@ class MemoryStore:
 
     def wialon_reading(self, tenant_id, reading_id):
         r = next((r for r in self.readings if r["tenant_id"] == tenant_id and r["id"] == reading_id), None)
-        return self._wialon_row(r) if r and r["vehicle_id"] else None
+        return self._wialon_row(r) if r else None
 
     def wialon_readings(self, tenant_id, since):
         rows = [self._wialon_row(r) for r in self.readings if r["tenant_id"] == tenant_id and r.get("wialon_status")
                 and (r["wialon_status"] in ("a_valider", "erreur") or r["wialon_updated_at"] >= since)]
         return sorted(rows, key=lambda r: r["read_at"], reverse=True)
+
+    def _change_row(self, r):
+        v, p, d = (self.vehicles.get(r["vehicle_id"]), self.vehicles.get(r.get("proposed_vehicle_id")),
+                   self.drivers.get(r["driver_id"]))
+        return {"id": r["id"], "driver_id": r["driver_id"], "vehicle_id": r["vehicle_id"], "read_at": r["read_at"],
+                "odometer_km": r["odometer_km"], "fuel_level_pct": r["fuel_level_pct"], "file_key": r["file_key"],
+                "proposed_vehicle_id": r.get("proposed_vehicle_id"), "change_status": r.get("change_status"),
+                "vehicle_label": v.label if v else None, "vehicle_km": v.odometer_km if v else None,
+                "proposed_label": p.label if p else None, "proposed_km": p.odometer_km if p else None,
+                "proposed_unit_id": p.wialon_unit_id if p else None,
+                "driver_name": d.full_name if d else None, "driver_chat_id": d.telegram_chat_id if d else None}
+
+    def recent_readings(self, tenant_id, vehicle_id, since):
+        return sorted(({"read_at": r["read_at"], "odometer_km": r["odometer_km"], "recorded": r["recorded"],
+                        "anomalies": r.get("anomalies") or []} for r in self.readings
+                       if r["tenant_id"] == tenant_id and r["vehicle_id"] == vehicle_id and r["read_at"] >= since),
+                      key=lambda r: r["read_at"])
+
+    def pending_vehicle_change(self, tenant_id, driver_id, since):
+        rows = [r for r in self.readings if r["tenant_id"] == tenant_id and r["driver_id"] == driver_id
+                and r.get("change_status") == "question" and r["read_at"] >= since]
+        return self._change_row(max(rows, key=lambda r: r["read_at"])) if rows else None
+
+    def set_vehicle_change(self, tenant_id, reading_id, status, expected):
+        r = next((r for r in self.readings if r["tenant_id"] == tenant_id and r["id"] == reading_id), None)
+        if not r or r.get("change_status") != expected:
+            return False
+        r["change_status"] = status
+        return True
+
+    def vehicle_changes(self, tenant_id):
+        return [self._change_row(r) for r in sorted(self.readings, key=lambda r: r["read_at"])
+                if r["tenant_id"] == tenant_id and r.get("change_status") == "a_confirmer"]
+
+    def confirm_vehicle_change(self, tenant_id, reading_id):
+        r = next((r for r in self.readings if r["tenant_id"] == tenant_id and r["id"] == reading_id), None)
+        if not r or r.get("change_status") != "a_confirmer":
+            return None
+        row = self._change_row(r)
+        r.update(change_status="confirme", vehicle_id=r["proposed_vehicle_id"], recorded=True)
+        if r["driver_id"] in self.drivers:
+            self.drivers[r["driver_id"]].vehicle_id = r["proposed_vehicle_id"]
+        p = self.vehicles[r["proposed_vehicle_id"]]
+        if p.odometer_km is None or p.odometer_km <= r["odometer_km"]:
+            p.odometer_km, p.odometer_at = r["odometer_km"], datetime.now(timezone.utc)
+        return row
 
     def find_duplicate_reading(self, tenant_id, file_sha256):
         return next((r["read_at"] for r in self.readings
