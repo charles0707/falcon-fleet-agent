@@ -85,3 +85,16 @@ def sensor_gap(photo_pct: float, sensor_l: float, capacity_l: float | None, rule
         return Anomaly("sonde_jauge", f"jauge photographiée à {photo_pct:.0f} %, sonde Wialon à "
                                       f"{sensor_pct:.0f} % ({_l(sensor_l)})")
     return None
+
+
+def odometer_fits(photo_km: float, known_km: float | None, known_at: datetime | None, now: datetime,
+                  rules: Rules) -> bool | None:
+    """Le kilométrage photographié peut-il être celui d'un véhicule dont le compteur connu est known_km ?
+    Il ne recule pas, et n'avance pas plus que ce qu'un véhicule roule depuis le dernier relevé.
+    None quand le compteur du véhicule est inconnu."""
+    if known_km is None:
+        return None
+    if photo_km < known_km:
+        return False
+    days = max(1.0, (now - known_at).total_seconds() / 86400) if known_at else rules.vehicle_change_unknown_days
+    return photo_km - known_km <= max(rules.vehicle_change_min_jump_km, days * rules.vehicle_max_km_per_day)

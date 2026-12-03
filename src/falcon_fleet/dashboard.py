@@ -30,7 +30,8 @@ CATEGORY_LABELS = {"carburant": "Carburant", "peage": "Péage", "reparation": "R
                    "entretien": "Entretien", "amende": "Amende", "autre": "Autre"}
 STATUS_LABELS = {"enregistre": "Enregistré", "a_verifier": "À vérifier", "valide": "Validé", "rejete": "Rejeté"}
 INCIDENT_LABELS = {"panne": "Panne", "accident": "Accident", "amende": "Amende", "autre": "Incident"}
-ODOMETER_SOURCES = {"wialon": "Wialon", "releve": "relevé", "photo": "photo du compteur"}
+ODOMETER_SOURCES = {"wialon": "Wialon", "releve": "relevé", "photo": "photo du compteur",
+                    "gps": "GPS, compteur en panne"}
 MONTHS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
           "octobre", "novembre", "décembre"]
 
@@ -179,6 +180,7 @@ class Item:
     document: tuple | None = None  # (véhicule, type) : saisir le nouveau document
     driver_id: object = None    # avance : voir le chauffeur
     reading_id: object = None   # compteur Wialon à valider : boutons Mettre à jour / Ignorer
+    change_id: object = None    # changement de véhicule annoncé : boutons Confirmer / Refuser
 
 
 @dataclass
@@ -296,7 +298,8 @@ class Overview:
 
 
 ANOMALY_TITLES = {"doublon": "Doublon", "capacite": "Capacité du réservoir", "prix": "Prix au litre",
-                  "position": "Position GPS", "sonde": "Sonde carburant", "jauge": "Jauge avant / après le plein"}
+                  "position": "Position GPS", "sonde": "Sonde carburant", "jauge": "Jauge avant / après le plein",
+                  "compteur_bloque": "Compteur en panne"}
 
 
 def anomaly_text(anomalies) -> str:
@@ -413,7 +416,8 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
                    documents: list, plans: list, expenses: list[dict], pending: list[dict],
                    incidents: list[dict], balances: dict, driver_names: dict,
                    previous: list[dict] | None = None, history: list[dict] | None = None,
-                   history_months: int | None = None, wialon: list[dict] | None = None) -> Overview:
+                   history_months: int | None = None, wialon: list[dict] | None = None,
+                   vehicle_changes: list[dict] | None = None) -> Overview:
     o = Overview(month=month, today=today)
     active = [v for v in vehicles if v["active"]]
     labels = {v["id"]: v["label"] for v in vehicles}
@@ -486,6 +490,20 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
                             (reasons + " · " if reasons else "") + f"reçu le {_expense_day(e):%d/%m/%Y}",
                             expense_id=e["id"], has_photo=bool(e["receipt_file_key"]),
                             photo_key=e["receipt_file_key"]))
+
+    for c in vehicle_changes or []:   # read_at déjà à l'heure du client
+        before = c["vehicle_label"] or "aucun véhicule"
+        known = []
+        if c["proposed_km"] is not None:
+            known.append(f"{c['proposed_label']} à {number(_f(c['proposed_km']))} km")
+        if c["vehicle_label"] and c["vehicle_km"] is not None:
+            known.append(f"{c['vehicle_label']} à {number(_f(c['vehicle_km']))} km")
+        o.queue.append(Item("warning", "Changement de véhicule",
+                            f"{c['driver_name'] or 'Un chauffeur'} est passé de {before} à {c['proposed_label']}",
+                            f"Compteur photographié à {number(_f(c['odometer_km']))} km"
+                            + (f" ({', '.join(known)} au dernier relevé)" if known else "")
+                            + f" · relevé du {c['read_at']:%d/%m/%Y à %H:%M}, confirmé par le chauffeur",
+                            change_id=c["id"], has_photo=bool(c["file_key"]), photo_key=c["file_key"]))
 
     for r in wialon or []:   # read_at déjà à l'heure du client
         km, before = _f(r["odometer_km"]), _f(r["wialon_previous_km"])

@@ -192,3 +192,109 @@ def test_compteur_wialon_pas_touche_si_releve_non_retenu_ou_desactive(world):
     agent2.telemetry = wialon = WialonCounter(168_300)
     agent2.handle(tenant, at(2, T0 + timedelta(hours=1)))
     assert wialon.writes == []
+
+
+def answer(m, text, when=T0 + timedelta(minutes=5)):
+    return replace(msg(m, text=text), sent_at=when)
+
+
+def test_changement_de_vehicule_propose_puis_confirme_par_le_chauffeur(world):
+    store, tenant, vehicle, driver = world
+    gwm = store.add_vehicle(tenant, "AA-193 VB-01 · GREAT WALL", plate="AA-193 VB-01", odometer_km=23_400)
+    agent, tg = activated(world, reader(odometer_km=23_476.0, plate_seen=None, fuel_level_pct=40))
+    agent.handle(tenant, at(1, T0))
+    assert "ne correspond pas à 4868 LL 01 · DOKKER (168 307 km), mais à AA-193 VB-01 · GREAT WALL (23 400 km)" \
+        in tg.texts(DRIVER_CHAT)[-1]
+    r = store.readings[-1]
+    assert r["recorded"] is False and r["proposed_vehicle_id"] == gwm.id and r["change_status"] == "question"
+    assert vehicle.odometer_km == 168_307 and gwm.odometer_km == 23_400 and not tg.texts(REFERENT)
+    agent.handle(tenant, answer(2, "Oui"))
+    assert r["change_status"] == "a_confirmer" and "va confirmer votre affectation à AA-193" in tg.texts(DRIVER_CHAT)[-1]
+    assert "DOKKER → AA-193 VB-01 · GREAT WALL" in tg.texts(REFERENT)[-1]
+    [c] = store.vehicle_changes(tenant.id)
+    assert store.confirm_vehicle_change(tenant.id, c["id"])["proposed_label"] == gwm.label
+    assert driver.vehicle_id == gwm.id and gwm.odometer_km == 23_476 and r["recorded"] and r["vehicle_id"] == gwm.id
+    assert store.confirm_vehicle_change(tenant.id, c["id"]) is None              # déjà traité
+
+
+def test_changement_de_vehicule_dementi_par_le_chauffeur(world):
+    store, tenant, vehicle, _ = world
+    store.add_vehicle(tenant, "GREAT WALL", plate="AA-193 VB-01", odometer_km=23_400)
+    agent, tg = activated(world, reader(odometer_km=23_476.0, plate_seen=None))
+    agent.handle(tenant, at(1, T0))
+    agent.handle(tenant, answer(2, "non"))
+    assert store.readings[-1]["change_status"] == "non" and "le chauffeur dit ne pas avoir changé" in tg.texts(REFERENT)[-1]
+    agent.handle(tenant, answer(3, "oui", T0 + timedelta(minutes=6)))           # plus de question en attente
+    assert store.readings[-1]["change_status"] == "non"
+
+
+def test_saut_de_compteur_sans_autre_vehicule_correspondant(world):
+    store, tenant, vehicle, _ = world
+    vehicle.odometer_at = T0 - timedelta(days=1)
+    agent, tg = activated(world, reader(odometer_km=190_000.0, plate_seen=None))
+    agent.handle(tenant, at(1, T0))
+    assert vehicle.odometer_km == 168_307 and store.readings[-1]["recorded"] is False
+    assert "aucun véhicule du parc ne correspond" in tg.texts(REFERENT)[-1]
+    agent.handle(tenant, at(2, T0 + timedelta(hours=1), "f2"))                  # 190 000 km reste refusé
+    agent2, _ = activated(world, reader(odometer_km=168_700.0, plate_seen=None))
+    agent2.handle(tenant, at(3, T0 + timedelta(hours=2)))                       # 393 km en un jour : normal
+    assert vehicle.odometer_km == 168_700
+
+
+def test_compteur_wialon_reconnait_le_vehicule(world):
+    store, tenant, vehicle, _ = world
+    vehicle.wialon_unit_id = 1001
+    other = store.add_vehicle(tenant, "GREAT WALL", plate="AA-193 VB-01", odometer_km=None, wialon_unit_id=1002)
+
+    class Counters(WialonCounter):
+        def mileage_counter(self, unit_id):
+            return {1001: 168_310.0, 1002: 23_450.0}[unit_id]
+
+    agent, tg = activated(world, reader(odometer_km=23_476.0, plate_seen=None))
+    agent.telemetry = Counters(0)
+    agent.handle(tenant, at(1, T0))
+    assert store.readings[-1]["proposed_vehicle_id"] == other.id and "(23 450 km)" in tg.texts(DRIVER_CHAT)[-1]
+
+
+def test_compteur_bloque_alors_que_le_gps_roule(world):
+    store, tenant, vehicle, _ = world
+    vehicle.wialon_unit_id = 1001
+    reading(store, tenant, vehicle, T0 - timedelta(days=2), 168_307, None)
+    agent, tg = activated(world, reader(odometer_km=168_307.0, plate_seen=None))
+    agent.telemetry = Gps(120)
+    agent.handle(tenant, at(1, T0 - timedelta(days=1), "f1"))           # 2e photo figée : photo ancienne ?
+    assert "le GPS compte 120 km" in tg.texts(REFERENT)[-1] and not store.incidents
+    agent.handle(tenant, at(2, T0, "f2"))                                # 3e photo figée : compteur en panne
+    [(_, _, incident)] = store.incidents
+    assert incident.kind == "panne" and "bloqué à 168 307 km" in incident.description
+    assert "probablement en panne" in tg.texts(REFERENT)[-1] and "semble bloqué" in tg.texts(DRIVER_CHAT)[-1]
+    assert vehicle.odometer_km == 168_427 and vehicle.odometer_source == "gps"     # suivi au GPS
+    agent.handle(tenant, at(3, T0 + timedelta(hours=2), "f3"))           # même panne : pas de nouvel incident
+    assert len(store.incidents) == 1
+    agent2, _ = activated(world, reader(odometer_km=168_350.0, plate_seen=None))
+    agent2.telemetry = Gps(400)
+    agent2.handle(tenant, at(4, T0 + timedelta(days=1), "f4"))           # compteur réparé : la photo reprend la main
+    assert vehicle.odometer_km == 168_350 and vehicle.odometer_source == "photo"
+
+
+def test_compteur_bloque_sans_gps_repere_par_les_pleins(world):
+    store, tenant, vehicle, driver = world
+    for d in (3, 2):
+        reading(store, tenant, vehicle, T0 - timedelta(days=d), 168_307, None)
+    store.add_expense(tenant.id, Expense(category="carburant", vehicle_id=vehicle.id, driver_id=driver.id,
+                                         spent_on=date(2026, 12, 2), amount_fcfa=35_000, liters=40, receipt_time=time(9, 0)))
+    agent, tg = activated(world, reader(odometer_km=168_307.0, plate_seen=None))
+    agent.handle(tenant, at(1, T0))
+    assert store.incidents and "pas de GPS" in tg.texts(REFERENT)[-1]
+    assert vehicle.odometer_km == 168_307                                # rien à suivre sans GPS
+
+
+def test_vehicule_a_l_arret_n_est_pas_un_compteur_bloque(world):
+    store, tenant, vehicle, _ = world
+    vehicle.wialon_unit_id = 1001
+    for d in (2, 1):
+        reading(store, tenant, vehicle, T0 - timedelta(days=d), 168_307, None)
+    agent, tg = activated(world, reader(odometer_km=168_307.0, plate_seen=None))
+    agent.telemetry = Gps(0)
+    agent.handle(tenant, at(1, T0))
+    assert not store.incidents and store.readings[-1]["recorded"]
