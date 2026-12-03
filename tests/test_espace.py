@@ -52,6 +52,7 @@ def _seed(admin_dsn):
         v1 = c.execute("""INSERT INTO vehicles (tenant_id, label, plate, odometer_km, odometer_source,
                           fuel_reference_l_100km) VALUES (%s, '4868 LL 01 · DOKKER', '4868 LL 01', 168307, 'wialon', 7)
                           RETURNING id""", (a,)).fetchone()[0]
+        c.execute("UPDATE vehicles SET fuel_level_pct = 22, fuel_level_at = now(), tank_capacity_l = 50 WHERE id = %s", (v1,))
         v2 = c.execute("INSERT INTO vehicles (tenant_id, label, odometer_km) VALUES (%s, 'SUZUKI', 72225) RETURNING id",
                        (a,)).fetchone()[0]
         d1 = c.execute("""INSERT INTO drivers (tenant_id, full_name, vehicle_id, telegram_user_id, telegram_chat_id)
@@ -100,7 +101,7 @@ def espace(pg):
         for slug in ("espace-a", "espace-b"):
             tid = ids[slug]
             for table in ("ai_usage", "alerts_sent", "client_users", "audit_log", "fuel_advances", "incidents", "expenses", "stored_files",
-                          "maintenance_plans", "vehicle_documents", "messages", "drivers", "vehicles"):
+                          "maintenance_plans", "dashboard_readings", "vehicle_pieces", "vehicle_documents", "messages", "drivers", "vehicles"):
                 c.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tid,))
             c.execute("DELETE FROM tenants WHERE id = %s", (tid,))
 
@@ -154,6 +155,8 @@ def test_connexion_et_tableau_de_bord(espace):
     assert "Batterie à plat" in alertes                              # incident ouvert
     assert "KOUAKOU BRUNO : 27 400 F d&#39;avance carburant à justifier" in alertes  # 100 000 − 72 600
     assert "4868 LL 01 · DOKKER" in client.get("/espace/espace-a/parc").text
+    parc = client.get("/espace/espace-a/parc").text
+    assert "chip warning\">22 % · ≈ 11 L" in parc and "photo, " in parc     # dernier niveau de carburant relevé
     conso = client.get("/espace/espace-a/consommation").text
     assert "8,6" in conso and "+23 %" in conso                        # 43 L / 500 km contre 7 L/100 km
     for view in ("echeances", "avances", "rapport"):
@@ -634,3 +637,95 @@ def test_consommation_par_chauffeur():
     rows = consumption_by_driver(fills, names)
     assert rows == [("Bruno", 500.0, 60.0, 12.0), ("Serge", 900.0, 72.0, 8.0)]
     assert consumption_by_driver([fill(1, 10000, 40, d1), fill(5, 10500, 40, d1)], names) == []
+
+
+def test_outils_de_l_assistant_sur_la_vraie_base(espace, pg):
+    """Les outils de l'assistant direction lisent les vraies tables, dans le cloisonnement du client."""
+    from falcon_fleet.assistant import FleetTools
+    from falcon_fleet.espace_store import EspaceStore
+
+    st = EspaceStore(pg[1])
+    tools = FleetTools(st, st.get_tenant("espace-a"), TODAY)
+    start = TODAY.replace(day=1)
+    assert len(tools.run("flotte", {})["vehicules"]) == 2
+    d = tools.run("depenses", {"debut": f"{start}", "fin": f"{TODAY}"})
+    assert d["nombre_de_recus"] == 3 and d["recus_a_verifier"] == 1
+    assert tools.run("consommation", {"debut": f"{start}", "fin": f"{TODAY}"})["vehicules"][0]["km_plein_a_plein"] == 500
+    e = tools.run("echeances", {"jours": 30})
+    assert e["documents"] and e["entretiens"]
+    assert tools.run("avances", {})["chauffeurs"][0]["avance_fcfa"] == 100000
+    assert tools.run("incidents", {})["incidents"][0]["description"] == "Batterie à plat"
+    other = FleetTools(st, st.get_tenant("espace-b"), TODAY)
+    assert other.run("flotte", {})["vehicules"] == []
+
+
+def _png() -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+    out = BytesIO()
+    Image.effect_noise((1200, 900), 40).convert("RGB").resize((2400, 1800)).save(out, "PNG")  # ~6 Mo
+    return out.getvalue()
+
+
+def test_dossier_administratif(espace, pg):
+    app, ids, _ = espace
+    a = ids["espace-a"]
+    with psycopg.connect(pg[0]) as c:
+        dokker = c.execute("SELECT id FROM vehicles WHERE tenant_id = %s AND label LIKE '4868%%'", (a,)).fetchone()[0]
+    base = "/espace/espace-a/administratif"
+
+    lecteur = connect(app, "espace-a", "direction@a.example")
+    page = lecteur.get(base)
+    assert page.status_code == 200 and "Dossiers complets" in page.text and "0/2" in page.text
+    assert "carte grise, assurance, vignette" in page.text          # la visite technique est déjà là
+    assert "Ranger la pièce" not in lecteur.get(f"{base}/{dokker}").text
+    csrf = csrf_of(lecteur, "espace-a")
+    r = lecteur.post(f"{base}/{dokker}", data={"csrf": csrf, "type": "piece:autre", "title": "x"},
+                     files={"file": ("a.pdf", b"%PDF-1.4 x", "application/pdf")}, follow_redirects=False)
+    assert r.status_code == 403
+
+    ref = connect(app, "espace-a", "referent@a.example")
+    csrf = csrf_of(ref, "espace-a")
+
+    def send(kind, content, **fields):
+        return ref.post(f"{base}/{dokker}", data={"csrf": csrf, "type": kind, **fields},
+                        files={"file": ("piece", content, "application/octet-stream")},
+                        follow_redirects=False).headers["location"]
+
+    png = _png()
+    assert send("piece:facture_achat", png).endswith("err=intitule")
+    assert send("doc:assurance", b"%PDF-1.4 x").endswith("err=echeance")
+    assert send("piece:autre", b"MZ pas une image", title="Virus").endswith("err=fichier")
+    assert send("piece:facture_achat", png, title="Facture CFAO", doc_date="2024-03-12",
+                note="Achat neuf").endswith("ok=piece")
+    assert send("doc:assurance", b"%PDF-1.4 ancienne", expires_on="2026-12-31").endswith("ok=papier")
+    assert send("doc:assurance", b"%PDF-1.4 nouvelle", expires_on="2027-12-31", number="AX-77").endswith("ok=papier")
+    assert send("doc:carte_grise", png).endswith("ok=papier")      # sans échéance
+
+    folder = ref.get(f"{base}/{dokker}").text
+    assert "Facture CFAO" in folder and "Achat neuf" in folder and "31/12/2027" in folder and "AX-77" in folder
+    assert "1 précédent" in folder and "EN VIGUEUR" in folder
+    piece_id = re.search(r"fichier/piece/([0-9a-f-]+)", folder)[1]
+    doc_ids = re.findall(r"fichier/doc/([0-9a-f-]+)", folder)
+    photo = ref.get(f"{base}/fichier/piece/{piece_id}")
+    assert photo.status_code == 200 and photo.headers["content-type"] == "image/jpeg"
+    assert len(photo.content) < len(png) / 3 and "sandbox" in photo.headers["content-security-policy"]
+    pdfs = {lecteur.get(f"{base}/fichier/doc/{d}").content for d in doc_ids}
+    assert {b"%PDF-1.4 ancienne", b"%PDF-1.4 nouvelle"} <= pdfs     # l'historique reste consultable
+    binder = lecteur.get(base).text                                 # DOKKER : il ne manque plus que la vignette
+    assert ">3/4<" in binder and "<td class=\"wrap-text\">vignette</td>" in binder and ">2/3<" in binder
+
+    r = ref.post(f"{base}/pieces/{piece_id}/archiver", data={"csrf": csrf}, follow_redirects=False)
+    assert r.headers["location"].endswith("ok=archive")
+    assert "Pièces archivées (1)" in ref.get(f"{base}/{dokker}").text
+    ref.post(f"{base}/pieces/{piece_id}/restaurer", data={"csrf": csrf})
+    assert "Pièces archivées" not in ref.get(f"{base}/{dokker}").text
+
+    b = connect(app, "espace-b", "direction@b.example")
+    assert b.get(f"/espace/espace-b/administratif/{dokker}").status_code == 404
+    assert b.get(f"/espace/espace-b/administratif/fichier/piece/{piece_id}").status_code == 404
+    assert b.get(f"/espace/espace-b/administratif/fichier/doc/{doc_ids[0]}").status_code == 404
+    with psycopg.connect(pg[0]) as c:
+        actions = {r[0] for r in c.execute("SELECT action FROM audit_log WHERE tenant_id = %s", (a,))}
+    assert {"dossier_piece", "dossier_papier", "dossier_archive", "dossier_restaure"} <= actions

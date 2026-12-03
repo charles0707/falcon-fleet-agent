@@ -32,6 +32,8 @@ _PATHS = {
     "list": '<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/>',
     "gauge": '<path d="M4 17a8 8 0 1 1 16 0"/><path d="M12 17l4-5"/><circle cx="12" cy="17" r="1.2"/>',
     "map": '<path d="M9 4L3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/>',
+    "folder": '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>'
+              '<path d="M3 10h18"/>',
 }
 
 
@@ -230,6 +232,7 @@ td input,td select,form.inline input{margin:0;display:inline-block;width:auto;pa
 td input.km,form.inline input.km{width:160px}td input.s{width:84px}td select{max-width:190px}
 form.inline{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0}
 details summary{cursor:pointer;color:var(--accent);font-weight:500}details[open] summary{margin-bottom:12px}
+ul.plain{margin:0;padding-left:16px;font-size:13px;line-height:1.6}td details[open] summary{margin-bottom:4px}
 .callout{background:var(--surface-2);border:1px solid var(--grid);border-radius:8px;padding:12px 16px}.callout p{margin:4px 0 8px}
 code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;white-space:normal;background:var(--surface-2);border:1px solid var(--grid);border-radius:4px;padding:1px 5px}
 .single>*{width:100%}.single .narrow{margin:0 auto}

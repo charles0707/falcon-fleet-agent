@@ -14,17 +14,20 @@ import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
 from .files import FileStore, compress_image, media_type_for
 from .maintenance import maintenance_due, maintenance_next_text
-from .models import Driver, Expense, Incident, Tenant
+from .models import Driver, Expense, Incident, Tenant, estimated_liters
 from .store import DuplicateReceipt, Store, expense_ref
 from .telegram import IncomingMessage
 from .wialon import Telemetry
+
+if TYPE_CHECKING:
+    from .assistant import FleetAssistant
 
 log = logging.getLogger("falcon_fleet")
 
@@ -63,7 +66,9 @@ REFERENT_HELP = (
     "Commandes du référent :\n"
     "• /avance NOM MONTANT [especes|mobile] : enregistrer une avance carburant remise à un chauffeur ;\n"
     "• /solde : avances reçues, justifiées et restant à justifier, par chauffeur ;\n"
-    "• /valider RÉF ou /rejeter RÉF : traiter un reçu mis à vérifier."
+    "• /valider RÉF ou /rejeter RÉF : traiter un reçu mis à vérifier.\n\n"
+    "Vous pouvez aussi poser vos questions sur la flotte en écrivant simplement, par exemple : "
+    "« où est le DOKKER ? », « combien de carburant ce mois-ci ? », « quels documents expirent bientôt ? »."
 )
 METHODS = {"especes": "especes", "espèces": "especes", "cash": "especes", "mobile": "mobile_money",
            "wave": "mobile_money", "om": "mobile_money", "orange": "mobile_money", "momo": "mobile_money",
@@ -102,6 +107,7 @@ class Agent:
     files: FileStore
     channel: str = "telegram"
     telemetry: Telemetry | None = None
+    assistant: "FleetAssistant | None" = None   # questions de la direction sur la flotte
 
     # -- envoi ------------------------------------------------------------------------------------
 
@@ -145,6 +151,17 @@ class Agent:
         command = text.split()[0].lower() if text else ""
         if msg.chat_id in tenant.referent_chat_ids and command in ("/avance", "/solde", "/valider", "/rejeter", "/referent"):
             return self._referent_command(tenant, msg, command, text, today)
+
+        manager = msg.chat_id in tenant.referent_chat_ids or msg.chat_id in tenant.direction_chat_ids
+        if manager and self.assistant is not None and text:
+            if command in ("/q", "/question"):
+                rest = text.split(maxsplit=1)[1:]
+                if rest:
+                    return self._question(tenant, msg.chat_id, rest[0])
+                return self.reply(tenant, msg.chat_id, "Écrivez votre question après /q. Exemple : "
+                                                       "/q quel véhicule consomme le plus ce mois-ci ?")
+            if driver is None and not text.startswith("/"):
+                return self._question(tenant, msg.chat_id, text)
 
         if driver is None and msg.chat_id in tenant.referent_chat_ids:
             # Référent sans compte chauffeur : il est reconnu, on lui rappelle ses commandes.
@@ -266,11 +283,24 @@ class Agent:
         if ex.kind in CATEGORY_BY_KIND:
             return self._expense(tenant, driver, vehicle, msg, ex, key, sure, hashlib.sha256(content).hexdigest())
         if ex.kind == "tableau_de_bord":
-            return self._dashboard(tenant, driver, vehicle, msg, ex, sure)
+            return self._dashboard(tenant, driver, vehicle, msg, ex, sure, key)
         if ex.kind == "document_vehicule":
             return self._vehicle_document(tenant, driver, vehicle, msg, ex, key, sure)
         self.reply(tenant, msg.chat_id, "Photo bien reçue, je la transmets au référent.", driver)
         self.notify_referents(tenant, f"Photo de {driver.full_name} : {ex.summary} (pièce {key}).")
+
+    def _question(self, tenant: Tenant, chat_id: int, question: str) -> None:
+        """Question de la direction : réponse calculée sur les données du client, lecture seule."""
+        try:
+            answer = self.assistant.ask(tenant, chat_id, question, telemetry=self.telemetry)
+        except Exception:
+            log.exception("Assistant direction en échec (%s)", tenant.slug)
+            return self.reply(tenant, chat_id, "Je n'arrive pas à répondre pour le moment. "
+                                               "Réessayez dans quelques minutes.")
+        self._record_usage(tenant, answer.usage, ok=True, kind="question_direction")
+        self.store.audit(tenant.id, "agent", "question_direction", "message", None,
+                         {"chat_id": chat_id, "outils": answer.tools_used})
+        self.reply(tenant, chat_id, answer.text)
 
     def _record_usage(self, tenant: Tenant, usage, *, ok: bool, kind: str | None = None) -> None:
         """Jetons consommés par la lecture : un échec d'enregistrement ne bloque jamais le chauffeur."""
@@ -542,7 +572,8 @@ class Agent:
                 self.reply(tenant, driver.telegram_chat_id, f"Votre reçu {what} n'a pas été accepté par le "
                                                             "référent. Rapprochez-vous de lui si besoin.", driver)
 
-    def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure) -> None:
+    def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure, key=None) -> None:
+        recorded = False
         if vehicle and sure and ex.odometer_km and _plate_mismatch(vehicle, ex):
             text = (f"Ce tableau de bord semble être celui du véhicule {ex.plate_seen}, alors que vous êtes "
                     f"affecté à {vehicle.label}. Je le transmets au référent pour vérification.")
@@ -557,12 +588,20 @@ class Agent:
                                           f"({num(float(vehicle.odometer_km))} km). Non enregistré, à vérifier.")
         elif vehicle and sure and ex.odometer_km:
             self.store.update_odometer(tenant.id, vehicle.id, ex.odometer_km, "photo")
-            self.store.audit(tenant.id, "agent", "releve_compteur", "vehicle", vehicle.id, {"km": ex.odometer_km})
-            text = f"Kilométrage enregistré pour {vehicle.label} : {num(ex.odometer_km)} km."
+            self.store.audit(tenant.id, "agent", "releve_compteur", "vehicle", vehicle.id,
+                             {"km": ex.odometer_km, "carburant_pct": ex.fuel_level_pct})
+            recorded = True
+            when = msg.sent_at.astimezone(tenant.tz)
+            text = (f"Relevé du {when:%d/%m/%Y} à {when:%H:%M} enregistré pour {vehicle.label} : "
+                    f"{num(ex.odometer_km)} km" + _fuel_text(ex.fuel_level_pct, vehicle.tank_capacity_l) + ".")
         elif not (vehicle and sure):
             text = self._ask_back(ex)
         else:
             text = "Photo du tableau de bord reçue."
+        self.store.add_dashboard_reading(tenant.id, {
+            "vehicle_id": vehicle.id if vehicle else None, "driver_id": driver.id, "read_at": msg.sent_at,
+            "odometer_km": ex.odometer_km, "fuel_level_pct": ex.fuel_level_pct,
+            "warning_lights": ex.warning_lights, "file_key": key, "recorded": recorded})
         if ex.warning_lights:
             lights = ", ".join(ex.warning_lights)
             self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
@@ -645,3 +684,10 @@ def _fold(text: str) -> str:
 
 def _norm(plate: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", plate.upper())
+
+
+def _fuel_text(pct, capacity) -> str:
+    if pct is None:
+        return ""
+    liters = estimated_liters(pct, capacity)
+    return f", carburant {pct:.0f} %" + (f" (environ {liters:.0f} L sur {float(capacity):g} L)" if liters is not None else "")

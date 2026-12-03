@@ -191,3 +191,21 @@ def test_avances_et_controles_carburant(pg):
         c.execute("UPDATE drivers SET active = false WHERE id = %s", (did,))
     assert did not in [d.id for d in store.list_drivers(tid)]
     assert did in [d.id for d in store.list_drivers(tid, with_inactive=True)]
+
+
+def test_releves_du_tableau_de_bord(pg):
+    from datetime import datetime, timedelta, timezone
+    admin_dsn, app_dsn = pg
+    with psycopg.connect(admin_dsn) as c:
+        tid, vid = c.execute("SELECT tenant_id, id FROM vehicles WHERE label = 'VL falcon'").fetchone()
+    store = PostgresStore(app_dsn)
+    now = datetime(2026, 12, 3, 10, 7, tzinfo=timezone.utc)
+    base = {"vehicle_id": vid, "driver_id": None, "odometer_km": 1000, "warning_lights": ["huile"],
+            "file_key": "falcon/tdb.jpg"}
+    store.add_dashboard_reading(tid, {**base, "read_at": now, "fuel_level_pct": 40, "recorded": True})
+    store.add_dashboard_reading(tid, {**base, "read_at": now - timedelta(days=1), "fuel_level_pct": 90, "recorded": True})
+    store.add_dashboard_reading(tid, {**base, "read_at": now + timedelta(hours=1), "fuel_level_pct": 5, "recorded": False})
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT fuel_level_pct, fuel_level_at FROM vehicles WHERE id = %s", (vid,)).fetchone() == (40, now)
+        assert c.execute("SELECT count(*) FROM dashboard_readings WHERE vehicle_id = %s", (vid,)).fetchone()[0] == 3
+        c.execute("DELETE FROM dashboard_readings WHERE vehicle_id = %s", (vid,))

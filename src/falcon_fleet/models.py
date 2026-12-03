@@ -116,3 +116,10 @@ class Incident:
     driver_id: UUID | None
     occurred_at: datetime | None
     description: str
+
+
+def estimated_liters(fuel_level_pct, tank_capacity_l) -> float | None:
+    """Litres restants estimés d'après la jauge et la capacité du réservoir (arrondis au litre)."""
+    if fuel_level_pct is None or not tank_capacity_l:
+        return None
+    return round(float(fuel_level_pct) * float(tank_capacity_l) / 100)

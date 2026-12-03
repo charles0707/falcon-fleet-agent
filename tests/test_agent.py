@@ -1,3 +1,4 @@
+import re
 from datetime import date, datetime, timezone
 
 import pytest
@@ -5,7 +6,7 @@ import pytest
 from falcon_fleet.agent import Agent
 from falcon_fleet.extraction import Extraction
 from falcon_fleet.jobs import run_daily_alerts
-from falcon_fleet.models import MaintenancePlan
+from falcon_fleet.models import MaintenancePlan, estimated_liters
 from falcon_fleet.store import MemoryStore
 from falcon_fleet.telegram import IncomingMessage
 
@@ -158,6 +159,28 @@ def test_dashboard_updates_odometer_and_flags_warning_lights(world):
     assert vehicle.odometer_km == 170_264.0
     assert store.incidents[0][2].kind == "panne"
     assert "170 264 km" in tg.texts(DRIVER_CHAT)[0] and "huile moteur" in tg.texts(REFERENT)[0]
+    [r] = store.readings
+    assert r["recorded"] and r["odometer_km"] == 170_264.0 and r["fuel_level_pct"] is None
+
+
+def test_releve_du_niveau_de_carburant_et_de_la_date(world):
+    store, tenant, vehicle, _ = world
+    vehicle.tank_capacity_l = 50
+    agent, tg = activated(world, FakeReader(kind="tableau_de_bord", odometer_km=170_264.0, fuel_level_pct=25,
+                                            amount_fcfa=None, liters=None))
+    agent.handle(tenant, msg(photo="f1"))
+    reply = tg.texts(DRIVER_CHAT)[0]
+    assert "carburant 25 % (environ 12 L sur 50 L)" in reply and re.search(r"Relevé du \d\d/\d\d/\d{4} à \d\d:\d\d", reply)
+    [r] = store.readings
+    assert r["fuel_level_pct"] == 25 and r["vehicle_id"] == vehicle.id and r["file_key"] and r["recorded"]
+
+
+def test_niveau_de_carburant_lu_dans_la_reponse_du_modele():
+    ex = Extraction.from_json({"kind": "tableau_de_bord", "confidence": 0.9, "summary": "", "fuel_level_pct": 137})
+    assert ex.fuel_level_pct == 100
+    assert estimated_liters(25, 60) == 15 and estimated_liters(25, None) is None and estimated_liters(None, 60) is None
+    assert Extraction.from_json({"kind": "tableau_de_bord", "confidence": 0.9, "summary": "",
+                                 "fuel_level_pct": "n/a"}).fuel_level_pct is None
 
 
 def test_new_document_replaces_previous_one(world):
@@ -343,6 +366,7 @@ def test_dashboard_lower_odometer_is_not_recorded(world):
     agent.handle(tenant, msg(photo="f1"))
     assert vehicle.odometer_km == 168_307
     assert "inférieur au dernier connu" in tg.texts(REFERENT)[0]
+    assert store.readings[0]["recorded"] is False          # gardé pour l'historique, non retenu
 
 
 def test_document_for_another_vehicle_is_not_recorded(world):

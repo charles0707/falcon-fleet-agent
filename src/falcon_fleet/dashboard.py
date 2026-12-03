@@ -14,6 +14,7 @@ from .controls import AdvanceBalance
 from .deadlines import DOC_LABELS, DocStatus, days_left, document_status
 from .maintenance import MaintenanceStatus, maintenance_due, maintenance_next_text
 from .rules import Rules
+from .models import estimated_liters
 
 # Dépenses comptées dans les totaux : enregistrées ou validées (un reçu « à vérifier » ou rejeté
 # n'est pas compté tant que le référent ne l'a pas tranché).
@@ -194,6 +195,20 @@ class VehicleRow:
     maint_chip: str
     spent: float
     km_month: str
+    fuel: str = "—"
+    fuel_detail: str = ""
+    fuel_level: str = "muted"
+
+
+def _fuel_cells(v: dict) -> tuple[str, str, str]:
+    """Dernier niveau de carburant relevé sur la photo du tableau de bord : texte, date, couleur."""
+    pct = v.get("fuel_level_pct")
+    if pct is None:
+        return "—", "", "muted"
+    at = v.get("fuel_level_at")
+    liters = estimated_liters(pct, v.get("tank_capacity_l"))
+    return (f"{pct} %" + (f" · ≈ {liters:.0f} L" if liters is not None else ""), f"photo, {at:%d/%m/%Y %H:%M}" if at else "photo",
+            "critical" if pct <= 15 else "warning" if pct <= 30 else "good")
 
 
 @dataclass
@@ -582,7 +597,8 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
         o.fleet.append(VehicleRow(v["id"], v["label"], v["plate"], ", ".join(names_by_vehicle.get(v["id"], []))
                                   or "Aucun", number(odo) if odo is not None else "—", detail, next_doc, doc_level,
                                   doc_chip, maint, maint_level, maint_chip, spent_by_vehicle.get(v["id"], 0.0),
-                                  number(km_month[v["id"]]) if km_month.get(v["id"]) else "—"))
+                                  number(km_month[v["id"]]) if km_month.get(v["id"]) else "—",
+                                  *_fuel_cells(v)))
 
     # -- indicateurs et rapport -------------------------------------------------------------------------
     soon = [d for d in documents if d.expires_on and 0 <= days_left(d.expires_on, today) <= 30]
