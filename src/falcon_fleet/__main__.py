@@ -24,7 +24,7 @@ from .jobs import run_daily_alerts
 from .runtime import Runtime
 from .vault import Vault
 from .store import PostgresStore
-from .telegram import TelegramClient, parse_update
+from .telegram import TelegramClient, parse_callback, parse_update
 
 
 def _client(slug: str) -> TelegramClient:
@@ -174,6 +174,13 @@ def main(argv: list[str] | None = None) -> None:
                 continue
             for update in updates:
                 offset = update["update_id"] + 1
+                cb = parse_callback(update)
+                if cb:
+                    try:
+                        agent.handle_callback(tenant, cb)
+                    except Exception:
+                        logging.exception("Échec du traitement d'un bouton")
+                    continue
                 msg = parse_update(update)
                 if msg:
                     try:

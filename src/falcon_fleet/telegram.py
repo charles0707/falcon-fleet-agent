@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
 import httpx
 
 API = "https://api.telegram.org"
+ALLOWED_UPDATES = ["message", "callback_query"]   # messages et boutons
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,31 @@ class IncomingMessage:
     photo_file_id: str | None
     document_file_id: str | None
     document_mime: str | None
+
+
+@dataclass(frozen=True)
+class IncomingCallback:
+    """Appui sur un bouton placé sous un message du bot (« Valider », « Ignorer »…)."""
+    update_id: int
+    callback_id: str
+    chat_id: int
+    user_id: int
+    message_id: int | None
+    data: str
+
+
+def parse_callback(update: dict) -> IncomingCallback | None:
+    """Extrait l'appui sur un bouton dans une conversation privée ; ignore le reste."""
+    cb = update.get("callback_query")
+    if not cb or not cb.get("data"):
+        return None
+    msg = cb.get("message") or {}
+    chat = msg.get("chat") or {}
+    if chat.get("type") != "private":
+        return None
+    return IncomingCallback(update_id=update["update_id"], callback_id=str(cb["id"]), chat_id=chat["id"],
+                            user_id=(cb.get("from") or {}).get("id", chat["id"]), message_id=msg.get("message_id"),
+                            data=cb["data"])
 
 
 def parse_update(update: dict) -> IncomingMessage | None:
@@ -75,6 +102,49 @@ class TelegramClient:
     def send_message(self, chat_id: int, text: str) -> dict:
         return self._call("sendMessage", chat_id=chat_id, text=text)
 
+    @staticmethod
+    def _keyboard(buttons: list[tuple[str, str]]) -> dict:
+        return {"inline_keyboard": [[{"text": label, "callback_data": data} for label, data in buttons]]}
+
+    def send_alert(self, chat_id: int, text: str, buttons: list[tuple[str, str]] | None = None,
+                   photo: tuple[bytes, str] | None = None) -> dict:
+        """Alerte au référent, avec la photo jointe et des boutons d'action sous le message.
+        Légende de photo limitée à 1 024 caractères : au-delà, la photo part seule puis le texte."""
+        markup = self._keyboard(buttons) if buttons else None
+        if photo is not None:
+            content, media_type = photo
+            ext = "pdf" if media_type == "application/pdf" else "jpg"
+            method, field = ("sendDocument", "document") if media_type == "application/pdf" else ("sendPhoto", "photo")
+            data = {"chat_id": str(chat_id)}
+            fits = len(text) <= 1024
+            if fits:
+                data["caption"] = text
+                if markup:
+                    data["reply_markup"] = json.dumps(markup)
+            result = self._upload(method, data, field, f"piece.{ext}", content, media_type)
+            if fits:
+                return result
+        params = {"chat_id": chat_id, "text": text}
+        if markup:
+            params["reply_markup"] = markup
+        return self._call("sendMessage", **params)
+
+    def _upload(self, method: str, data: dict, field: str, name: str, content: bytes, media_type: str) -> dict:
+        resp = self._http.post(f"{API}/bot{self._token}/{method}", data=data,
+                               files={field: (name, content, media_type)})
+        result = resp.json()
+        if not result.get("ok"):
+            raise TelegramError(f"{method}: {result.get('description', resp.status_code)}")
+        return result["result"]
+
+    def answer_callback(self, callback_id: str, text: str = "") -> dict:
+        return self._call("answerCallbackQuery", callback_query_id=callback_id, text=text[:200])
+
+    def clear_buttons(self, chat_id: int, message_id: int) -> dict:
+        """Retire les boutons d'un message déjà traité."""
+        return self._call("editMessageReplyMarkup", chat_id=chat_id, message_id=message_id,
+                          reply_markup={"inline_keyboard": []})
+
     def download_file(self, file_id: str) -> tuple[bytes, str]:
         """Télécharge un fichier envoyé par un chauffeur. Renvoie (contenu, chemin Telegram)."""
         info = self._call("getFile", file_id=file_id)
@@ -86,14 +156,14 @@ class TelegramClient:
     def set_webhook(self, url: str, secret_token: str) -> dict:
         return self._call(
             "setWebhook", url=url, secret_token=secret_token,
-            allowed_updates=["message"], drop_pending_updates=False,
+            allowed_updates=ALLOWED_UPDATES, drop_pending_updates=False,
         )
 
     def delete_webhook(self) -> dict:
         return self._call("deleteWebhook")
 
     def get_updates(self, offset: int | None = None, timeout: int = 25) -> list[dict]:
-        params = {"timeout": timeout, "allowed_updates": ["message"]}
+        params = {"timeout": timeout, "allowed_updates": ALLOWED_UPDATES}
         if offset is not None:
             params["offset"] = offset
         return self._call("getUpdates", **params)

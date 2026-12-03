@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Protocol
 
-from . import compteur_wialon, config, releves
+from . import changement_vehicule, compteur_wialon, config, releves
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry, usage
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
@@ -24,7 +24,7 @@ from .files import FileStore, compress_image, media_type_for
 from .maintenance import maintenance_due, maintenance_next_text
 from .models import Driver, Expense, Incident, Tenant, estimated_liters
 from .store import DuplicateReceipt, Store, expense_ref
-from .telegram import IncomingMessage
+from .telegram import IncomingCallback, IncomingMessage
 from .wialon import Telemetry
 
 if TYPE_CHECKING:
@@ -67,7 +67,7 @@ REFERENT_HELP = (
     "Commandes du référent :\n"
     "• /avance NOM MONTANT [especes|mobile] : enregistrer une avance carburant remise à un chauffeur ;\n"
     "• /solde : avances reçues, justifiées et restant à justifier, par chauffeur ;\n"
-    "• /valider RÉF ou /rejeter RÉF : traiter un reçu mis à vérifier.\n\n"
+    "• /valider RÉF ou /rejeter RÉF : traiter un reçu mis à vérifier (ou les boutons sous l'alerte).\n\n"
     "Vous pouvez aussi poser vos questions sur la flotte en écrivant simplement, par exemple : "
     "« où est le DOKKER ? », « combien de carburant ce mois-ci ? », « quels documents expirent bientôt ? »."
 )
@@ -119,9 +119,78 @@ class Agent:
         self.store.record_message(tenant.id, channel=self.channel, direction="out", chat_id=chat_id,
                                   external_id=None, body=text, driver_id=driver.id if driver else None)
 
-    def notify_referents(self, tenant: Tenant, text: str) -> None:
+    def notify_referents(self, tenant: Tenant, text: str, actions: list[tuple[str, str]] | None = None,
+                         photo_key: str | None = None) -> None:
+        """Prévient les référents. « actions » : boutons (libellé, code) sous le message, pour traiter
+        l'alerte depuis Telegram ; « photo_key » : la photo du chauffeur est jointe."""
+        send_alert = getattr(self.messenger, "send_alert", None)
+        if not send_alert or not (actions or photo_key):
+            for chat_id in tenant.referent_chat_ids:
+                self.reply(tenant, chat_id, text)
+            return
+        photo = None
+        if photo_key:
+            try:
+                photo = self.files.load(tenant.slug, photo_key)
+            except Exception:
+                log.exception("Photo %s non jointe à l'alerte", photo_key)
         for chat_id in tenant.referent_chat_ids:
-            self.reply(tenant, chat_id, text)
+            try:
+                send_alert(chat_id, text, actions, photo)
+            except Exception:
+                # Photo refusée par Telegram, par exemple : l'alerte part quand même, sans la photo.
+                log.exception("Alerte avec boutons non envoyée, envoi du texte seul")
+                send_alert(chat_id, text, actions, None)
+            self.store.record_message(tenant.id, channel=self.channel, direction="out", chat_id=chat_id,
+                                      external_id=None, body=text, driver_id=None)
+
+    # -- boutons sous les alertes ------------------------------------------------------------------
+
+    def handle_callback(self, tenant: Tenant, cb: IncomingCallback) -> None:
+        """Appui du référent sur « Valider », « Ignorer »… sous une alerte : même effet que dans la
+        rubrique Alertes de l'espace client. Seuls les référents du client peuvent agir."""
+        answer = getattr(self.messenger, "answer_callback", None)
+        if cb.chat_id not in tenant.referent_chat_ids or cb.user_id != cb.chat_id:
+            if answer:
+                answer(cb.callback_id, "Seul un référent flotte de ce client peut traiter cette alerte.")
+            return
+        try:
+            kind, verb, ref = cb.data.split(":", 2)
+            outcome = self._act(tenant, cb.chat_id, kind, verb, ref)
+        except Exception:
+            log.exception("Bouton %s non traité (%s)", cb.data, tenant.slug)
+            outcome = "Je n'ai pas pu traiter cette alerte. Réessayez ou passez par l'espace client."
+        if answer:
+            try:
+                answer(cb.callback_id, outcome)
+            except Exception:
+                log.exception("Réponse au bouton non envoyée")
+        clear = getattr(self.messenger, "clear_buttons", None)
+        if clear and cb.message_id and not outcome.startswith("Je n'ai pas pu"):
+            try:
+                clear(cb.chat_id, cb.message_id)
+            except Exception:
+                log.exception("Boutons non retirés")
+        self.reply(tenant, cb.chat_id, outcome)
+
+    def _act(self, tenant, chat_id, kind: str, verb: str, ref: str) -> str:
+        actor = f"referent:{chat_id}"
+        if kind == "dep" and verb in ("v", "r"):
+            return self._review(tenant, chat_id, ref, verb == "v", quiet=True)
+        reading_id = uuid.UUID(hex=ref)
+        if kind == "cw" and verb == "v":
+            return compteur_wialon.MESSAGES[compteur_wialon.validate(self.store, self.telemetry, tenant.id,
+                                                                     reading_id, actor)]
+        if kind == "cw" and verb == "i":
+            return compteur_wialon.MESSAGES[compteur_wialon.ignore(self.store, tenant.id, reading_id, actor)]
+        notify = lambda t, chat, text: self.reply(t, chat, text)   # noqa: E731
+        if kind == "cv" and verb == "v":
+            return changement_vehicule.MESSAGES[changement_vehicule.confirm(self.store, tenant, reading_id, actor,
+                                                                            notify, self.telemetry)]
+        if kind == "cv" and verb == "r":
+            return changement_vehicule.MESSAGES[changement_vehicule.refuse(self.store, tenant, reading_id, actor,
+                                                                           notify)]
+        raise ValueError(f"Bouton inconnu : {kind}:{verb}")
 
     # -- point d'entrée ---------------------------------------------------------------------------
 
@@ -397,6 +466,7 @@ class Agent:
             status, expense_id = save(anomalies)
         ref = expense_ref(expense_id)
         review = f"Pour trancher : /valider {ref} ou /rejeter {ref}"
+        buttons = {"actions": [("✅ Valider", f"dep:v:{ref}"), ("❌ Rejeter", f"dep:r:{ref}")], "photo_key": key}
         self.store.audit(tenant.id, "agent", "depense_creee", "expense", expense_id,
                          {"status": status, "anomalies": [a.code for a in anomalies]})
 
@@ -419,13 +489,17 @@ class Agent:
                        f"{vehicle.label}. Je le transmets au référent pour vérification.", driver)
             extra = "".join(f"\n• {ANOMALY_TITLES.get(a.code, a.code)} : {a.text}" for a in anomalies)
             self.notify_referents(tenant, f"Reçu de {driver.full_name} au nom de {ex.plate_seen} "
-                                          f"(affecté à {vehicle.label}). À vérifier, pièce {key}.{extra}\n{review}")
+                                          f"(affecté à {vehicle.label}). À vérifier, pièce {key}.{extra}\n{review}", **buttons)
             return
         if vehicle is None:
             self.reply(tenant, msg.chat_id, "Reçu bien reçu. Aucun véhicule ne vous étant affecté, "
                                             "le référent va le rattacher.", driver)
             self.notify_referents(tenant, f"Reçu de {driver.full_name}, sans véhicule affecté : {ex.summary} "
-                                          f"(pièce {key}).\n{review}")
+                                          f"(pièce {key}).\n{review}", **buttons)
+            return
+        if waiting_after and [a.code for a in anomalies] == ["jauge_apres_attendue"]:
+            self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Envoyez maintenant la photo du tableau de "
+                                            "bord après le plein : le reçu sera comptabilisé dès sa réception.", driver)
             return
         if waiting_after and [a.code for a in anomalies] == ["jauge_apres_attendue"]:
             self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Envoyez maintenant la photo du tableau de "
@@ -443,7 +517,7 @@ class Agent:
                      "À vérifier :"]
             lines += [f"• {ANOMALY_TITLES.get(a.code, a.code)} : {a.text}" for a in anomalies]
             lines.append(f"Pièce {key}. {review}")
-            self.notify_referents(tenant, "\n".join(lines))
+            self.notify_referents(tenant, "\n".join(lines), **buttons)
             return
         # Lecture incertaine : le reçu est enregistré « à vérifier » ; le référent doit le savoir.
         doubt = f"lecture incertaine (confiance {round(ex.confidence * 100)} %)"
@@ -451,12 +525,12 @@ class Agent:
             self.reply(tenant, msg.chat_id, self._ask_back(ex), driver)
             self.notify_referents(tenant, f"{KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : "
                                           f"{summary or ex.summary}, {doubt}. Le chauffeur doit renvoyer une "
-                                          f"photo plus nette. Pièce {key}. {review}")
+                                          f"photo plus nette. Pièce {key}. {review}", **buttons)
             return
         self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Il est transmis au référent "
                                         "pour vérification avant d'être comptabilisé.", driver)
         self.notify_referents(tenant, f"🔎 {KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : "
-                                      f"{summary}, {doubt}. À confirmer sur la photo, pièce {key}.\n{review}")
+                                      f"{summary}, {doubt}. À confirmer sur la photo, pièce {key}.\n{review}", **buttons)
 
     def _receipt_anomalies(self, tenant, vehicle, ex: Extraction, category: str, sha256: str | None,
                            sent_at: datetime | None = None) -> list[Anomaly]:
@@ -607,25 +681,30 @@ class Agent:
             return self.reply(tenant, chat_id, "Aucune avance carburant en cours.")
         self.reply(tenant, chat_id, "Avances carburant :\n" + "\n".join(lines))
 
-    def _review(self, tenant, chat_id, ref, accept: bool) -> None:
+    def _review(self, tenant, chat_id, ref, accept: bool, quiet: bool = False) -> str | None:
+        """/valider, /rejeter ou bouton sous l'alerte. « quiet » : le texte du résultat est rendu au lieu
+        d'être envoyé (bouton)."""
+        say = (lambda text: text) if quiet else (lambda text: self.reply(tenant, chat_id, text))
         found = self.store.find_expense(tenant.id, ref)
         if found is None:
-            return self.reply(tenant, chat_id, f"Je ne trouve pas le reçu « {ref} ». Recopiez la référence "
-                                               "indiquée dans l'alerte (8 caractères).")
+            return say(f"Je ne trouve pas le reçu « {ref} ». Recopiez la référence "
+                       "indiquée dans l'alerte (8 caractères).")
         expense_id, e = found
         status = "valide" if accept else "rejete"
         if not self.store.set_expense_status(tenant.id, expense_id, status):
             current = {"valide": "déjà validé", "rejete": "déjà rejeté"}.get(e.status, "pas à vérifier")
-            return self.reply(tenant, chat_id, f"Ce reçu est {current} : rien n'a été changé.")
-        self.store.audit(tenant.id, "referent", f"depense_{status}", "expense", expense_id, None)
+            return say(f"Ce reçu est {current} : rien n'a été changé.")
+        self.store.audit(tenant.id, f"referent:{chat_id}" if quiet else "referent", f"depense_{status}", "expense",
+                         expense_id, None)
         what = f"{fcfa(e.amount_fcfa) if e.amount_fcfa else 'montant inconnu'}" + (
             f" du {e.spent_on:%d/%m/%Y}" if e.spent_on else "")
-        self.reply(tenant, chat_id, f"Reçu {what} {'validé' if accept else 'rejeté'}.")
+        result = say(f"Reçu {what} {'validé' if accept else 'rejeté'}.")
         if not accept and e.driver_id:
             driver = next((d for d in self.store.list_drivers(tenant.id) if d.id == e.driver_id), None)
             if driver and driver.telegram_chat_id:
                 self.reply(tenant, driver.telegram_chat_id, f"Votre reçu {what} n'a pas été accepté par le "
                                                             "référent. Rapprochez-vous de lui si besoin.", driver)
+        return result
 
     def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure, key=None, sha256=None) -> None:
         recorded = False
@@ -712,7 +791,7 @@ class Agent:
             self.notify_referents(tenant, f"{vehicle.label} : relevé de {driver.full_name} enregistré, à surveiller :"
                                           + "".join(f"\n• {a.text}" for a in notes))
         if recorded:
-            self._sync_wialon(tenant, vehicle, driver, reading_id, ex.odometer_km)
+            self._sync_wialon(tenant, vehicle, driver, reading_id, ex.odometer_km, key)
         if ex.warning_lights and _engine_off(ex, rules):
             # Contact mis, moteur à l'arrêt : les voyants s'allument pour le test des ampoules, pas une panne.
             text += (" Moteur à l'arrêt : les voyants allumés au contact ne sont pas signalés. Si un voyant "
@@ -835,7 +914,9 @@ class Agent:
                                         f"relevé de {num(km)} km y sera alors enregistré.", driver)
             self.notify_referents(tenant, f"{driver.full_name} indique avoir changé de véhicule : "
                                           f"{change['vehicle_label'] or 'aucun véhicule'} → {proposed} (compteur "
-                                          f"photographié à {num(km)} km). À confirmer : {_alerts_link(tenant)}")
+                                          f"photographié à {num(km)} km). À confirmer : {_alerts_link(tenant)}",
+                                  actions=[("✅ Confirmer", f"cv:v:{change['id'].hex}"),
+                                           ("❌ Refuser", f"cv:r:{change['id'].hex}")], photo_key=change["file_key"])
             return
         if not self.store.set_vehicle_change(tenant.id, change["id"], "non", "question"):
             return
@@ -847,7 +928,7 @@ class Agent:
                                       + f", mais le chauffeur dit ne pas avoir changé de véhicule ({proposed} "
                                         "correspondait). Non enregistré, à vérifier.")
 
-    def _sync_wialon(self, tenant, vehicle, driver, reading_id, km: float) -> None:
+    def _sync_wialon(self, tenant, vehicle, driver, reading_id, km: float, key: str | None = None) -> None:
         """Relevé retenu : le compteur kilométrique Wialon est recalé sur la photo, ou soumis au référent
         quand l'écart est trop grand."""
         rules, client = tenant.rules, self.telemetry
@@ -867,7 +948,9 @@ class Agent:
                 f"écart de {num(abs(km - current))} km avec Wialon ({num(current)} km)"
             where = _alerts_link(tenant)
             self.notify_referents(tenant, f"{vehicle.label} : compteur photographié par {driver.full_name} à "
-                                          f"{num(km)} km, {gap}. Mise à jour du compteur Wialon à valider : {where}")
+                                          f"{num(km)} km, {gap}. Mise à jour du compteur Wialon à valider : {where}",
+                                  actions=[("✅ Mettre à jour Wialon", f"cw:v:{reading_id.hex}"),
+                                           ("Ignorer", f"cw:i:{reading_id.hex}")], photo_key=key)
             return
         if compteur_wialon.apply(self.store, client, tenant.id, reading_id, vehicle.wialon_unit_id, km, current):
             self.store.audit(tenant.id, "agent", "compteur_wialon", "dashboard_reading", reading_id,

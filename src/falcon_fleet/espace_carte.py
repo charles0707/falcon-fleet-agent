@@ -72,7 +72,7 @@ def csp() -> str:
 
 CARTE = """{% extends "base" %}{% block title %}Carte{% endblock %}{% block crumb %}Carte en direct{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ base }}/assets/leaflet.css">{% endblock %}{% block body %}
-<div class="pagehead"><div><h1>Carte en direct</h1><p>Position des véhicules d'après les balises, mise à jour toutes les {{ refresh }} secondes</p></div>
+<div class="pagehead"><div><h1>Carte en direct</h1><p>Position, kilométrage et carburant des véhicules d'après les balises, mis à jour toutes les {{ refresh }} secondes</p></div>
 <div class="months"><span class="stamp" id="carte-stamp">{% if fetched %}Positions de {{ fetched }}{% endif %}</span></div></div>
 {% if error %}<div class="flash err" role="alert">{{ error }}</div>{% endif %}
 <div class="kpis compact">
@@ -88,7 +88,7 @@ CARTE = """{% extends "base" %}{% block title %}Carte{% endblock %}{% block crum
 <span><i class="arret">P</i>À l'arrêt, stationné</span><span><i class="signal">!</i>Sans signal depuis {{ stale }} min</span></div></section>
 <section class="panel"><div class="panel-head"><h2>Véhicules</h2><span>{{ rows|length }} suivi{{ 's' if rows|length > 1 }}</span></div>
 {% if rows %}<ul class="vlist" id="carte-list">{% for v in rows %}<li data-id="{{ v.id }}"><span class="dot {{ v.state }}"></span><div><b>{{ v.label }}</b>
-<small>{{ v.driver or 'sans chauffeur attribué' }}</small></div><div class="vstate"><span class="chip {{ v.chip }}">{{ v.state_text }}</span><small>{{ v.when or 'aucune position' }}</small></div></li>{% endfor %}</ul>
+<small>{{ v.driver or 'sans chauffeur attribué' }}</small><small class="vmeta">{{ v.meta }}</small></div><div class="vstate"><span class="chip {{ v.chip }}">{{ v.state_text }}</span><small>{{ v.when or 'aucune position' }}</small></div></li>{% endfor %}</ul>
 {% else %}<p class="empty">Aucun véhicule relié à une balise. Contactez FALCON pour relier vos véhicules.</p>{% endif %}
 </section></div>
 <script src="{{ base }}/assets/leaflet.js"></script><script src="{{ base }}/assets/carte.js"></script>
@@ -109,6 +109,22 @@ def _ago(at: datetime, now: datetime) -> str:
     return f"le {at.strftime('%d/%m à %H h %M')}"
 
 
+def _num(x: float) -> str:
+    return f"{x:,.0f}".replace(",", " ")
+
+
+def gauges(p, tank_capacity_l) -> tuple[str | None, str | None]:
+    """Kilométrage actuel et carburant dans le réservoir (unités à capteur de niveau), en texte."""
+    km = f"{_num(p.mileage_km)} km" if p and p.mileage_km else None
+    fuel = None
+    if p and p.fuel_l is not None:
+        fuel = f"{_num(p.fuel_l)} L"
+        capacity = float(tank_capacity_l or 0)
+        if capacity > 0:
+            fuel += f" ({min(100, round(p.fuel_l / capacity * 100))} %)"
+    return km, fuel
+
+
 def vehicle_states(vehicles: list[dict], drivers: list[dict], positions: dict, now: datetime, tz) -> list[dict]:
     """Une ligne par véhicule actif relié à Wialon : position, état et chauffeur attribué."""
     driver_of = {d["vehicle_id"]: d["full_name"] for d in drivers if d.get("active") and d.get("vehicle_id")}
@@ -126,12 +142,15 @@ def vehicle_states(vehicles: list[dict], drivers: list[dict], positions: dict, n
         else:
             state = "arret"
         text, chip = STATES[state]
+        km, fuel = gauges(p, v.get("tank_capacity_l"))
         if state == "route":
             text = f"En route · {round(p.speed_kmh)} km/h"
         rows.append({"id": str(v["id"]), "label": v["label"], "driver": driver_of.get(v["id"]), "state": state,
                      "state_text": text, "chip": chip,
                      "when": _ago(p.at, now) if p else None,
                      "lat": p.lat if p else None, "lon": p.lon if p else None,
+                     "km": km, "fuel": fuel,
+                     "meta": " · ".join(x for x in (km, f"carburant {fuel}" if fuel else None) if x),
                      "speed": round(p.speed_kmh) if p else None, "course": p.course if p else None,
                      "at": p.at.astimezone(tz).strftime("%d/%m/%Y %H:%M") if p else None})
     order = {"route": 0, "arret": 1, "signal": 2, "aucune": 3}

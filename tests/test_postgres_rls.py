@@ -84,6 +84,9 @@ def test_pieces_stockees_par_client(pg):
         assert c.execute("SELECT count(*) FROM stored_files").fetchone()[0] == 0
     with psycopg.connect(admin_dsn) as c:
         assert c.execute("SELECT content FROM stored_files WHERE key = %s", (key,)).fetchone()[0] == b"\xff\xd8photo"
+    assert files.load("falcon", key) == (b"\xff\xd8photo", "image/jpeg")   # photo jointe aux alertes
+    assert files.load("inconnu", key) is None
+    assert files.load("autre-client", key) is None                     # cloisonné par client
 
 
 def test_un_seul_document_en_vigueur(pg):

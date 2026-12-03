@@ -27,6 +27,52 @@ MESSAGES = {
 }
 
 
+def _tell_driver(notify, t, row, text: str) -> None:
+    if row["driver_chat_id"] and notify:
+        try:
+            notify(t, row["driver_chat_id"], text)
+        except Exception:
+            log.exception("Chauffeur non prévenu du changement de véhicule (%s)", t.slug)
+
+
+def confirm(st, t, reading_id, actor: str, notify=None, client=None) -> str:
+    """Le référent confirme le changement (espace client ou bouton Telegram).
+    Renvoie vehicule_confirme ou vehicule_traite."""
+    row = st.confirm_vehicle_change(t.id, reading_id)
+    if row is None:
+        return "vehicule_traite"
+    st.audit(t.id, actor, "changement_vehicule_confirme", "driver", row["driver_id"],
+             {"avant": row["vehicle_label"], "apres": row["proposed_label"], "releve": str(reading_id)})
+    _tell_driver(notify, t, row, f"Le référent a confirmé votre changement de véhicule : vous êtes maintenant affecté "
+                                 f"à {row['proposed_label']}, et votre relevé de "
+                                 f"{compteur_wialon.num(row['odometer_km'])} km y est enregistré.")
+    unit = row["proposed_unit_id"]
+    if unit and t.rules.wialon_odometer_sync and compteur_wialon.can_write(client):
+        try:
+            current = client.mileage_counter(unit)
+            decision = compteur_wialon.decide(float(row["odometer_km"]), current, t.rules)
+            if decision == "fait":
+                compteur_wialon.apply(st, client, t.id, reading_id, unit, float(row["odometer_km"]), current)
+            elif decision == "a_valider":
+                st.set_reading_wialon(t.id, reading_id, "a_valider", current)
+        except Exception:
+            log.exception("Compteur Wialon non recalé après changement de véhicule (%s)", t.slug)
+    return "vehicule_confirme"
+
+
+def refuse(st, t, reading_id, actor: str, notify=None) -> str:
+    """Le référent refuse le changement. Renvoie vehicule_refuse ou vehicule_traite."""
+    row = next((c for c in st.vehicle_changes(t.id) if c["id"] == reading_id), None)
+    if row is None or not st.set_vehicle_change(t.id, reading_id, "refuse", "a_confirmer"):
+        return "vehicule_traite"
+    st.audit(t.id, actor, "changement_vehicule_refuse", "dashboard_reading", reading_id,
+             {"propose": row["proposed_label"]})
+    _tell_driver(notify, t, row, f"Le référent n'a pas confirmé votre passage sur {row['proposed_label']} : votre "
+                                 f"relevé de {compteur_wialon.num(row['odometer_km'])} km n'est pas enregistré. "
+                                 "Rapprochez-vous de lui si besoin.")
+    return "vehicule_refuse"
+
+
 def add_routes(r, h) -> None:
     """Routes de l'espace client (h : store, tenant_or_404, require, check_csrf, notify, telemetry)."""
     st = h.store
@@ -40,49 +86,16 @@ def add_routes(r, h) -> None:
         return t, user
 
     def back(slug: str, outcome: str):
-        return RedirectResponse(f"/espace/{slug}/alertes?{outcome}", status_code=303)
-
-    def tell_driver(t, row, text: str):
-        if row["driver_chat_id"] and h.notify:
-            try:
-                h.notify(t, row["driver_chat_id"], text)
-            except Exception:
-                log.exception("Chauffeur non prévenu du changement de véhicule (%s)", t.slug)
+        ok = outcome != "vehicule_traite"
+        return RedirectResponse(f"/espace/{slug}/alertes?{'ok' if ok else 'err'}={outcome}", status_code=303)
 
     @r.post("/releves/{reading_id}/vehicule/confirmer")
-    def confirm(request: Request, slug: str, reading_id: UUID, csrf: str = Form("")):
+    def confirm_route(request: Request, slug: str, reading_id: UUID, csrf: str = Form("")):
         t, user = start(request, slug, csrf)
-        row = st.confirm_vehicle_change(t.id, reading_id)
-        if row is None:
-            return back(slug, "err=vehicule_traite")
-        st.audit(t.id, user["actor"], "changement_vehicule_confirme", "driver", row["driver_id"],
-                 {"avant": row["vehicle_label"], "apres": row["proposed_label"], "releve": str(reading_id)})
-        tell_driver(t, row, f"Le référent a confirmé votre changement de véhicule : vous êtes maintenant affecté à "
-                            f"{row['proposed_label']}, et votre relevé de "
-                            f"{compteur_wialon.num(row['odometer_km'])} km y est enregistré.")
         client = h.telemetry(t) if h.telemetry else None
-        unit = row["proposed_unit_id"]
-        if unit and t.rules.wialon_odometer_sync and compteur_wialon.can_write(client):
-            try:
-                current = client.mileage_counter(unit)
-                decision = compteur_wialon.decide(float(row["odometer_km"]), current, t.rules)
-                if decision == "fait":
-                    compteur_wialon.apply(st, client, t.id, reading_id, unit, float(row["odometer_km"]), current)
-                elif decision == "a_valider":
-                    st.set_reading_wialon(t.id, reading_id, "a_valider", current)
-            except Exception:
-                log.exception("Compteur Wialon non recalé après changement de véhicule (%s)", slug)
-        return back(slug, "ok=vehicule_confirme")
+        return back(slug, confirm(st, t, reading_id, user["actor"], h.notify, client))
 
     @r.post("/releves/{reading_id}/vehicule/refuser")
-    def refuse(request: Request, slug: str, reading_id: UUID, csrf: str = Form("")):
+    def refuse_route(request: Request, slug: str, reading_id: UUID, csrf: str = Form("")):
         t, user = start(request, slug, csrf)
-        row = next((c for c in st.vehicle_changes(t.id) if c["id"] == reading_id), None)
-        if row is None or not st.set_vehicle_change(t.id, reading_id, "refuse", "a_confirmer"):
-            return back(slug, "err=vehicule_traite")
-        st.audit(t.id, user["actor"], "changement_vehicule_refuse", "dashboard_reading", reading_id,
-                 {"propose": row["proposed_label"]})
-        tell_driver(t, row, f"Le référent n'a pas confirmé votre passage sur {row['proposed_label']} : votre relevé "
-                            f"de {compteur_wialon.num(row['odometer_km'])} km n'est pas enregistré. Rapprochez-vous "
-                            "de lui si besoin.")
-        return back(slug, "ok=vehicule_refuse")
+        return back(slug, refuse(st, t, reading_id, user["actor"], h.notify))

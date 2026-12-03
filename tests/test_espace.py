@@ -514,11 +514,12 @@ def test_carte_en_direct(espace, pg):
     _, ids, _ = espace
     a, b = ids["espace-a"], ids["espace-b"]
     with psycopg.connect(admin_dsn, autocommit=True) as c:
-        c.execute("UPDATE vehicles SET wialon_unit_id = 1001 WHERE tenant_id = %s AND label LIKE '4868%%'", (a,))
+        c.execute("UPDATE vehicles SET wialon_unit_id = 1001, tank_capacity_l = 50 WHERE tenant_id = %s "
+                  "AND label LIKE '4868%%'", (a,))
         c.execute("UPDATE vehicles SET wialon_unit_id = 1002 WHERE tenant_id = %s AND label = 'SUZUKI'", (a,))
         c.execute("INSERT INTO vehicles (tenant_id, label, wialon_unit_id) VALUES (%s, 'B-1', 2001)", (b,))
     now = datetime.now(timezone.utc)
-    fake = FakeTelemetry({1001: Position(5.33, -4.02, 42.0, 90, now - timedelta(minutes=2)),
+    fake = FakeTelemetry({1001: Position(5.33, -4.02, 42.0, 90, now - timedelta(minutes=2), 168_476.4, 32.0),
                           1002: Position(5.36, -4.00, 0.0, 0, now - timedelta(hours=3)),
                           2001: Position(6.0, -5.0, 10.0, 0, now)})
     store = EspaceStore(app_dsn)
@@ -531,6 +532,7 @@ def test_carte_en_direct(espace, pg):
     assert page.status_code == 200 and "Carte en direct" in page.text
     assert "En route · 42 km/h" in page.text and "Sans signal" in page.text and "KOUAKOU BRUNO" in page.text
     assert "B-1" not in page.text
+    assert "168 476 km · carburant 32 L (64 %)" in page.text           # kilométrage et réservoir (capteur)
     csp = page.headers["content-security-policy"]
     assert "script-src 'self'" in csp and "https://tile.openstreetmap.org" in csp and "unsafe-eval" not in csp
     assert page.headers["referrer-policy"] == "strict-origin-when-cross-origin"   # exigé par OpenStreetMap
@@ -541,6 +543,9 @@ def test_carte_en_direct(espace, pg):
     assert fake.asked == [[1001, 1002]]
     assert {v["label"]: v["state"] for v in data["vehicles"]} == {"4868 LL 01 · DOKKER": "route", "SUZUKI": "signal"}
     assert data["counts"] == {"route": 1, "arret": 0, "signal": 1}
+    dokker = next(v for v in data["vehicles"] if v["state"] == "route")
+    assert (dokker["km"], dokker["fuel"]) == ("168 476 km", "32 L (64 %)")
+    assert next(v for v in data["vehicles"] if v["label"] == "SUZUKI")["meta"] == ""   # sans compteur ni capteur
     assert client.get("/espace/espace-a/assets/leaflet.js").status_code == 200
     js = client.get("/espace/espace-a/assets/carte.js")
     assert js.headers["content-type"].startswith("text/javascript")
