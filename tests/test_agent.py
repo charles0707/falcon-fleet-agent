@@ -20,7 +20,7 @@ class FakeTelegram:
         return {}
 
     def download_file(self, file_id):
-        return b"img", "photos/file_1.jpg"
+        return b"img-" + file_id.encode(), "photos/file_1.jpg"
 
     def texts(self, chat_id):
         return [t for c, t in self.sent if c == chat_id]

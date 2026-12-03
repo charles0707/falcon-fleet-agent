@@ -209,3 +209,28 @@ def test_releves_du_tableau_de_bord(pg):
         assert c.execute("SELECT fuel_level_pct, fuel_level_at FROM vehicles WHERE id = %s", (vid,)).fetchone() == (40, now)
         assert c.execute("SELECT count(*) FROM dashboard_readings WHERE vehicle_id = %s", (vid,)).fetchone()[0] == 3
         c.execute("DELETE FROM dashboard_readings WHERE vehicle_id = %s", (vid,))
+
+
+def test_controles_des_releves_en_base(pg):
+    from datetime import datetime, time, timedelta, timezone
+    admin_dsn, app_dsn = pg
+    with psycopg.connect(admin_dsn) as c:
+        tid, vid = c.execute("SELECT tenant_id, id FROM vehicles WHERE label = 'VL falcon'").fetchone()
+    store = PostgresStore(app_dsn)
+    t0 = datetime(2026, 12, 3, 8, 0, tzinfo=timezone.utc)
+    store.add_dashboard_reading(tid, {"vehicle_id": vid, "driver_id": None, "read_at": t0, "odometer_km": 1000,
+                                      "fuel_level_pct": 20, "warning_lights": [], "file_key": None,
+                                      "recorded": True, "file_sha256": "abc", "anomalies": [{"code": "x"}]})
+    assert store.find_duplicate_reading(tid, "abc") == t0 and store.find_duplicate_reading(tid, "zzz") is None
+    [r] = store.dashboard_readings(tid, vid, t0 - timedelta(hours=1), t0 + timedelta(hours=1))
+    assert r["odometer_km"] == 1000 and r["fuel_level_pct"] == 20
+    eid = store.add_expense(tid, Expense(category="carburant", vehicle_id=vid, driver_id=None,
+                                         spent_on=date(2026, 12, 3), amount_fcfa=35000, liters=40,
+                                         receipt_time=time(8, 30), receipt_number="R-jauge"))
+    [f] = store.fuel_expenses_between(tid, vid, t0, t0 + timedelta(hours=1))
+    assert f["id"] == eid and f["liters"] == 40 and f["at"] == t0 + timedelta(minutes=30)   # Abidjan = UTC
+    assert store.flag_expense(tid, eid, {"code": "jauge", "texte": "écart"}) == "a_verifier"
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT anomalies FROM expenses WHERE id = %s", (eid,)).fetchone()[0][-1]["code"] == "jauge"
+        c.execute("DELETE FROM expenses WHERE id = %s", (eid,))
+        c.execute("DELETE FROM dashboard_readings WHERE vehicle_id = %s", (vid,))

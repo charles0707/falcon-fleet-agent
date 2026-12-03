@@ -294,7 +294,7 @@ class Overview:
 
 
 ANOMALY_TITLES = {"doublon": "Doublon", "capacite": "Capacité du réservoir", "prix": "Prix au litre",
-                  "position": "Position GPS", "sonde": "Sonde carburant"}
+                  "position": "Position GPS", "sonde": "Sonde carburant", "jauge": "Jauge avant / après le plein"}
 
 
 def anomaly_text(anomalies) -> str:
