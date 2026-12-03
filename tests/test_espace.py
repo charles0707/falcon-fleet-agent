@@ -634,3 +634,23 @@ def test_consommation_par_chauffeur():
     rows = consumption_by_driver(fills, names)
     assert rows == [("Bruno", 500.0, 60.0, 12.0), ("Serge", 900.0, 72.0, 8.0)]
     assert consumption_by_driver([fill(1, 10000, 40, d1), fill(5, 10500, 40, d1)], names) == []
+
+
+def test_outils_de_l_assistant_sur_la_vraie_base(espace, pg):
+    """Les outils de l'assistant direction lisent les vraies tables, dans le cloisonnement du client."""
+    from falcon_fleet.assistant import FleetTools
+    from falcon_fleet.espace_store import EspaceStore
+
+    st = EspaceStore(pg[1])
+    tools = FleetTools(st, st.get_tenant("espace-a"), TODAY)
+    start = TODAY.replace(day=1)
+    assert len(tools.run("flotte", {})["vehicules"]) == 2
+    d = tools.run("depenses", {"debut": f"{start}", "fin": f"{TODAY}"})
+    assert d["nombre_de_recus"] == 3 and d["recus_a_verifier"] == 1
+    assert tools.run("consommation", {"debut": f"{start}", "fin": f"{TODAY}"})["vehicules"][0]["km_plein_a_plein"] == 500
+    e = tools.run("echeances", {"jours": 30})
+    assert e["documents"] and e["entretiens"]
+    assert tools.run("avances", {})["chauffeurs"][0]["avance_fcfa"] == 100000
+    assert tools.run("incidents", {})["incidents"][0]["description"] == "Batterie à plat"
+    other = FleetTools(st, st.get_tenant("espace-b"), TODAY)
+    assert other.run("flotte", {})["vehicules"] == []

@@ -45,9 +45,22 @@ def _runtime(store) -> Runtime:
     return Runtime(store, Vault.from_env())
 
 
+_ASSISTANT = None
+
+
+def _assistant():
+    """Un seul assistant direction par processus : il garde le fil des questions de chaque contact."""
+    global _ASSISTANT
+    if _ASSISTANT is None:
+        from .assistant import FleetAssistant
+        from .espace_store import EspaceStore
+        _ASSISTANT = FleetAssistant(EspaceStore(config.database_url()))
+    return _ASSISTANT
+
+
 def _agent(runtime: Runtime, tenant, extractor: Extractor) -> Agent:
     return Agent(store=runtime.store, messenger=runtime.telegram(tenant), reader=extractor, files=_files(),
-                 telemetry=runtime.telemetry(tenant))
+                 telemetry=runtime.telemetry(tenant), assistant=_assistant())
 
 
 def _notify(runtime: Runtime, tenant, chat_id: int, text: str) -> None:
