@@ -51,6 +51,7 @@ SCHEMA = {
         "receipt_number": _nullable({"type": "string", "description": "Numéro du ticket ou de la facture"}),
         "plate_seen": _nullable({"type": "string"}),
         "warning_lights": {"type": "array", "items": {"type": "string"}},
+        "engine_running": _nullable({"type": "boolean", "description": "Tableau de bord : le moteur tourne-t-il ?"}),
         "doc_type": _nullable({"type": "string", "enum": DOC_TYPES}),
         "doc_number": _nullable({"type": "string"}),
         "expires_on": _nullable({"type": "string", "description": "AAAA-MM-JJ"}),
@@ -60,7 +61,7 @@ SCHEMA = {
     },
     "required": [
         "kind", "date", "time", "receipt_number", "amount_fcfa", "liters", "odometer_km", "fuel_level_pct", "display_time", "vendor", "plate_seen",
-        "warning_lights", "doc_type", "doc_number", "expires_on", "confidence",
+        "warning_lights", "engine_running", "doc_type", "doc_number", "expires_on", "confidence",
         "unreadable_fields", "summary",
     ],
     "additionalProperties": False,
@@ -99,6 +100,11 @@ Règles :
   quarts = 75 ; pour des segments, segments allumés / segments au total. Une estimation à 10 % près
   suffit : ne mets pas le niveau dans unreadable_fields dès que l'aiguille ou les segments sont
   visibles. Voyant de réserve allumé sans jauge lisible = 10. Jauge réellement absente ou cachée : null.
+  Dis dans engine_running si le moteur tourne : true si l'aiguille du compte-tours est au-dessus de 0
+  (vers 700 à 900 tr/min au ralenti) ou si le compteur de vitesse indique une vitesse ; false si le
+  compte-tours est à 0 (contact mis, moteur à l'arrêt) ; null sans compte-tours lisible. Contact mis
+  moteur à l'arrêt, presque tous les voyants s'allument pour le test des ampoules : relève-les quand même
+  dans warning_lights, engine_running = false suffit à dire qu'ils ne signalent pas une panne.
   Si le tableau de bord affiche une horloge, relève l'heure dans display_time (sinon null).
   Pour un tableau de bord, confidence porte sur le kilométrage : une jauge difficile à estimer ne la
   fait pas baisser.
@@ -129,6 +135,7 @@ class Extraction:
     receipt_number: str | None = None
     plate_seen: str | None = None
     warning_lights: list[str] = field(default_factory=list)
+    engine_running: bool | None = None
     doc_type: str | None = None
     doc_number: str | None = None
     expires_on: date | None = None
@@ -172,6 +179,7 @@ class Extraction:
             receipt_number=data.get("receipt_number"),
             plate_seen=data.get("plate_seen"),
             warning_lights=list(data.get("warning_lights") or []),
+            engine_running=data.get("engine_running") if isinstance(data.get("engine_running"), bool) else None,
             doc_type=data.get("doc_type") if data.get("doc_type") in DOC_TYPES else None,
             doc_number=data.get("doc_number"),
             expires_on=as_date(data.get("expires_on")),
