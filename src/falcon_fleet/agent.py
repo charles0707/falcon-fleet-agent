@@ -501,6 +501,10 @@ class Agent:
             self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Envoyez maintenant la photo du tableau de "
                                             "bord après le plein : le reçu sera comptabilisé dès sa réception.", driver)
             return
+        if waiting_after and [a.code for a in anomalies] == ["jauge_apres_attendue"]:
+            self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Envoyez maintenant la photo du tableau de "
+                                            "bord après le plein : le reçu sera comptabilisé dès sa réception.", driver)
+            return
         if anomalies:
             # Le chauffeur n'est pas mis en cause : le référent tranche.
             missing_before = any(a.code == "jauge_avant_manquante" for a in anomalies)
