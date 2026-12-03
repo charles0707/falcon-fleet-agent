@@ -58,7 +58,7 @@ _VEHICLE = {"type": "string", "description": "Libellé ou plaque du véhicule (f
 
 TOOLS = [
     _tool("flotte", "Véhicules du client : libellé, plaque, chauffeur affecté, compteur connu, référence de "
-          "consommation, et dernière position Wialon (vitesse, heure, coordonnées) quand elle est disponible.", {}),
+          "consommation, dernier niveau de carburant relevé sur photo du tableau de bord, et dernière position Wialon (vitesse, heure, coordonnées) quand elle est disponible.", {}),
     _tool("depenses", "Dépenses enregistrées entre deux dates : totaux par catégorie et par véhicule, litres "
           "de carburant, reçus à vérifier, et les dernières lignes.",
           {"debut": _DATE, "fin": _DATE, "vehicule": _VEHICLE}, ["debut", "fin"]),
@@ -167,6 +167,9 @@ class FleetTools:
                 "vehicule": v["label"], "plaque": v.get("plate"), "chauffeurs": drivers.get(v["id"], []),
                 "compteur_km": _r(v.get("odometer_km")),
                 "reference_l_100km": _r(v.get("fuel_reference_l_100km"), 1),
+                "carburant_pct": v.get("fuel_level_pct"),
+                "carburant_releve_le": v["fuel_level_at"].astimezone(self.tenant.tz).strftime("%d/%m/%Y %H:%M")
+                if v.get("fuel_level_at") else None,
                 "position": None if p is None else {
                     "lat": round(p.lat, 5), "lon": round(p.lon, 5), "vitesse_kmh": round(p.speed_kmh),
                     "a_l_arret": p.speed_kmh < 3,

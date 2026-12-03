@@ -33,6 +33,7 @@ class Store(Protocol):
     def add_document(self, tenant_id: UUID, vehicle_id: UUID, *, doc_type: str, number: str | None,
                      expires_on: date | None, file_key: str | None) -> UUID: ...
     def open_incident(self, tenant_id: UUID, incident: Incident) -> UUID: ...
+    def add_dashboard_reading(self, tenant_id: UUID, reading: dict) -> UUID: ...
     def current_documents(self, tenant_id: UUID, vehicle_id: UUID | None = None) -> list[VehicleDocument]: ...
     def maintenance_plans(self, tenant_id: UUID) -> list[MaintenancePlan]: ...
     def alerts_sent(self, tenant_id: UUID, kind: str, ref_id: UUID) -> set[str]: ...
@@ -190,6 +191,23 @@ class PostgresStore:
                 """INSERT INTO vehicle_documents (tenant_id, vehicle_id, doc_type, number,
                        expires_on, file_key) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, vehicle_id, doc_type, number, expires_on, file_key)).fetchone()["id"]
+
+    def add_dashboard_reading(self, tenant_id, reading):
+        """Relevé du tableau de bord (keys : vehicle_id, driver_id, read_at, odometer_km, fuel_level_pct,
+        warning_lights, file_key, recorded). Le niveau de carburant d'un relevé retenu devient celui du véhicule."""
+        r = reading
+        with self._tx(tenant_id) as c:
+            rid = c.execute(
+                """INSERT INTO dashboard_readings (tenant_id, vehicle_id, driver_id, read_at, odometer_km,
+                       fuel_level_pct, warning_lights, file_key, recorded) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   RETURNING id""",
+                (tenant_id, r["vehicle_id"], r["driver_id"], r["read_at"], r["odometer_km"], r["fuel_level_pct"],
+                 list(r["warning_lights"]), r["file_key"], r["recorded"])).fetchone()["id"]
+            if r["recorded"] and r["vehicle_id"] and r["fuel_level_pct"] is not None:
+                c.execute("""UPDATE vehicles SET fuel_level_pct = %s, fuel_level_at = %s
+                             WHERE id = %s AND (fuel_level_at IS NULL OR fuel_level_at <= %s)""",
+                          (r["fuel_level_pct"], r["read_at"], r["vehicle_id"], r["read_at"]))
+            return rid
 
     def open_incident(self, tenant_id, i: Incident):
         with self._tx(tenant_id) as c:
@@ -383,6 +401,7 @@ class MemoryStore:
         self.secrets: dict[tuple[UUID, str], str] = {}
         self.contact_codes: dict[tuple[UUID, str], dict] = {}
         self.ai_usage: list[dict] = []
+        self.readings: list[dict] = []
 
     # Aides de construction pour les tests
     def add_tenant(self, slug: str, name: str, settings: dict | None = None) -> Tenant:
@@ -456,6 +475,11 @@ class MemoryStore:
                                "doc_type": doc_type, "number": number, "expires_on": expires_on,
                                "file_key": file_key, "status": "en_vigueur"})
         return did
+
+    def add_dashboard_reading(self, tenant_id, reading):
+        rid = uuid.uuid4()
+        self.readings.append({"id": rid, "tenant_id": tenant_id, **reading})
+        return rid
 
     def open_incident(self, tenant_id, incident):
         iid = uuid.uuid4()

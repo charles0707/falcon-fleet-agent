@@ -283,7 +283,7 @@ class Agent:
         if ex.kind in CATEGORY_BY_KIND:
             return self._expense(tenant, driver, vehicle, msg, ex, key, sure, hashlib.sha256(content).hexdigest())
         if ex.kind == "tableau_de_bord":
-            return self._dashboard(tenant, driver, vehicle, msg, ex, sure)
+            return self._dashboard(tenant, driver, vehicle, msg, ex, sure, key)
         if ex.kind == "document_vehicule":
             return self._vehicle_document(tenant, driver, vehicle, msg, ex, key, sure)
         self.reply(tenant, msg.chat_id, "Photo bien reçue, je la transmets au référent.", driver)
@@ -572,7 +572,8 @@ class Agent:
                 self.reply(tenant, driver.telegram_chat_id, f"Votre reçu {what} n'a pas été accepté par le "
                                                             "référent. Rapprochez-vous de lui si besoin.", driver)
 
-    def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure) -> None:
+    def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure, key=None) -> None:
+        recorded = False
         if vehicle and sure and ex.odometer_km and _plate_mismatch(vehicle, ex):
             text = (f"Ce tableau de bord semble être celui du véhicule {ex.plate_seen}, alors que vous êtes "
                     f"affecté à {vehicle.label}. Je le transmets au référent pour vérification.")
@@ -587,12 +588,21 @@ class Agent:
                                           f"({num(float(vehicle.odometer_km))} km). Non enregistré, à vérifier.")
         elif vehicle and sure and ex.odometer_km:
             self.store.update_odometer(tenant.id, vehicle.id, ex.odometer_km, "photo")
-            self.store.audit(tenant.id, "agent", "releve_compteur", "vehicle", vehicle.id, {"km": ex.odometer_km})
-            text = f"Kilométrage enregistré pour {vehicle.label} : {num(ex.odometer_km)} km."
+            self.store.audit(tenant.id, "agent", "releve_compteur", "vehicle", vehicle.id,
+                             {"km": ex.odometer_km, "carburant_pct": ex.fuel_level_pct})
+            recorded = True
+            when = msg.sent_at.astimezone(tenant.tz)
+            text = (f"Relevé du {when:%d/%m/%Y} à {when:%H:%M} enregistré pour {vehicle.label} : "
+                    f"{num(ex.odometer_km)} km" + (f", carburant {ex.fuel_level_pct:.0f} %"
+                                                    if ex.fuel_level_pct is not None else "") + ".")
         elif not (vehicle and sure):
             text = self._ask_back(ex)
         else:
             text = "Photo du tableau de bord reçue."
+        self.store.add_dashboard_reading(tenant.id, {
+            "vehicle_id": vehicle.id if vehicle else None, "driver_id": driver.id, "read_at": msg.sent_at,
+            "odometer_km": ex.odometer_km, "fuel_level_pct": ex.fuel_level_pct,
+            "warning_lights": ex.warning_lights, "file_key": key, "recorded": recorded})
         if ex.warning_lights:
             lights = ", ".join(ex.warning_lights)
             self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,

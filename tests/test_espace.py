@@ -52,6 +52,7 @@ def _seed(admin_dsn):
         v1 = c.execute("""INSERT INTO vehicles (tenant_id, label, plate, odometer_km, odometer_source,
                           fuel_reference_l_100km) VALUES (%s, '4868 LL 01 · DOKKER', '4868 LL 01', 168307, 'wialon', 7)
                           RETURNING id""", (a,)).fetchone()[0]
+        c.execute("UPDATE vehicles SET fuel_level_pct = 22, fuel_level_at = now() WHERE id = %s", (v1,))
         v2 = c.execute("INSERT INTO vehicles (tenant_id, label, odometer_km) VALUES (%s, 'SUZUKI', 72225) RETURNING id",
                        (a,)).fetchone()[0]
         d1 = c.execute("""INSERT INTO drivers (tenant_id, full_name, vehicle_id, telegram_user_id, telegram_chat_id)
@@ -100,7 +101,7 @@ def espace(pg):
         for slug in ("espace-a", "espace-b"):
             tid = ids[slug]
             for table in ("ai_usage", "alerts_sent", "client_users", "audit_log", "fuel_advances", "incidents", "expenses", "stored_files",
-                          "maintenance_plans", "vehicle_pieces", "vehicle_documents", "messages", "drivers", "vehicles"):
+                          "maintenance_plans", "dashboard_readings", "vehicle_pieces", "vehicle_documents", "messages", "drivers", "vehicles"):
                 c.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tid,))
             c.execute("DELETE FROM tenants WHERE id = %s", (tid,))
 
@@ -154,6 +155,8 @@ def test_connexion_et_tableau_de_bord(espace):
     assert "Batterie à plat" in alertes                              # incident ouvert
     assert "KOUAKOU BRUNO : 27 400 F d&#39;avance carburant à justifier" in alertes  # 100 000 − 72 600
     assert "4868 LL 01 · DOKKER" in client.get("/espace/espace-a/parc").text
+    parc = client.get("/espace/espace-a/parc").text
+    assert "chip warning\">22 %" in parc and "photo, " in parc     # dernier niveau de carburant relevé
     conso = client.get("/espace/espace-a/consommation").text
     assert "8,6" in conso and "+23 %" in conso                        # 43 L / 500 km contre 7 L/100 km
     for view in ("echeances", "avances", "rapport"):

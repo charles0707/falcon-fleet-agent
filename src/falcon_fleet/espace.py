@@ -226,12 +226,13 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
           ("Documents à renouveler", docs_due, "échéance sous 15 jours ou dépassée", "critical" if docs_due else "good"),
           ("Entretiens à faire", maint_due, "en retard ou à planifier", "warning" if maint_due else "good")]) }}
 <section class="panel" id="parc"><div class="panel-head"><h2>Parc</h2><span>{{ o.fleet|length }} véhicule{{ 's' if o.fleet|length > 1 }} actif{{ 's' if o.fleet|length > 1 }} · {{ o.vehicles_with_driver }} avec chauffeur</span></div>
-<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Compteur (km)</th><th class="num">Km {{ o.month.noun }}</th><th>Prochain document</th><th>Entretien</th><th class="num">Dépenses {{ o.month.noun }}</th></tr></thead><tbody>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th class="num">Compteur (km)</th><th>Carburant</th><th class="num">Km {{ o.month.noun }}</th><th>Prochain document</th><th>Entretien</th><th class="num">Dépenses {{ o.month.noun }}</th></tr></thead><tbody>
 {% for v in o.fleet %}<tr><td><b>{{ v.label }}</b>{% if v.plate and v.plate not in v.label %}<br><small class="m">{{ v.plate }}</small>{% endif %}</td><td>{{ v.drivers }}</td>
-<td class="num">{{ v.odometer }}{% if v.odometer_detail %}<br><small class="m">{{ v.odometer_detail }}</small>{% endif %}</td><td class="num">{{ v.km_month }}</td>
+<td class="num">{{ v.odometer }}{% if v.odometer_detail %}<br><small class="m">{{ v.odometer_detail }}</small>{% endif %}</td>
+<td>{% if v.fuel_detail %}<span class="chip {{ v.fuel_level }}">{{ v.fuel }}</span><br><small class="m">{{ v.fuel_detail }}</small>{% else %}—{% endif %}</td><td class="num">{{ v.km_month }}</td>
 <td>{{ v.next_doc }} <span class="chip {{ v.doc_level }}">{{ v.doc_chip }}</span></td><td>{{ v.maintenance }} <span class="chip {{ v.maint_level }}">{{ v.maint_chip }}</span></td>
 <td class="num">{{ fcfa(v.spent) if v.spent else '—' }}</td></tr>{% endfor %}</tbody></table></div>
-<p class="note">Km {{ o.month.noun }} : écart entre le premier et le dernier plein de la période dont le reçu porte le compteur.</p></section>
+<p class="note">Carburant : niveau de la jauge lu sur la dernière photo du tableau de bord envoyée par le chauffeur. Km {{ o.month.noun }} : écart entre le premier et le dernier plein de la période dont le reçu porte le compteur.</p></section>
 {% elif view == 'consommation' %}
 {% set measured = o.consumption|selectattr('l_100km')|list %}{% set over = o.consumption|selectattr('over')|list|length %}
 {{ stats([("Moyenne de la flotte", (number(o.fleet_l_100km, 1) ~ " L/100") if o.fleet_l_100km else "—", "pondérée par les kilomètres", ""),
