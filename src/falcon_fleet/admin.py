@@ -188,6 +188,10 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <label>Délai de justification d'une avance (jours)<input name="advance_days" inputmode="numeric" value="{{ advance_days }}"></label>
 <label>Quota mensuel de lectures de photos (vide : illimité)<input name="ai_quota" inputmode="numeric" value="{{ ai_quota or '' }}" placeholder="ex. {{ quota_hint }}"></label>
 </div>
+<fieldset class="options"><legend>Options anti-fraude carburant (selon la demande du client)</legend>
+<label class="check"><input type="checkbox" name="opt_gauge_photos" value="1" {{ 'checked' if opt_gauge_photos }}> Reçu de carburant compté seulement avec la photo de la jauge avant et après le plein</label>
+<label class="check"><input type="checkbox" name="opt_monthly_review" value="1" {{ 'checked' if opt_monthly_review }}> Bilan mensuel de la consommation : chaque véhicule comparé à sa référence et aux véhicules du même modèle</label>
+<label>Écart toléré avec le même modèle (%)<input name="model_gap" inputmode="decimal" value="{{ model_gap }}"></label></fieldset>
 <p class="note">Quota : nombre de photos que l'Agent Bot lit chaque mois pour ce client (≈ 16 par véhicule). Au-delà, le bot continue ; le client et ses référents sont prévenus à 80 % puis à 100 %, et le dépassement apparaît dans Consommation Agent Bot.</p>
 <p class="note">Le plus simple : chaque utilisateur de l'espace client crée son lien d'alertes dans Gestion > Équipe (aucun identifiant à recopier). Sinon, un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button class="btn primary">Enregistrer</button></form></section>
 
@@ -523,6 +527,8 @@ def build_router(deps: AdminDeps) -> APIRouter:
                     price_super=_fmt(prices.get("super")), price_gasoil=_fmt(prices.get("gasoil")),
                     doc_days=", ".join(map(str, rules.document_alert_days)),
                     fuel_gap=_fmt(round(rules.fuel_gap_ratio * 100, 1)),
+                    model_gap=_fmt(round(rules.model_gap_ratio * 100, 1)),
+                    opt_gauge_photos=rules.fuel_gauge_photos_required, opt_monthly_review=rules.monthly_consumption_review,
                     price_tol=_fmt(round(rules.fuel_price_tolerance_ratio * 100, 1)),
                     advance_days=rules.advance_justify_days, controls=CONTROLS,
                     ai_quota=t.settings.get("ai_quota_readings"),
@@ -537,7 +543,8 @@ def build_router(deps: AdminDeps) -> APIRouter:
                       timezone: str = Form(...), referents: str = Form(""), direction: str = Form(""),
                       price_super: str = Form(""), price_gasoil: str = Form(""),
                       document_alert_days: str = Form(""), fuel_gap: str = Form(""),
-                      price_tolerance: str = Form(""), advance_days: str = Form(""), ai_quota: str = Form("")):
+                      price_tolerance: str = Form(""), advance_days: str = Form(""), ai_quota: str = Form(""),
+                      opt_gauge_photos: str = Form(""), opt_monthly_review: str = Form(""), model_gap: str = Form("")):
         s = require(request)
         check_csrf(s, csrf)
         t, _ = tenant_or_404(slug)
@@ -562,7 +569,15 @@ def build_router(deps: AdminDeps) -> APIRouter:
                 rules["document_alert_days"] = days
             else:
                 rules.pop("document_alert_days", None)
-            for key, raw in (("fuel_gap_ratio", fuel_gap), ("fuel_price_tolerance_ratio", price_tolerance)):
+            # Options anti-fraude : enregistrées seulement quand elles sont activées (désactivées par défaut).
+            for key, on in (("fuel_gauge_photos_required", opt_gauge_photos), ("monthly_consumption_review",
+                                                                               opt_monthly_review)):
+                if on == "1":
+                    rules[key] = True
+                else:
+                    rules.pop(key, None)
+            for key, raw in (("fuel_gap_ratio", fuel_gap), ("fuel_price_tolerance_ratio", price_tolerance),
+                             ("model_gap_ratio", model_gap)):
                 v = _num(raw)
                 if v is not None:
                     rules[key] = v / 100

@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from .controls import AdvanceBalance
 from .deadlines import DOC_LABELS, DocStatus, days_left, document_status
 from .maintenance import MaintenanceStatus, maintenance_due, maintenance_next_text
+from .bilan_conso import review
 from .rules import Rules
 from .models import estimated_liters
 
@@ -295,11 +296,14 @@ class Overview:
     advances: list[AdvanceRow] = field(default_factory=list)
     report: list[tuple[str, str, str]] = field(default_factory=list)
     wialon_history: list[dict] = field(default_factory=list)   # compteurs Wialon recalés récemment
+    consumption_review: list = field(default_factory=list)   # option bilan mensuel : véhicule par véhicule
 
 
 ANOMALY_TITLES = {"doublon": "Doublon", "capacite": "Capacité du réservoir", "prix": "Prix au litre",
                   "position": "Position GPS", "sonde": "Sonde carburant", "jauge": "Jauge avant / après le plein",
-                  "compteur_bloque": "Compteur en panne"}
+                  "compteur_bloque": "Compteur en panne",
+                  "jauge_avant_manquante": "Photo de la jauge avant le plein",
+                  "jauge_apres_attendue": "Photo de la jauge après le plein"}
 
 
 def anomaly_text(anomalies) -> str:
@@ -576,6 +580,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
 
     # -- consommation (plein à plein, compteur lu sur les reçus) ---------------------------------------
     km_month: dict = {}
+    used_month: dict = {}
     fleet_km = fleet_used = 0.0
     over_count = 0
     for v in active:
@@ -584,6 +589,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
             continue
         km, used = consumption_of(fills)
         km_month[v["id"]] = km
+        used_month[v["id"]] = (km, used)
         if km:
             fleet_km += km
             fleet_used += used
@@ -599,6 +605,14 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
                                 f"{round(gap * 100)} % au-dessus de sa référence ({number(ref, 1)})",
                                 f"{len(fills)} pleins en {month.label} · seuil d'alerte : "
                                 f"{round(rules.fuel_gap_ratio * 100)} %"))
+    if rules.monthly_consumption_review:   # option : comparaison aux véhicules du même modèle
+        o.consumption_review = review(active, used_month, rules)
+        for r in o.consumption_review:
+            if r.model_gap is not None and r.model_gap > rules.model_gap_ratio:
+                o.queue.append(Item("warning", "Écart modèle", f"{r.label} consomme {number(r.l_100km, 1)} L/100 km, "
+                                    f"soit {round(r.model_gap * 100)} % de plus que les autres {r.model} "
+                                    f"({number(r.model_avg, 1)})",
+                                    f"{month.label} · des petits prélèvements répétés peuvent expliquer l'écart"))
     o.queue.sort(key=lambda it: LEVELS[it.level])
 
     # -- parc ------------------------------------------------------------------------------------------
@@ -697,4 +711,9 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
     o.report.append(("Pièces justificatives", f"{round(100 * with_photo / len(counted))} %" if counted else "—",
                      "des dépenses ont leur photo"))
     o.report.append(("Véhicule le plus coûteux", top[0] if top else "—", fcfa(top[1]) if top else ""))
+    if rules.monthly_consumption_review:
+        flagged = [r for r in o.consumption_review if r.reasons]
+        o.report.append(("Consommation hors norme", str(len(flagged)) if o.consumption_review else "—",
+                         ", ".join(r.label for r in flagged[:3]) + (" …" if len(flagged) > 3 else "")
+                         if flagged else "par rapport à la référence et au modèle"))
     return o

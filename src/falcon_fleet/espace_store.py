@@ -16,7 +16,7 @@ from .store import COUNTED_EXPENSES, PostgresStore, _set_contact
 VEHICLE_FIELDS = {
     "label": str, "plate": str, "category": str, "fuel_type": str, "tank_capacity_l": float,
     "fuel_reference_l_100km": float, "fuel_reference_l_h": float, "fuel_control": str,
-    "wialon_unit_id": int, "odometer_km": float, "active": bool,
+    "wialon_unit_id": int, "odometer_km": float, "active": bool, "model": str,
 }
 
 

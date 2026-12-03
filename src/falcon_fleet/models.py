@@ -53,6 +53,7 @@ class Vehicle:
     wialon_unit_id: int | None = None
     odometer_at: datetime | None = None
     odometer_source: str | None = None   # photo, wialon, gps (compteur en panne : kilométrage GPS)…
+    model: str | None = None   # modèle saisi (sinon déduit du libellé, voir bilan_conso.vehicle_model)
 
 
 @dataclass

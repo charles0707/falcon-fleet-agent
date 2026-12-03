@@ -44,6 +44,13 @@ class Rules:
     gauge_consumption_gap_ratio: float = 0.40
     gauge_sensor_gap_pct: float = 20.0
     low_fuel_pct: float = 15.0
+    # Options anti-fraude carburant, activées client par client (désactivées par défaut) :
+    # - reçu de carburant compté seulement avec les photos de la jauge avant et après le plein ;
+    # - bilan mensuel de la consommation de chaque véhicule, comparée à sa référence et à la moyenne
+    #   des véhicules du même modèle (écart au-delà de fuel_gap_ratio, resp. model_gap_ratio).
+    fuel_gauge_photos_required: bool = False
+    monthly_consumption_review: bool = False
+    model_gap_ratio: float = 0.20
     # Contact mis, moteur à l'arrêt, presque tous les voyants s'allument (test des ampoules) : au-delà de ce
     # nombre de voyants, sans compte-tours lisible, on ne les traite pas comme une panne.
     bulb_check_min_lights: int = 6

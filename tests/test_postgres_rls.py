@@ -268,3 +268,30 @@ def test_changement_de_vehicule_et_compteur_bloque_en_base(pg):
         c.execute("DELETE FROM dashboard_readings WHERE id = %s", (rid,))
         c.execute("DELETE FROM drivers WHERE id = %s", (did,))
         c.execute("DELETE FROM vehicles WHERE id = %s", (other,))
+
+
+def test_options_carburant_en_base(pg):
+    admin_dsn, app_dsn = pg
+    with psycopg.connect(admin_dsn) as c:
+        tid, vid = c.execute("SELECT tenant_id, id FROM vehicles WHERE label = 'VL falcon'").fetchone()
+        c.execute("UPDATE vehicles SET model = 'Dokker' WHERE id = %s", (vid,))
+    store = PostgresStore(app_dsn)
+    assert store.get_vehicle(tid, vid).model == "Dokker"
+    only = store.add_expense(tid, Expense(category="carburant", vehicle_id=vid, driver_id=None,
+                                          spent_on=date(2026, 11, 5), amount_fcfa=17500, liters=20, odometer_km=900,
+                                          status="a_verifier", receipt_number="R-seul", anomalies=[
+                                              {"code": "jauge_apres_attendue", "texte": "x", "seul": True}]))
+    other = store.add_expense(tid, Expense(category="carburant", vehicle_id=vid, driver_id=None,
+                                           spent_on=date(2026, 11, 6), amount_fcfa=17500, liters=20,
+                                           status="a_verifier", receipt_number="R-deux", anomalies=[
+                                               {"code": "jauge_apres_attendue", "texte": "x"},
+                                               {"code": "prix", "texte": "y"}]))
+    assert store.clear_expense_anomaly(tid, only, "jauge_apres_attendue") == "enregistre"
+    assert store.clear_expense_anomaly(tid, only, "jauge_apres_attendue") is None
+    assert store.clear_expense_anomaly(tid, other, "jauge_apres_attendue") == "a_verifier"
+    assert [f["id"] for f in store.fuel_fills(tid, date(2026, 11, 1), date(2026, 11, 30))] == [only]
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT anomalies FROM expenses WHERE id = %s", (other,)).fetchone()[0] == [
+            {"code": "prix", "texte": "y"}]
+        c.execute("DELETE FROM expenses WHERE id IN (%s, %s)", (only, other))
+        c.execute("UPDATE vehicles SET model = NULL WHERE id = %s", (vid,))

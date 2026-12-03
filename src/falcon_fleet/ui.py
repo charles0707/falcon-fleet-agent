@@ -228,6 +228,9 @@ section.panel:has(.timeline)>.timeline:last-child{margin-bottom:0}
 .report b{display:block;font-size:18px;font-weight:650;font-variant-numeric:tabular-nums;margin:2px 0}
 .report small{color:var(--muted);font-size:12px}
 .note{font-size:12px;color:var(--muted);margin:0}
+.options{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:12px 0;display:grid;gap:8px}
+.options legend{font-weight:600;padding:0 4px}
+.options label.check{display:flex;gap:8px;align-items:flex-start;font-weight:400}
 
 /* -- formulaires, messages -------------------------------------------------------------------- */
 .flash{padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:var(--surface);font-weight:500;box-shadow:var(--shadow)}
