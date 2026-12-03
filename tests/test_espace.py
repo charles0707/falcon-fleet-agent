@@ -707,6 +707,8 @@ def test_dossier_administratif(espace, pg):
     assert "Facture CFAO" in folder and "Achat neuf" in folder and "31/12/2027" in folder and "AX-77" in folder
     assert "1 précédent" in folder and "EN VIGUEUR" in folder
     piece_id = re.search(r"fichier/piece/([0-9a-f-]+)", folder)[1]
+    assert f'href="#voir-{piece_id}"' in folder and 'class="viewer"' in folder     # photo ouverte sur la page
+    assert re.search(r'fichier/doc/[0-9a-f-]+" target="_blank"', folder)              # PDF : nouvel onglet
     doc_ids = re.findall(r"fichier/doc/([0-9a-f-]+)", folder)
     photo = ref.get(f"{base}/fichier/piece/{piece_id}")
     assert photo.status_code == 200 and photo.headers["content-type"] == "image/jpeg"

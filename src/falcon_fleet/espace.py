@@ -210,7 +210,7 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
 <section class="panel" id="a-traiter"><div class="panel-head"><h2>À traiter</h2><span>{% if crit %}<span class="chip critical">{{ crit }} urgent{{ 's' if crit > 1 }}</span> {% endif %}{{ o.queue|length }} point{{ 's' if o.queue|length > 1 }} ouvert{{ 's' if o.queue|length > 1 }} · situation du jour</span></div>
 {% if o.queue %}<ul class="queue">{% for it in o.queue %}<li class="{{ it.level }}"><span class="chip {{ it.level }}">{{ it.chip }}</span>
 <div class="txt"><b>{{ it.title }}</b>{% if it.detail %}<small>{{ it.detail }}</small>{% endif %}</div>
-<div class="btns">{% if it.expense_id %}{% if it.has_photo %}<a class="btn" href="{{ base }}/pieces/{{ it.expense_id }}" target="_blank" rel="noopener">Voir la photo</a>{% endif %}
+<div class="btns">{% if it.expense_id %}{% if it.has_photo %}{{ viewer(base ~ '/pieces/' ~ it.expense_id, it.photo_key, 'a-' ~ it.expense_id, 'Voir la photo', it.title) }}{% endif %}
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/valider"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Valider</button></form>
 <form method="post" action="{{ base }}/depenses/{{ it.expense_id }}/rejeter"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}{% endif %}
 {% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
@@ -310,7 +310,7 @@ EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %
 {% for e in shown %}<tr><td>{{ e.day.strftime('%d/%m/%Y') }}</td><td>{{ e.vehicle_label or '—' }}</td><td>{{ e.driver_name or '—' }}</td><td>{{ categories.get(e.category, e.category) }}</td>
 <td class="num">{{ fcfa(e.amount) }}</td><td class="num">{{ number(e.liters, 1) if e.liters else '—' }}</td><td class="num">{{ number(e.odometer) if e.odometer else '—' }}</td><td>{{ e.vendor or '—' }}</td>
 <td><span class="chip {{ status_level[e.status] }}">{{ statuses[e.status] }}</span></td><td class="wrap-text"><small>{{ e.controls or '—' }}</small></td>
-<td><div class="btns">{% if e.receipt_file_key %}<a class="btn" href="{{ base }}/pieces/{{ e.id }}" target="_blank" rel="noopener">Photo</a>{% endif %}
+<td><div class="btns">{% if e.receipt_file_key %}{{ viewer(base ~ '/pieces/' ~ e.id, e.receipt_file_key, 'd-' ~ e.id, 'Photo', (e.vehicle_label or 'Reçu') ~ ' · ' ~ e.day.strftime('%d/%m/%Y')) }}{% endif %}
 {% if e.status == 'a_verifier' and user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ e.id }}/valider?mois={{ month.key }}" class="validate"><input type="hidden" name="csrf" value="{{ csrf }}">
 <select name="vehicule" aria-label="Véhicule du reçu" title="Corrigez le véhicule si le reçu concerne un autre véhicule">{% if not e.vehicle_id %}<option value="">Véhicule ?</option>{% endif %}{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == e.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select>
 <button class="btn primary">Valider</button></form>
@@ -392,7 +392,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         html = ENVIRONMENT.get_template(name).render(
             t=t, user=user, base=f"/espace/{t.slug}", csrf=user and deps.vault.csrf(user["token"]),
             ok=ALL_MESSAGES.get(request.query_params.get("ok", "")),
-            err=ALL_ERRORS.get(request.query_params.get("err", "")), ui_css=ui.LIGHT_CSS, icon=ui.icon, initials=ui.initials,
+            err=ALL_ERRORS.get(request.query_params.get("err", "")), ui_css=ui.LIGHT_CSS, icon=ui.icon, viewer=ui.viewer, initials=ui.initials,
             fcfa=fcfa, number=number, roles=ROLES, min_password=MIN_PASSWORD,
             clients=st.list_tenants() if user and user.get("falcon") else [], expense_filters=EXPENSE_FILTERS, kinds=KINDS, **ctx)
         headers = HEADERS

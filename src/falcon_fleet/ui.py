@@ -7,7 +7,7 @@ sombre suivant le réglage de l'appareil.
 
 from __future__ import annotations
 
-from markupsafe import Markup
+from markupsafe import Markup, escape
 
 # Icônes au trait (24×24), dessinées pour cette interface.
 _PATHS = {
@@ -35,6 +35,20 @@ _PATHS = {
     "folder": '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2h8.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>'
               '<path d="M3 10h18"/>',
 }
+
+
+def viewer(url: str, key: str | None, ident, label: str = "Voir", title: str = "") -> Markup:
+    """Bouton « Voir » d'une pièce. Une photo s'ouvre par-dessus la page (sans script : ancre :target,
+    image chargée seulement à l'ouverture) ; un PDF, qu'on ne peut pas intégrer, s'ouvre dans un onglet."""
+    url, label, title = escape(url), escape(label), escape(title or "Pièce")
+    if (key or "").lower().endswith(".pdf"):
+        return Markup(f'<a class="btn" href="{url}" target="_blank" rel="noopener">{label}</a>')
+    vid = f"voir-{escape(str(ident))}"
+    return Markup(
+        f'<a class="btn" href="#{vid}">{label}</a><div class="viewer" id="{vid}" role="dialog" aria-label="{title}">'
+        f'<a class="viewer-bg" href="#_" aria-label="Fermer"></a><figure><img src="{url}" loading="lazy" alt="{title}">'
+        f'<figcaption><span>{title}</span><a href="{url}" target="_blank" rel="noopener">Ouvrir à part</a>'
+        f'<a class="btn" href="#_">Fermer</a></figcaption></figure></div>')
 
 
 def icon(name: str) -> Markup:
@@ -232,6 +246,11 @@ td input,td select,form.inline input{margin:0;display:inline-block;width:auto;pa
 td input.km,form.inline input.km{width:160px}td input.s{width:84px}td select{max-width:190px}
 form.inline{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:0}
 details summary{cursor:pointer;color:var(--accent);font-weight:500}details[open] summary{margin-bottom:12px}
+.viewer{display:none;position:fixed;inset:0;z-index:1000;align-items:center;justify-content:center;padding:24px}
+.viewer:target{display:flex}.viewer-bg{position:absolute;inset:0;background:rgba(16,24,40,.78)}
+.viewer figure{position:relative;margin:0;max-width:min(1100px,100%);max-height:100%;display:flex;flex-direction:column;gap:10px;background:#fff;border-radius:12px;padding:12px;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+.viewer img{display:block;max-width:100%;max-height:calc(100vh - 140px);object-fit:contain;margin:0 auto;border-radius:6px;background:#f2f4f7}
+.viewer figcaption{display:flex;align-items:center;gap:16px;font-size:13px;color:var(--ink-2)}.viewer figcaption span{flex:1;font-weight:600}
 ul.plain{margin:0;padding-left:16px;font-size:13px;line-height:1.6}td details[open] summary{margin-bottom:4px}
 .callout{background:var(--surface-2);border:1px solid var(--grid);border-radius:8px;padding:12px 16px}.callout p{margin:4px 0 8px}
 code{font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;word-break:break-all;white-space:normal;background:var(--surface-2);border:1px solid var(--grid);border-radius:4px;padding:1px 5px}
