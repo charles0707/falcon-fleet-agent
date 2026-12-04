@@ -368,12 +368,12 @@ html.map-full,html.map-full body{overflow:hidden}.mpop{display:flex;flex-directi
 @font-face{font-family:"Plex";src:url(/fonts/plex-sans-400.woff2) format("woff2");font-weight:400;font-display:swap}
 @font-face{font-family:"Plex";src:url(/fonts/plex-sans-500.woff2) format("woff2");font-weight:500;font-display:swap}
 @font-face{font-family:"Plex";src:url(/fonts/plex-sans-600.woff2) format("woff2");font-weight:600 700;font-display:swap}
-:root{--bg:#f5f6f8;--surface:#fff;--surface-2:#f8f9fa;--ink:#121a21;--ink-2:#3b4752;--muted:#6a7580;--line:#e2e5e9;--grid:#eef0f2;
+:root{--bg:#f4f6f9;--surface:#fff;--surface-2:#f7f9fb;--ink:#101a2b;--ink-2:#36435a;--muted:#647089;--line:#e0e5ec;--grid:#edf0f4;
 --chrome:#0b2545;--chrome-2:#14325a;--chrome-ink:#c3cfdf;
---brand:#123c6e;--brand-soft:#e9eff7;--brand-ink:#0b2545;--accent:#1f6fcf;--accent-hover:#1a5fb2;--accent-soft:#edf4fc;
+--brand:#123c6e;--brand-soft:#e9eff7;--brand-ink:#0b2545;--accent:#1d4f91;--accent-hover:#163f75;--accent-soft:#eaf0f8;
 --data:#1d4f91;--s-carburant:#1d4f91;--s-entretien:#d4922a;--s-autres:#a7b8cc;
---critical:#b42318;--critical-soft:#fdf1f0;--warning:#9a4a07;--warning-soft:#fdf6ec;--good:#123c6e;--good-soft:#e9eff7;
---info:#1f5fae;--info-soft:#eef4fb;--shadow:none;--r:6px}
+--critical:#b42318;--critical-soft:#fdf1f0;--warning:#8a5300;--warning-soft:#fdf6e8;--good:#123c6e;--good-soft:#e9eff7;
+--info:#3d5a80;--info-soft:#eef2f7;--shadow:none;--r:6px}
 body{font-family:"Plex","IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:13.5px;line-height:1.5;background:var(--bg);color:var(--ink);font-feature-settings:"kern"}
 .value,.num,td.num,.total,.d,.report b,.stepper .cur,.dlegend b,.vmeta{font-variant-numeric:tabular-nums lining-nums}
 
@@ -526,6 +526,7 @@ label.check input[type=checkbox],label input[type=checkbox]{display:inline-block
 
 /* carte : véhicules à l'arrêt en bleu FALCON (plus de bleu-vert) */
 .dot.arret,.vm.arret,.maplegend i.arret{background:var(--brand)}
+.dot.signal,.vm.signal,.maplegend i.signal{background:#d4922a}
 
 @media (max-width:900px){
 .app{grid-template-columns:minmax(0,1fr);background:none}
