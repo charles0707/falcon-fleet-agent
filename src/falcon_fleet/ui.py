@@ -23,6 +23,7 @@ _PATHS = {
     "logout": '<path d="M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10"/>',
     "back": '<path d="M15 6l-6 6 6 6"/>',
     "doc": '<path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/>',
+    "garage": '<path d="M3 21V9l9-5 9 5v12"/><path d="M7 21v-8h10v8M7 17h10"/>',
     "wrench": '<path d="M14.5 6.5a4 4 0 0 0 5 5L12 19a2.1 2.1 0 0 1-3-3l7.5-7.5a4 4 0 0 0-2-2z"/>',
     "driver": '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2"/><path d="M12 14v7M10 12H3.5M14 12h6.5"/>',
     "cash": '<rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 9v.01M18 15v.01"/>',
@@ -582,5 +583,13 @@ section.panel>form.filters{margin-top:14px}
 @media (max-width:600px){.gantt .row,.gantt .scale{grid-template-columns:92px 1fr;gap:8px}.gantt .row>b{font-size:11.5px}}
 @media (min-width:900px){.kpis:has(>.kpi:nth-child(8):last-child){grid-template-columns:repeat(4,1fr)}
 .kpis:has(>.kpi:nth-child(9):last-child),.kpis:has(>.kpi:nth-child(6):last-child){grid-template-columns:repeat(3,1fr)}}
+/* relecture : graphiques lisibles, reçus à vérifier, alertes sur téléphone */
+.chartbox.narrow{max-width:none}
+td .btns.review{max-width:240px}
+td .btns.review form.validate{flex-wrap:nowrap;width:auto;flex:1 1 100%;justify-content:flex-end}
+td .btns.review form.validate select{flex:0 1 150px;max-width:150px;min-width:0}
+.pagehead .asof{font-size:12.5px;color:var(--muted);background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:7px 12px;white-space:nowrap}
+@media (max-width:700px){.queue li{grid-template-columns:auto minmax(0,1fr);gap:6px 10px;align-items:start}
+.queue li .btns{grid-column:1/-1;justify-content:flex-start;flex-wrap:wrap}.queue .txt small{white-space:normal}}
 """
 LIGHT_CSS = CSS[:_DARK_START] + CSS[_DARK_END:] + "thead th{background:#f0f5f7}" + PLANNING_CSS
