@@ -569,6 +569,10 @@ PLANNING_CSS = """
 .c0{background:#1d4f91}.c1{background:#d4922a}.c2{background:#4a7fc1}.c3{background:#123c6e}.c4{background:#a86d12}.c5{background:#6b8db5}
 .rate{display:flex;align-items:center;gap:8px;min-width:150px}.rate .meter{flex:1;height:8px}.rate b{font-variant-numeric:tabular-nums;min-width:40px;text-align:right}
 .muted{color:var(--muted)}
+.btn.danger{color:var(--critical);border-color:color-mix(in srgb,var(--critical) 35%,transparent)}
+details.confirm{display:inline-flex;gap:6px;align-items:center}details.confirm>summary{list-style:none;cursor:pointer}
+details.confirm>summary::-webkit-details-marker{display:none}details.confirm[open]>summary{display:none}
+#chauffeurs td input.name{min-width:180px}
 .monthbars{display:grid;grid-template-columns:repeat(12,1fr);gap:10px;padding:8px 0 0}
 .monthbars .mb i{display:flex;align-items:flex-end;justify-content:center;width:100%;height:96px}
 .monthbars .mb{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;min-width:0}

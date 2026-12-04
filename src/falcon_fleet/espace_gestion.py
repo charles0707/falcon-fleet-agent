@@ -37,6 +37,7 @@ MESSAGES = {
     "entretien": "Entretien ajouté.",
     "chauffeur": "Chauffeur ajouté : envoyez-lui son lien d'activation (bouton « Copier » ou par SMS/WhatsApp).",
     "chauffeur_modifie": "Chauffeur mis à jour.",
+    "chauffeur_supprime": "Chauffeur supprimé.",
     "lien": "Nouveau lien d'activation créé : l'ancien téléphone est détaché.",
     "vehicule": "Véhicule mis à jour.",
     "avance": "Avance enregistrée.",
@@ -55,6 +56,7 @@ ERRORS = {
     "entretien": "Indiquez l'opération et au moins un intervalle (km ou mois).",
     "chauffeur_existe": "Un chauffeur actif porte déjà ce nom.",
     "chauffeur_inactif": "Réactivez d'abord ce chauffeur.",
+    "chauffeur_donnees": "Ce chauffeur a déjà des données (reçus, messages, avances…) : désactivez-le plutôt.",
     "acces": "Accès incomplet : nom et e-mail valide.",
     "acces_existe": "Un accès existe déjà pour cet e-mail.",
     "soi_meme": "Vous ne pouvez pas retirer votre propre rôle Gestion ni désactiver votre propre accès.",
@@ -128,12 +130,14 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 
 {% if section == 'chauffeurs' %}<section class="panel" id="chauffeurs"><div class="panel-head"><h2>Chauffeurs</h2><span>{{ drivers|selectattr('active')|list|length }} actifs</span></div>
 <div class="tablewrap"><table><thead><tr><th>Nom</th><th>Véhicule</th><th>Assistant Telegram</th><th>Actif</th><th></th></tr></thead><tbody>
-{% for d in drivers %}{% set f = 'd-' ~ d.id %}<tr><td>{{ d.full_name }}</td>
+{% for d in drivers %}{% set f = 'd-' ~ d.id %}<tr><td><input form="{{ f }}" name="full_name" value="{{ d.full_name }}" maxlength="120" required aria-label="Nom du chauffeur" class="name"></td>
 <td><select form="{{ f }}" name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == d.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select></td>
 <td class="wrap-text">{% if d.telegram_user_id %}<span class="chip good">activé</span>{% elif d.link_code and bot %}<span class="chip warning">à activer</span><br><code>https://t.me/{{ bot }}?start={{ d.link_code }}</code>{% elif d.link_code %}<span class="chip muted">bot non configuré</span>{% endif %}</td>
 <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if d.active }} aria-label="Actif"></td>
 <td><form id="{{ f }}" method="post" action="{{ base }}/gestion/chauffeurs/{{ d.id }}" class="btns"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
-{% if d.active %}<button class="btn" formaction="{{ base }}/gestion/chauffeurs/{{ d.id }}/lien">Nouveau lien</button>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
+{% if d.active %}<button class="btn" formaction="{{ base }}/gestion/chauffeurs/{{ d.id }}/lien">Nouveau lien</button>{% endif %}
+{% if d.id in deletable %}<details class="confirm"><summary class="btn danger">Supprimer</summary><button class="btn danger" formaction="{{ base }}/gestion/chauffeurs/{{ d.id }}/supprimer" formnovalidate>Confirmer la suppression</button></details>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
+<p class="note">Corrigez le nom directement dans le tableau, puis « Enregistrer ». « Supprimer » n'apparaît que pour un chauffeur créé par erreur, sans aucune donnée ; sinon, décochez « Actif » : son historique est conservé.</p>
 <form method="post" action="{{ base }}/gestion/chauffeurs" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nouveau chauffeur<input name="full_name" required placeholder="Nom et prénom"></label>
 <label>Véhicule<select name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
@@ -297,6 +301,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         return h.page("gestion", request, t, user, page="gestion", section=section, sections=SECTIONS, mois="", today=today, vehicles=vehicles,
                       invite_user=invite_user, invite=invite_view(invite_user, t, h.public_url) if invite_user else None,
                       documents=docs, plans=plans, drivers=st.driver_rows(t.id), users=users, bot=bot,
+                      deletable=st.deletable_driver_ids(t.id) if section == "chauffeurs" else set(),
                       incidents=st.open_incidents(t.id), vehicle_labels={v["id"]: v["label"] for v in vehicles},
                       incident_labels=INCIDENT_LABELS, doc_types=DOC_TYPES, methods=METHODS, num=_fmt,
                       pre_vehicle=vehicule, pre_type=type, pre_driver=chauffeur, my_link=my_link)
@@ -380,9 +385,23 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         vehicle_id = _uuid(f.get("vehicle_id"))
         if vehicle_id and st.get_vehicle(t.id, vehicle_id) is None:
             return back(slug, "chauffeurs", err="champ")
-        st.update_driver(t.id, driver_id, vehicle_id=vehicle_id, active=f.get("active") == "1", actor=user["actor"])
-        st.audit(t.id, user["actor"], "chauffeur_modifie", "driver", driver_id, None)
+        name = " ".join((f.get("full_name") or "").split())[:120] or None
+        active = f.get("active") == "1"
+        if name and active and st.driver_name_taken(t.id, name, driver_id):
+            return back(slug, "chauffeurs", err="chauffeur_existe")
+        st.update_driver(t.id, driver_id, vehicle_id=vehicle_id, active=active, actor=user["actor"], full_name=name)
+        st.audit(t.id, user["actor"], "chauffeur_modifie", "driver", driver_id, {"nom": name} if name else None)
         return back(slug, "chauffeurs", ok="chauffeur_modifie")
+
+    @r.post("/gestion/chauffeurs/{driver_id}/supprimer")
+    async def delete_driver(request: Request, slug: str, driver_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        gone = st.delete_driver(t.id, driver_id)
+        if gone is None:
+            return back(slug, "chauffeurs", err="chauffeur_donnees")
+        st.audit(t.id, user["actor"], "chauffeur_supprime", "driver", driver_id, {"nom": gone["full_name"]})
+        return back(slug, "chauffeurs", ok="chauffeur_supprime")
 
     @r.post("/gestion/chauffeurs/{driver_id}/lien")
     async def new_link(request: Request, slug: str, driver_id: UUID):

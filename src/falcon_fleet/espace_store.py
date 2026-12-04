@@ -424,11 +424,38 @@ class EspaceStore(PostgresStore):
         return code
 
     def update_driver(self, tenant_id: UUID, driver_id: UUID, *, vehicle_id: UUID | None, active: bool,
-                      actor: str | None = None) -> None:
+                      actor: str | None = None, full_name: str | None = None) -> None:
         with self._tx(tenant_id) as c:
             trace_assignment(c, "espace", actor)
-            c.execute("UPDATE drivers SET vehicle_id = %s, active = %s WHERE id = %s",
-                      (vehicle_id, active, driver_id))
+            c.execute("UPDATE drivers SET vehicle_id = %s, active = %s, full_name = coalesce(%s, full_name) "
+                      "WHERE id = %s", (vehicle_id, active, full_name, driver_id))
+
+    def driver_name_taken(self, tenant_id: UUID, full_name: str, other_than: UUID) -> bool:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT 1 FROM drivers WHERE active AND lower(full_name) = lower(%s) AND id <> %s",
+                             (full_name, other_than)).fetchone() is not None
+
+    def deletable_driver_ids(self, tenant_id: UUID) -> set:
+        """Chauffeurs sans aucune donnée (créés par erreur) : ni message, reçu, avance, relevé, incident,
+        sinistre ni badge. Leurs périodes d'affectation, tenues automatiquement, partent avec eux."""
+        with self._tx(tenant_id) as c:
+            return {r["id"] for r in c.execute(
+                """SELECT d.id FROM drivers d WHERE d.telegram_user_id IS NULL
+                     AND NOT EXISTS (SELECT 1 FROM messages x WHERE x.driver_id = d.id)
+                     AND NOT EXISTS (SELECT 1 FROM expenses x WHERE x.driver_id = d.id)
+                     AND NOT EXISTS (SELECT 1 FROM fuel_advances x WHERE x.driver_id = d.id)
+                     AND NOT EXISTS (SELECT 1 FROM dashboard_readings x WHERE x.driver_id = d.id)
+                     AND NOT EXISTS (SELECT 1 FROM incidents x WHERE x.driver_id = d.id)
+                     AND NOT EXISTS (SELECT 1 FROM claims x WHERE x.driver_id = d.id)
+                     AND NOT EXISTS (SELECT 1 FROM driver_badge_sessions x WHERE x.driver_id = d.id)""")}
+
+    def delete_driver(self, tenant_id: UUID, driver_id: UUID) -> dict | None:
+        """Supprime un chauffeur créé par erreur. None s'il a déjà des données (il faut alors le désactiver)."""
+        if driver_id not in self.deletable_driver_ids(tenant_id):
+            return None
+        with self._tx(tenant_id) as c:
+            c.execute("DELETE FROM driver_assignments WHERE driver_id = %s", (driver_id,))
+            return c.execute("DELETE FROM drivers WHERE id = %s RETURNING full_name", (driver_id,)).fetchone()
 
     def new_driver_code(self, tenant_id: UUID, driver_id: UUID) -> str | None:
         """Nouveau lien d'activation (téléphone changé ou perdu) : l'ancien compte Telegram est détaché.
