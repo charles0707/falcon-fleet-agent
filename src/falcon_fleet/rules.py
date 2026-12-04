@@ -83,6 +83,14 @@ class Rules:
     advance_justify_days: int = 7
     advance_reminder_every_days: int = 3
 
+    # Taux d'utilisation : un jour compte comme roulé au-delà de utilization_min_km (kilométrage Wialon) ;
+    # jours ouvrés du client (0 = lundi … 6 = dimanche).
+    utilization_min_km: float = 5.0
+    utilization_workdays: tuple[int, ...] = (0, 1, 2, 3, 4, 5)
+    # Véhicule resté stationné ce nombre de jours ouvrés de suite : le référent confirme s'il est au garage
+    # (0 : pas de question).
+    garage_idle_workdays: int = 2
+
     missing_receipt_driver_hours: int = 24
     missing_receipt_referent_hours: int = 72
 
@@ -106,6 +114,11 @@ class Rules:
                 continue
             if key == "document_alert_days":
                 raw = tuple(sorted({int(d) for d in raw}, reverse=True))
+            elif key == "utilization_workdays":
+                try:
+                    raw = tuple(sorted({int(d) for d in raw if 0 <= int(d) <= 6})) or cls.utilization_workdays
+                except (TypeError, ValueError):
+                    continue
             elif key == "advance_amounts_fcfa":
                 try:
                     raw = tuple(sorted({int(a) for a in raw if int(a) > 0}))[:8] or cls.advance_amounts_fcfa

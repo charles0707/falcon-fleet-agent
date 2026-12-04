@@ -79,6 +79,13 @@ class Store(Protocol):
 
 COUNTED_EXPENSES = ("enregistre", "valide")
 
+
+def trace_assignment(conn, source: str, actor: str | None) -> None:
+    """Source et auteur d'un changement d'affectation, lus par le déclencheur qui tient l'historique
+    (driver_assignments) ; valables jusqu'à la fin de la transaction."""
+    conn.execute("SELECT set_config('app.assignment_source', %s, true), set_config('app.actor', %s, true)",
+                 (source, actor or ""))
+
 CHANGE_READING = """r.id, r.driver_id, r.vehicle_id, r.read_at, r.odometer_km::float AS odometer_km, r.fuel_level_pct,
                     r.file_key, r.proposed_vehicle_id, r.change_status, v.label AS vehicle_label,
                     v.odometer_km::float AS vehicle_km, p.label AS proposed_label, p.odometer_km::float AS proposed_km,
@@ -301,7 +308,7 @@ class PostgresStore:
                                  LEFT JOIN vehicles v ON v.id = r.vehicle_id LEFT JOIN drivers d ON d.id = r.driver_id
                                  WHERE r.change_status = 'a_confirmer' ORDER BY r.read_at""").fetchall()
 
-    def confirm_vehicle_change(self, tenant_id, reading_id):
+    def confirm_vehicle_change(self, tenant_id, reading_id, actor=None):
         """Le référent confirme : le chauffeur est affecté au nouveau véhicule et le relevé y est enregistré
         (compteur et niveau de carburant). Renvoie le relevé, ou None s'il a déjà été traité."""
         with self._tx(tenant_id) as c:
@@ -315,6 +322,7 @@ class PostgresStore:
             c.execute("""UPDATE dashboard_readings SET change_status = 'confirme', vehicle_id = proposed_vehicle_id,
                                 recorded = true WHERE id = %s""", (reading_id,))
             if r["driver_id"]:
+                trace_assignment(c, "telegram", actor)
                 c.execute("UPDATE drivers SET vehicle_id = %s WHERE id = %s", (r["proposed_vehicle_id"], r["driver_id"]))
             c.execute("""UPDATE vehicles SET odometer_km = %s, odometer_source = 'photo', odometer_at = now()
                          WHERE id = %s AND (odometer_km IS NULL OR odometer_km <= %s)""",
@@ -441,6 +449,181 @@ class PostgresStore:
     def list_vehicles(self, tenant_id):
         with self._tx(tenant_id) as c:
             return [self._vehicle(r) for r in c.execute("SELECT * FROM vehicles WHERE active ORDER BY label")]
+
+    # -- badges Wialon ----------------------------------------------------------------------------
+
+    def badge_links(self, tenant_id):
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT id, full_name, active, vehicle_id, wialon_driver_code, wialon_resource_id,
+                                       wialon_driver_id FROM drivers ORDER BY full_name""").fetchall()
+
+    def link_wialon_driver(self, tenant_id, driver_id, resource_id, wialon_driver_id, actor=None):
+        """Relie un chauffeur à un chauffeur Wialon (None : délie). Un badge ne sert qu'à un chauffeur."""
+        with self._tx(tenant_id) as c:
+            if wialon_driver_id is not None:
+                c.execute("""UPDATE drivers SET wialon_resource_id = NULL, wialon_driver_id = NULL
+                             WHERE wialon_resource_id = %s AND wialon_driver_id = %s AND id <> %s""",
+                          (resource_id, wialon_driver_id, driver_id))
+            c.execute("UPDATE drivers SET wialon_resource_id = %s, wialon_driver_id = %s WHERE id = %s",
+                      (resource_id if wialon_driver_id is not None else None, wialon_driver_id, driver_id))
+            c.execute("""INSERT INTO audit_log (tenant_id, actor, action, entity, entity_id, details)
+                         VALUES (%s, %s, 'badge_wialon_relie', 'driver', %s, %s)""",
+                      (tenant_id, actor or "agent", driver_id,
+                       json.dumps({"ressource": resource_id, "chauffeur_wialon": wialon_driver_id})))
+
+    def badge_last_start(self, tenant_id):
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT max(started_at) AS m FROM driver_badge_sessions").fetchone()["m"]
+
+    def save_badge_sessions(self, tenant_id, driver_id, rows, first_event_at):
+        """Enregistre les sessions relues ; une session restée ouverte avant le premier événement relu est
+        fermée à cet événement."""
+        with self._tx(tenant_id) as c:
+            c.execute("""UPDATE driver_badge_sessions SET ended_at = %s, synced_at = now()
+                         WHERE driver_id = %s AND ended_at IS NULL AND started_at < %s""",
+                      (first_event_at, driver_id, first_event_at))
+            for r in rows:
+                c.execute("""INSERT INTO driver_badge_sessions (tenant_id, driver_id, vehicle_id, started_at, ended_at)
+                             VALUES (%s, %s, %s, %s, %s)
+                             ON CONFLICT (tenant_id, driver_id, started_at) DO UPDATE
+                             SET vehicle_id = EXCLUDED.vehicle_id, ended_at = EXCLUDED.ended_at, synced_at = now()""",
+                          (tenant_id, driver_id, r["vehicle_id"], r["started_at"], r["ended_at"]))
+
+    def badge_reassign(self, tenant_id, driver_id, vehicle_id, at):
+        """Le chauffeur a badgé sur `vehicle_id` à `at` : si c'est un autre véhicule que celui déclaré, et plus
+        récent que la dernière affectation, l'affectation change à l'heure du badge. True si changée."""
+        with self._tx(tenant_id) as c:
+            d = c.execute("SELECT vehicle_id, active FROM drivers WHERE id = %s FOR UPDATE", (driver_id,)).fetchone()
+            if d is None or not d["active"] or d["vehicle_id"] == vehicle_id:
+                return False
+            if c.execute("SELECT 1 FROM driver_assignments WHERE driver_id = %s AND started_at >= %s",
+                         (driver_id, at)).fetchone():
+                return False   # une affectation plus récente que le badge fait foi
+            trace_assignment(c, "wialon", "wialon")
+            c.execute("""UPDATE driver_assignments SET ended_at = %s, ended_by = 'wialon'
+                         WHERE driver_id = %s AND ended_at IS NULL""", (at, driver_id))
+            c.execute("""INSERT INTO driver_assignments (tenant_id, driver_id, vehicle_id, started_at, source, actor)
+                         VALUES (%s, %s, %s, %s, 'wialon', 'wialon')""", (tenant_id, driver_id, vehicle_id, at))
+            c.execute("UPDATE drivers SET vehicle_id = %s WHERE id = %s", (vehicle_id, driver_id))
+            return True
+
+    # -- garage et utilisation -------------------------------------------------------------------------
+
+    def vehicle_days_between(self, tenant_id: UUID, start: date, end: date) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT * FROM vehicle_days WHERE day BETWEEN %s AND %s ORDER BY day",
+                             (start, end)).fetchall()
+
+    def garage_stays(self, tenant_id: UUID, start: date | None = None, end: date | None = None) -> list[dict]:
+        """Séjours au garage : ceux en cours, et ceux qui touchent [start, end] si la période est donnée."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """SELECT g.*, v.label AS vehicle_label FROM garage_stays g JOIN vehicles v ON v.id = g.vehicle_id
+                   WHERE g.left_on IS NULL
+                      OR (%(start)s::date IS NOT NULL AND g.entered_on <= %(end)s AND g.left_on > %(start)s)
+                   ORDER BY g.left_on IS NOT NULL, g.entered_on DESC""",
+                {"start": start, "end": end}).fetchall()
+
+    def add_garage_stay(self, tenant_id: UUID, vehicle_id: UUID, values: dict, actor: str) -> UUID | None:
+        """Met un véhicule au garage. None s'il y est déjà (un seul séjour ouvert par véhicule)."""
+        with self._tx(tenant_id) as c:
+            if c.execute("SELECT 1 FROM vehicles WHERE id = %s FOR UPDATE", (vehicle_id,)).fetchone() is None:
+                return None
+            if c.execute("SELECT 1 FROM garage_stays WHERE vehicle_id = %s AND left_on IS NULL",
+                         (vehicle_id,)).fetchone():
+                return None
+            return c.execute(
+                """INSERT INTO garage_stays (tenant_id, vehicle_id, entered_on, reason, garage, details,
+                                             expected_out, incident_id, created_by)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                (tenant_id, vehicle_id, values["entered_on"], values["reason"], values.get("garage"),
+                 values.get("details"), values.get("expected_out"), values.get("incident_id"), actor)).fetchone()["id"]
+
+    def close_garage_stay(self, tenant_id: UUID, stay_id: UUID, left_on: date, actor: str) -> dict | None:
+        """Sortie du garage. None si le séjour est déjà clos ou si la date précède l'entrée."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""UPDATE garage_stays SET left_on = %s, closed_by = %s
+                                WHERE id = %s AND left_on IS NULL AND entered_on <= %s
+                                RETURNING *""", (left_on, actor, stay_id, left_on)).fetchone()
+
+    def set_garage_expected_out(self, tenant_id: UUID, stay_id: UUID, expected_out: date | None) -> bool:
+        with self._tx(tenant_id) as c:
+            return c.execute("""UPDATE garage_stays SET expected_out = %s
+                                WHERE id = %s AND left_on IS NULL AND (%s::date IS NULL OR %s >= entered_on)
+                                RETURNING id""", (expected_out, stay_id, expected_out, expected_out)).fetchone() is not None
+
+    def delete_garage_stay(self, tenant_id: UUID, stay_id: UUID) -> dict | None:
+        """Annule une mise au garage saisie par erreur."""
+        with self._tx(tenant_id) as c:
+            return c.execute("DELETE FROM garage_stays WHERE id = %s RETURNING *", (stay_id,)).fetchone()
+
+
+    def open_garage_vehicle_ids(self, tenant_id) -> set:
+        with self._tx(tenant_id) as c:
+            return {r["vehicle_id"] for r in c.execute("SELECT vehicle_id FROM garage_stays WHERE left_on IS NULL")}
+
+    def vehicle_days_since(self, tenant_id, since) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT * FROM vehicle_days WHERE day >= %s ORDER BY day", (since,)).fetchall()
+
+    def garage_check_create(self, tenant_id, vehicle_id, idle_since, idle_days):
+        """Nouvelle question « au garage ? ». None si cet arrêt a déjà fait l'objet d'une question."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("""INSERT INTO garage_checks (tenant_id, vehicle_id, idle_since, idle_days)
+                               VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING id""",
+                            (tenant_id, vehicle_id, idle_since, idle_days)).fetchone()
+            return row["id"] if row else None
+
+    def garage_checks_answered(self, tenant_id, vehicle_id) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT * FROM garage_checks WHERE vehicle_id = %s ORDER BY idle_since DESC",
+                             (vehicle_id,)).fetchall()
+
+    def garage_checks_pending(self, tenant_id) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT g.*, v.label AS vehicle_label FROM garage_checks g
+                                JOIN vehicles v ON v.id = g.vehicle_id
+                                WHERE g.status = 'a_confirmer' ORDER BY g.idle_since""").fetchall()
+
+    def garage_check_answer(self, tenant_id, check_id, reason, actor):
+        """Réponse du référent : reason (motif) met le véhicule au garage depuis le premier jour d'arrêt ;
+        None : le véhicule est disponible. Renvoie la question traitée, ou None si elle l'a déjà été."""
+        with self._tx(tenant_id) as c:
+            chk = c.execute("""SELECT g.*, v.label AS vehicle_label FROM garage_checks g
+                               JOIN vehicles v ON v.id = g.vehicle_id
+                               WHERE g.id = %s AND g.status = 'a_confirmer' FOR UPDATE OF g""",
+                            (check_id,)).fetchone()
+            if chk is None:
+                return None
+            stay_id = None
+            if reason:
+                open_stay = c.execute("SELECT id FROM garage_stays WHERE vehicle_id = %s AND left_on IS NULL",
+                                      (chk["vehicle_id"],)).fetchone()
+                stay_id = open_stay["id"] if open_stay else c.execute(
+                    """INSERT INTO garage_stays (tenant_id, vehicle_id, entered_on, reason, details, created_by)
+                       VALUES (%s, %s, %s, %s, %s, %s) RETURNING id""",
+                    (tenant_id, chk["vehicle_id"], chk["idle_since"], reason,
+                     "Arrêt repéré par l'agent, confirmé par le référent", actor)).fetchone()["id"]
+            c.execute("""UPDATE garage_checks SET status = %s, stay_id = %s, answered_by = %s, answered_at = now()
+                         WHERE id = %s""", ("confirme" if reason else "refuse", stay_id, actor, check_id))
+            return {**chk, "stay_id": stay_id}
+
+    # -- utilisation des véhicules (relevé quotidien Wialon) ---------------------------------------
+
+    def vehicle_days_known(self, tenant_id, since):
+        with self._tx(tenant_id) as c:
+            return {(r["vehicle_id"], r["day"]) for r in c.execute(
+                "SELECT vehicle_id, day FROM vehicle_days WHERE day >= %s", (since,))}
+
+    def save_vehicle_days(self, tenant_id, rows):
+        with self._tx(tenant_id) as c:
+            for r in rows:
+                c.execute("""INSERT INTO vehicle_days (tenant_id, vehicle_id, day, km, engine_hours, messages)
+                             VALUES (%s, %s, %s, %s, %s, %s)
+                             ON CONFLICT (tenant_id, vehicle_id, day) DO UPDATE
+                             SET km = EXCLUDED.km, engine_hours = EXCLUDED.engine_hours,
+                                 messages = EXCLUDED.messages, computed_at = now()""",
+                          (tenant_id, r["vehicle_id"], r["day"], r["km"], r["engine_hours"], r["messages"]))
 
     def list_drivers(self, tenant_id, with_inactive=False):
         with self._tx(tenant_id) as c:
@@ -737,7 +920,7 @@ class MemoryStore:
         return [self._change_row(r) for r in sorted(self.readings, key=lambda r: r["read_at"])
                 if r["tenant_id"] == tenant_id and r.get("change_status") == "a_confirmer"]
 
-    def confirm_vehicle_change(self, tenant_id, reading_id):
+    def confirm_vehicle_change(self, tenant_id, reading_id, actor=None):
         r = next((r for r in self.readings if r["tenant_id"] == tenant_id and r["id"] == reading_id), None)
         if not r or r.get("change_status") != "a_confirmer":
             return None

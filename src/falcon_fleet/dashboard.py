@@ -182,6 +182,7 @@ class Item:
     driver_id: object = None    # avance : voir le chauffeur
     reading_id: object = None   # compteur Wialon à valider : boutons Mettre à jour / Ignorer
     change_id: object = None    # changement de véhicule annoncé : boutons Confirmer / Refuser
+    garage_check_id: object = None  # véhicule à l'arrêt : au garage (motif) ou disponible
 
 
 @dataclass

@@ -10,6 +10,7 @@ from .controls import advance_balance, advance_reminder_stage, check_consumption
 from .deadlines import document_alert_text, next_document_alert
 from .maintenance import MaintenanceStatus, maintenance_due
 from .models import Tenant
+from . import badges_wialon, utilisation
 from .store import Store
 
 
@@ -54,10 +55,22 @@ def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date | Non
     report: list[SentAlert] = []
     forced = today
     for tenant in store.list_tenants():
+        today = forced or datetime.now(tenant.tz).date()
+        source = (telemetry or {}).get(tenant.slug)
+        if source is not None and hasattr(store, "vehicle_days_known"):
+            # Taux d'utilisation : kilométrage des jours écoulés, même sans canal d'alerte configuré.
+            try:
+                utilisation.collect(store, source, tenant, today)
+            except Exception:
+                log.exception("Relevé d'utilisation en échec pour le client %s", tenant.slug)
+            if hasattr(source, "driver_bindings") and hasattr(store, "badge_links"):
+                try:
+                    badges_wialon.sync(store, source, tenant)
+                except Exception:
+                    log.exception("Badges Wialon non synchronisés pour le client %s", tenant.slug)
         sender = senders.get(tenant.slug)
         if sender is None:
             continue
-        today = forced or datetime.now(tenant.tz).date()
         try:
             report += _tenant_alerts(store, sender, tenant, today)
         except Exception:
@@ -70,7 +83,12 @@ def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date | Non
             report += _monthly_consumption(store, sender, tenant, today)
         except Exception:
             log.exception("Bilan mensuel de consommation en échec pour le client %s", tenant.slug)
-        source = (telemetry or {}).get(tenant.slug)
+        if source is not None and hasattr(store, "garage_checks_pending"):
+            try:
+                for label in utilisation.detect_idle(store, tenant, today, sender):
+                    report.append(SentAlert(tenant.slug, "garage", label, "question", len(tenant.referent_chat_ids)))
+            except Exception:
+                log.exception("Détection des véhicules à l'arrêt en échec pour le client %s", tenant.slug)
         if source is not None:
             try:
                 report += _consumption_review(store, sender, tenant, today, source)

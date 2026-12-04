@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Protocol
 
-from . import changement_vehicule, compteur_wialon, config, releves
+from . import changement_vehicule, compteur_wialon, config, releves, utilisation
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry, usage
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
@@ -209,6 +209,8 @@ class Agent:
             return self._advance_step(tenant, chat_id, verb, ref, message_id)
         if kind == "dep" and verb in ("v", "r"):
             return self._review(tenant, chat_id, ref, verb == "v", quiet=True)
+        if kind == "ga":
+            return utilisation.answer(self.store, tenant, uuid.UUID(hex=ref), verb, actor)
         reading_id = uuid.UUID(hex=ref)
         if kind == "cw" and verb == "v":
             return compteur_wialon.MESSAGES[compteur_wialon.validate(self.store, self.telemetry, tenant.id,

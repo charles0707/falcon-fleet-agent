@@ -269,6 +269,7 @@ def test_changement_de_vehicule_et_compteur_bloque_en_base(pg):
     with psycopg.connect(admin_dsn) as c:
         c.execute("DELETE FROM alerts_sent WHERE ref_id = %s", (ref,))
         c.execute("DELETE FROM dashboard_readings WHERE id = %s", (rid,))
+        c.execute("DELETE FROM driver_assignments WHERE driver_id = %s", (did,))
         c.execute("DELETE FROM drivers WHERE id = %s", (did,))
         c.execute("DELETE FROM vehicles WHERE id = %s", (other,))
 

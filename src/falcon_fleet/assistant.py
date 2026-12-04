@@ -75,6 +75,14 @@ TOOLS = [
           f"dates (au plus {MAX_TRIP_DAYS} jours), par véhicule.",
           {"debut": _DATE, "fin": _DATE, "vehicule": _VEHICLE}, ["debut", "fin"]),
     _tool("incidents", "Incidents et pannes encore ouverts.", {}),
+    _tool("affectations", "Historique des affectations chauffeur / véhicule entre deux dates : qui conduisait quel "
+          "véhicule, du quand au quand (heure locale), et les prises de poste lues par badge Wialon. Pour « qui "
+          "conduisait X le 12/11 ? », demander ce jour-là.",
+          {"debut": _DATE, "fin": _DATE, "vehicule": _VEHICLE,
+           "chauffeur": {"type": "string", "description": "Nom du chauffeur (facultatif)"}}, ["debut", "fin"]),
+    _tool("utilisation", "Taux d'utilisation des véhicules entre deux dates (jours ouvrés roulés sur jours ouvrés "
+          "mesurés par Wialon, km) et véhicules au garage (en cours et sur la période).",
+          {"debut": _DATE, "fin": _DATE}, ["debut", "fin"]),
 ]
 
 
@@ -104,6 +112,10 @@ def _r(x, digits: int = 0):
 
 def _day(e: dict) -> date:
     return e.get("spent_on") or e["created_at"].date()
+
+
+def _hm(dt, tz) -> str:
+    return f"{dt.astimezone(tz):%d/%m/%Y %H:%M}"
 
 
 @dataclass
@@ -288,6 +300,48 @@ class FleetTools:
             out.append({"vehicule": v["label"], "km": _r(u.distance_km), "heures_moteur": _r(u.engine_hours, 1),
                         "heures_ralenti": _r(u.idle_hours, 1)})
         return {"periode": f"{start:%d/%m/%Y} au {end:%d/%m/%Y}", "vehicules": out}
+
+    def t_affectations(self, debut: str, fin: str, vehicule: str | None = None, chauffeur: str | None = None) -> dict:
+        if not hasattr(self.source, "assignments"):
+            raise ToolError("Historique des affectations indisponible")
+        start, end = self._period(debut, fin)
+        tz = self.tenant.tz
+        t0 = datetime.combine(start, datetime.min.time(), tz)
+        t1 = datetime.combine(end + timedelta(days=1), datetime.min.time(), tz)
+        ids = {v["id"] for v in self._vehicles(vehicule)} if vehicule else None
+        who = (chauffeur or "").strip().lower()
+        keep = lambda r: (ids is None or r["vehicle_id"] in ids) and (not who or who in r["driver_name"].lower())  # noqa: E731
+        rows = [{"vehicule": a["vehicle_label"], "chauffeur": a["driver_name"], "du": _hm(a["started_at"], tz),
+                 "au": _hm(a["ended_at"], tz) if a["ended_at"] else "en cours",
+                 "debut_estime": a["source"] == "reprise"}
+                for a in self.source.assignments(self.tenant.id, t0, t1, self.tenant.timezone) if keep(a)]
+        badges = [{"vehicule": b["vehicle_label"], "chauffeur": b["driver_name"], "du": _hm(b["started_at"], tz),
+                   "au": _hm(b["ended_at"], tz) if b["ended_at"] else "badge en place"}
+                  for b in (self.source.badge_sessions(self.tenant.id, t0, t1)
+                            if hasattr(self.source, "badge_sessions") else []) if keep(b)]
+        return {"periode": f"{start:%d/%m/%Y} au {end:%d/%m/%Y}", "affectations": rows,
+                "prises_de_poste_badge": badges[:60]}
+
+    def t_utilisation(self, debut: str, fin: str) -> dict:
+        if not hasattr(self.source, "vehicle_days_between"):
+            raise ToolError("Utilisation indisponible")
+        from . import utilisation
+        start, end = self._period(debut, fin)
+        stays = self.source.garage_stays(self.tenant.id, start, end)
+        uses, last = utilisation.compute(self.source.vehicle_rows(self.tenant.id),
+                                         self.source.vehicle_days_between(self.tenant.id, start, end), stays,
+                                         start, end, self.today, self.tenant.rules)
+        return {"periode": f"{start:%d/%m/%Y} au {(last or end):%d/%m/%Y}",
+                "jours_ouvres": utilisation.workdays_text(self.tenant.rules),
+                "taux_flotte_pct": _r(100 * utilisation.fleet_rate(uses)) if utilisation.fleet_rate(uses) is not None else None,
+                "vehicules": [{"vehicule": u.label, "taux_pct": _r(100 * u.rate) if u.rate is not None else None,
+                               "jours_roules": u.used, "jours_ouvres_mesures": u.measured, "km": _r(u.km),
+                               "jours_au_garage": u.garage, "au_garage_aujourdhui": u.at_garage} for u in uses],
+                "garage": [{"vehicule": s["vehicle_label"], "motif": utilisation.GARAGE_REASONS.get(s["reason"]),
+                            "entree": f"{s['entered_on']:%d/%m/%Y}",
+                            "sortie": f"{s['left_on']:%d/%m/%Y}" if s["left_on"] else "toujours au garage",
+                            "sortie_prevue": f"{s['expected_out']:%d/%m/%Y}" if s["expected_out"] else None}
+                           for s in stays]}
 
     def t_incidents(self) -> dict:
         labels = {v["id"]: v["label"] for v in self.source.vehicle_rows(self.tenant.id)}

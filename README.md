@@ -86,6 +86,22 @@ Chaque client consulte sa flotte à l'adresse `https://<service>/espace/<identif
   d'activation, véhicules (immatriculation, carburant, réservoir, référence), avances (le chauffeur
   confirme sur Telegram comme avec `/avance`), clôture des incidents, accès de son équipe. Les
   éléments « À traiter » de la vue d'ensemble ont leur bouton d'action.
+- **Affectations** : qui a conduit quel véhicule, et sur quelle période (jour, semaine, mois), par
+  véhicule ou par chauffeur : chronologie, affectations du jour, historique avec les km relevés et les
+  dépenses comptées pendant chaque affectation, export CSV. L'historique (`driver_assignments`) est
+  tenu par la base à chaque changement de véhicule (Gestion > Chauffeurs, changement confirmé depuis
+  Telegram) ; un utilisateur Gestion peut ajouter une période passée.
+- **Badges Wialon** : les prises de poste par badge (iButton) sont relues dans Wialon chaque matin et à
+  l'ouverture de la page Affectations (`resource/get_driver_bindings`). Le chauffeur Wialon est relié
+  par le code du badge ou le nom, sinon choisi dans la page. Un badge sur un autre véhicule change
+  l'affectation à l'heure du badge. Ressource Wialon des chauffeurs : `settings.wialon_driver_resource`,
+  sinon celles dont un badge est affecté à un véhicule du client.
+- **Utilisation et garage** : taux d'utilisation = jours ouvrés roulés (plus de
+  `rules.utilization_min_km`, 5 km) sur jours ouvrés mesurés (`rules.utilization_workdays`, du lundi
+  au samedi), d'après le kilométrage Wialon relevé chaque matin pour la veille (`vehicle_days`).
+  Gestion > Garage : entrée, motif, sortie prévue, sortie ; indicateur « Au garage » sur le tableau de
+  bord. Un véhicule resté à l'arrêt `rules.garage_idle_workdays` jours ouvrés de suite (2) fait poser
+  la question « au garage ? » aux référents, sur Telegram (boutons) et dans les Alertes.
 - **Compte FALCON unique** : depuis `/admin`, le tableau « Tableaux de bord » résume chaque client
   (points critiques, à surveiller, reçus à vérifier, dépenses du mois) et « Ouvrir le tableau de
   bord » ouvre son espace avec les droits Gestion, sans identifiant propre au client. Un sélecteur

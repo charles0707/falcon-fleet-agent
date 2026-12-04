@@ -93,6 +93,7 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <a class="hubcard" href="{{ base }}/gestion/entretiens">{{ icon('wrench') }}<span><b>Entretiens</b><small>Vidanges et révisions : noter un entretien fait, ajouter un suivi.</small></span><em class="{{ 'critical' if p_crit else ('warning' if p_warn else 'good') }}">{{ p_crit + p_warn }} à faire</em></a>
 <a class="hubcard" href="{{ base }}/gestion/chauffeurs">{{ icon('driver') }}<span><b>Chauffeurs</b><small>Ajout, véhicule attribué, lien d'activation de l'assistant.</small></span><em class="{{ 'warning' if to_link else 'good' }}">{{ active_drivers }} actifs{% if to_link %} · {{ to_link }} à activer{% endif %}</em></a>
 <a class="hubcard" href="{{ base }}/gestion/avances">{{ icon('cash') }}<span><b>Avances carburant</b><small>Remise d'argent au chauffeur, confirmée sur Telegram.</small></span><em class="muted">nouvelle avance</em></a>
+<a class="hubcard" href="{{ base }}/gestion/garage">{{ icon('wrench') }}<span><b>Garage</b><small>Véhicules immobilisés : entrée, motif, sortie prévue.</small></span><em class="good">entrées et sorties</em></a>
 <a class="hubcard" href="{{ base }}/gestion/incidents">{{ icon('alert') }}<span><b>Incidents</b><small>Pannes, accidents, amendes signalés par les chauffeurs.</small></span><em class="{{ 'critical' if incidents else 'good' }}">{{ incidents|length }} ouvert{{ 's' if incidents|length > 1 }}</em></a>
 <a class="hubcard" href="{{ base }}/gestion/vehicules">{{ icon('fleet') }}<span><b>Véhicules</b><small>Immatriculation, carburant, réservoir et consommation de référence.</small></span><em class="{{ 'warning' if no_ref else 'good' }}">{{ active_vehicles }} véhicule{{ 's' if active_vehicles > 1 }}{% if no_ref %} · {{ no_ref }} sans référence{% endif %}</em></a>
 <a class="hubcard" href="{{ base }}/gestion/equipe">{{ icon('team') }}<span><b>Équipe et alertes</b><small>Accès au tableau de bord et alertes Telegram de votre équipe.</small></span><em class="good">{{ users|length }} accès · {{ alerted }} sur Telegram</em></a>
@@ -137,7 +138,7 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <label>Nouveau chauffeur<input name="full_name" required placeholder="Nom et prénom"></label>
 <label>Véhicule<select name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
 <button class="btn primary">Ajouter</button></form>
-<p class="note">Le chauffeur ouvre son lien sur son téléphone : l'assistant le reconnaît aussitôt. Téléphone perdu ou changé : « Nouveau lien ».</p></section>{% endif %}
+<p class="note">Le chauffeur ouvre son lien sur son téléphone : l'assistant le reconnaît aussitôt. Téléphone perdu ou changé : « Nouveau lien ». Chaque changement de véhicule est gardé dans l'<a href="{{ base }}/affectations">historique des affectations</a>.</p></section>{% endif %}
 
 {% if section == 'avances' %}<section class="panel" id="avances"><div class="panel-head"><h2>Avances carburant</h2><span>remplace la commande /avance</span></div>
 <form method="post" action="{{ base }}/gestion/avances" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
@@ -151,7 +152,8 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 {% if section == 'incidents' %}<section class="panel" id="incidents"><div class="panel-head"><h2>Incidents ouverts</h2><span>pannes, accidents, amendes signalés par les chauffeurs</span></div>
 {% if incidents %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Véhicule</th><th>Type</th><th>Description</th><th>Clore</th></tr></thead><tbody>
 {% for i in incidents %}<tr id="incident-{{ i.id }}"><td>{{ (i.occurred_at or i.created_at).strftime('%d/%m/%Y') }}</td><td>{{ vehicle_labels.get(i.vehicle_id, '—') }}</td><td>{{ incident_labels.get(i.kind, i.kind) }}</td><td class="wrap-text">{{ i.description or '' }}</td>
-<td><form method="post" action="{{ base }}/gestion/incidents/{{ i.id }}/clore" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="cost" inputmode="numeric" placeholder="coût FCFA (facultatif)" class="km" aria-label="Coût"><button class="btn primary">Clore</button></form></td></tr>{% endfor %}</tbody></table></div>
+<td><form method="post" action="{{ base }}/gestion/incidents/{{ i.id }}/clore" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input name="cost" inputmode="numeric" placeholder="coût FCFA (facultatif)" class="km" aria-label="Coût"><button class="btn primary">Clore</button></form>
+{% if i.vehicle_id and i.kind in ('panne', 'accident') %}<a class="btn" href="{{ base }}/gestion/garage?vehicule={{ i.vehicle_id }}&amp;incident={{ i.id }}&amp;motif={{ i.kind }}&amp;details={{ (i.description or '')[:200]|urlencode }}">Mettre au garage</a>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucun incident ouvert.</p>{% endif %}</section>{% endif %}
 
 {% if section == 'vehicules' %}<section class="panel" id="vehicules"><div class="panel-head"><h2>Véhicules</h2><span>données utilisées par les contrôles du carburant</span></div>
@@ -367,7 +369,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
             return back(slug, "chauffeurs", err="champ")
         if st.active_driver_named(t.id, name):
             return back(slug, "chauffeurs", err="chauffeur_existe")
-        st.add_driver(t.id, name, vehicle_id)
+        st.add_driver(t.id, name, vehicle_id, actor=user["actor"])
         st.audit(t.id, user["actor"], "chauffeur_ajoute", "driver", None, {"nom": name})
         return back(slug, "chauffeurs", ok="chauffeur")
 
@@ -378,7 +380,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         vehicle_id = _uuid(f.get("vehicle_id"))
         if vehicle_id and st.get_vehicle(t.id, vehicle_id) is None:
             return back(slug, "chauffeurs", err="champ")
-        st.update_driver(t.id, driver_id, vehicle_id=vehicle_id, active=f.get("active") == "1")
+        st.update_driver(t.id, driver_id, vehicle_id=vehicle_id, active=f.get("active") == "1", actor=user["actor"])
         st.audit(t.id, user["actor"], "chauffeur_modifie", "driver", driver_id, None)
         return back(slug, "chauffeurs", ok="chauffeur_modifie")
 
