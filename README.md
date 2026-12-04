@@ -111,6 +111,8 @@ Chaque client consulte sa flotte à l'adresse `https://<service>/espace/<identif
   Indicateurs de l'année par chauffeur et par véhicule (nombre, part responsable, reste à charge =
   coût − indemnité, jours au garage), export CSV, indicateur « Sinistres » sur le tableau de bord. Un
   dossier peut aussi s'ouvrir à la main : le chauffeur est alors celui affecté au véhicule à cette date.
+  Si le chauffeur ne peut pas le signaler (blessé, téléphone cassé), un référent touche « Déclarer un
+  accident » dans son menu Telegram, choisit le véhicule, répond aux questions et envoie photos et lieu.
 - **Compte FALCON unique** : depuis `/admin`, le tableau « Tableaux de bord » résume chaque client
   (points critiques, à surveiller, reçus à vérifier, dépenses du mois) et « Ouvrir le tableau de
   bord » ouvre son espace avec les droits Gestion, sans identifiant propre au client. Un sélecteur
