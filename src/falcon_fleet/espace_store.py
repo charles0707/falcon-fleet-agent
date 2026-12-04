@@ -32,6 +32,23 @@ EXPENSE_COLUMNS = """e.id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.
 
 INVITE_DAYS = 7
 
+# Champs du dossier sinistre que le référent complète dans l'espace client.
+CLAIM_FIELDS = ("vehicle_id", "driver_id", "occurred_at", "location", "description", "third_party", "injuries",
+                "report", "liability", "insurer", "claim_number", "declared_on", "status", "repair_cost_fcfa",
+                "other_cost_fcfa", "deductible_fcfa", "compensation_fcfa", "closed_on")
+CLAIM_SELECT = """SELECT cl.*, d.full_name AS driver_name, v.label AS vehicle_label, v.plate,
+                         gs.id AS garage_stay_id, gs.entered_on AS garage_entered_on, gs.left_on AS garage_left_on,
+                         gs.garage AS garage_name,
+                         (SELECT count(*) FROM vehicle_pieces p WHERE p.claim_id = cl.id AND p.archived_at IS NULL)
+                             AS pieces
+                    FROM claims cl
+                    LEFT JOIN drivers d ON d.id = cl.driver_id
+                    LEFT JOIN vehicles v ON v.id = cl.vehicle_id
+                    LEFT JOIN LATERAL (
+                         SELECT g.id, g.entered_on, g.left_on, g.garage FROM garage_stays g
+                          WHERE g.claim_id = cl.id OR (cl.incident_id IS NOT NULL AND g.incident_id = cl.incident_id)
+                          ORDER BY g.entered_on LIMIT 1) gs ON true"""
+
 
 class EspaceStore(PostgresStore):
 
@@ -196,6 +213,66 @@ class EspaceStore(PostgresStore):
         with self._tx(tenant_id) as c:
             return c.execute("""SELECT * FROM incidents WHERE status <> 'clos'
                                 ORDER BY coalesce(occurred_at, created_at) DESC""").fetchall()
+
+    # -- sinistres ------------------------------------------------------------------------------------
+
+    def claims(self, tenant_id: UUID, start: datetime, end: datetime) -> list[dict]:
+        """Sinistres survenus dans [start, end[, avec chauffeur, véhicule, séjour au garage et pièces."""
+        with self._tx(tenant_id) as c:
+            return c.execute(CLAIM_SELECT + """ WHERE cl.occurred_at >= %s AND cl.occurred_at < %s
+                                                ORDER BY cl.occurred_at DESC""", (start, end)).fetchall()
+
+    def claim(self, tenant_id: UUID, claim_id: UUID) -> dict | None:
+        with self._tx(tenant_id) as c:
+            return c.execute(CLAIM_SELECT + " WHERE cl.id = %s", (claim_id,)).fetchone()
+
+    def claim_pieces(self, tenant_id: UUID, claim_id: UUID) -> list[dict]:
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT * FROM vehicle_pieces WHERE claim_id = %s AND archived_at IS NULL
+                                ORDER BY created_at""", (claim_id,)).fetchall()
+
+    def claims_to_complete(self, tenant_id: UUID) -> list[dict]:
+        """Dossiers ouverts : responsabilité encore à déterminer, ou pas encore déclarés à l'assureur."""
+        with self._tx(tenant_id) as c:
+            return c.execute(CLAIM_SELECT + """ WHERE cl.status = 'ouvert' ORDER BY cl.occurred_at""").fetchall()
+
+    def claims_by_incident(self, tenant_id: UUID) -> dict:
+        """Dossier sinistre de chaque incident « accident » encore ouvert."""
+        with self._tx(tenant_id) as c:
+            return {r["incident_id"]: r["id"] for r in c.execute(
+                """SELECT cl.incident_id, cl.id FROM claims cl JOIN incidents i ON i.id = cl.incident_id
+                   WHERE i.status <> 'clos'""")}
+
+    def driver_at(self, tenant_id: UUID, vehicle_id: UUID, at: datetime) -> UUID | None:
+        """Chauffeur affecté au véhicule à cet instant (historique des affectations)."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("""SELECT driver_id FROM driver_assignments WHERE vehicle_id = %s AND started_at <= %s
+                                 AND coalesce(ended_at, 'infinity') > %s ORDER BY started_at DESC LIMIT 1""",
+                            (vehicle_id, at, at)).fetchone()
+            return row["driver_id"] if row else None
+
+    def add_claim(self, tenant_id: UUID, values: dict, actor: str) -> UUID:
+        """Dossier ouvert à la main dans l'espace client."""
+        cols = [k for k in CLAIM_FIELDS if values.get(k) is not None]
+        from psycopg import sql
+        query = sql.SQL("INSERT INTO claims (tenant_id, created_by, {}) VALUES (%s, %s, {}) RETURNING id").format(
+            sql.SQL(", ").join(sql.Identifier(k) for k in cols), sql.SQL(", ").join(sql.Placeholder() * len(cols)))
+        with self._tx(tenant_id) as c:
+            return c.execute(query, [tenant_id, actor] + [values[k] for k in cols]).fetchone()["id"]
+
+    def update_claim(self, tenant_id: UUID, claim_id: UUID, values: dict) -> bool:
+        cols = [k for k in values if k in CLAIM_FIELDS]
+        if not cols:
+            return False
+        from psycopg import sql
+        query = sql.SQL("UPDATE claims SET {}, updated_at = now() WHERE id = %s RETURNING id").format(
+            sql.SQL(", ").join(sql.SQL("{} = %s").format(sql.Identifier(k)) for k in cols))
+        with self._tx(tenant_id) as c:
+            row = c.execute(query, [values[k] for k in cols] + [claim_id]).fetchone()
+            if row and values.get("status") == "clos":
+                c.execute("""UPDATE incidents SET status = 'clos' WHERE id = (SELECT incident_id FROM claims
+                             WHERE id = %s)""", (claim_id,))
+            return row is not None
 
     def balances(self, tenant_id: UUID) -> dict:
         """Avances non entièrement justifiées, par chauffeur (même calcul que /solde dans le bot)."""

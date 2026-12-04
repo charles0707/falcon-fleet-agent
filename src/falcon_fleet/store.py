@@ -391,6 +391,52 @@ class PostgresStore:
                 (tenant_id, i.vehicle_id, i.driver_id, i.kind, i.occurred_at, i.description)
             ).fetchone()["id"]
 
+    # -- sinistres (accidents) ---------------------------------------------------------------------
+
+    def open_claim(self, tenant_id, incident_id, i: Incident) -> UUID | None:
+        """Dossier sinistre d'un accident signalé : les questions au chauffeur commencent par le tiers."""
+        with self._tx(tenant_id) as c:
+            row = c.execute(
+                """INSERT INTO claims (tenant_id, incident_id, vehicle_id, driver_id, occurred_at, description,
+                                       driver_step, created_by)
+                   VALUES (%s, %s, %s, %s, coalesce(%s, now()), %s, 'tiers', 'chauffeur')
+                   ON CONFLICT (incident_id) DO NOTHING RETURNING id""",
+                (tenant_id, incident_id, i.vehicle_id, i.driver_id, i.occurred_at, i.description)).fetchone()
+            return row["id"] if row else None
+
+    def driver_open_claim(self, tenant_id, driver_id, since) -> dict | None:
+        """Dernier dossier ouvert par ce chauffeur depuis « since » (questions et photos en cours)."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT * FROM claims WHERE driver_id = %s AND created_at >= %s
+                                AND status NOT IN ('indemnise', 'clos') ORDER BY created_at DESC LIMIT 1""",
+                             (driver_id, since)).fetchone()
+
+    def claim_driver_answer(self, tenant_id, claim_id, step: str, field: str, value, next_step: str) -> dict | None:
+        """Réponse du chauffeur à la question « step » ; None si elle a déjà reçu une réponse."""
+        from psycopg import sql
+        query = sql.SQL("""UPDATE claims SET {} = %s, driver_step = %s, updated_at = now()
+                           WHERE id = %s AND driver_step = %s RETURNING *""").format(sql.Identifier(field))
+        with self._tx(tenant_id) as c:
+            return c.execute(query, (value, next_step, claim_id, step)).fetchone()
+
+    def claim_location(self, tenant_id, claim_id, location: str) -> None:
+        """Lieu écrit par le chauffeur après les photos : la série de questions est terminée."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("""UPDATE claims SET location = %s, driver_step = NULL, updated_at = now()
+                               WHERE id = %s RETURNING incident_id""", (location, claim_id)).fetchone()
+            if row and row["incident_id"]:
+                c.execute("UPDATE incidents SET location = %s WHERE id = %s", (location, row["incident_id"]))
+
+    def add_claim_piece(self, tenant_id, claim_id, vehicle_id, *, kind: str, title: str, file_key: str,
+                        media_type: str, added_by: str, doc_date=None, note: str | None = None) -> UUID:
+        """Pièce du sinistre, rangée aussi dans le dossier administratif du véhicule."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """INSERT INTO vehicle_pieces (tenant_id, vehicle_id, claim_id, kind, title, doc_date, note,
+                       file_key, media_type, added_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (tenant_id, vehicle_id, claim_id, kind, title, doc_date, note, file_key, media_type,
+                 added_by)).fetchone()["id"]
+
     def current_documents(self, tenant_id, vehicle_id=None):
         with self._tx(tenant_id) as c:
             rows = c.execute(
@@ -534,10 +580,11 @@ class PostgresStore:
                 return None
             return c.execute(
                 """INSERT INTO garage_stays (tenant_id, vehicle_id, entered_on, reason, garage, details,
-                                             expected_out, incident_id, created_by)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+                                             expected_out, incident_id, claim_id, created_by)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
                 (tenant_id, vehicle_id, values["entered_on"], values["reason"], values.get("garage"),
-                 values.get("details"), values.get("expected_out"), values.get("incident_id"), actor)).fetchone()["id"]
+                 values.get("details"), values.get("expected_out"), values.get("incident_id"),
+                 values.get("claim_id"), actor)).fetchone()["id"]
 
     def close_garage_stay(self, tenant_id: UUID, stay_id: UUID, left_on: date, actor: str) -> dict | None:
         """Sortie du garage. None si le séjour est déjà clos ou si la date précède l'entrée."""
@@ -781,6 +828,8 @@ class MemoryStore:
         self.ai_usage: list[dict] = []
         self.readings: list[dict] = []
         self.chat_states: dict[tuple[UUID, int], tuple[dict, datetime]] = {}
+        self.claims: list[dict] = []
+        self.claim_pieces: list[dict] = []
 
     # Aides de construction pour les tests
     def add_tenant(self, slug: str, name: str, settings: dict | None = None) -> Tenant:
@@ -981,6 +1030,39 @@ class MemoryStore:
         iid = uuid.uuid4()
         self.incidents.append((tenant_id, iid, incident))
         return iid
+
+    def open_claim(self, tenant_id, incident_id, i):
+        if any(c["incident_id"] == incident_id for c in self.claims):
+            return None
+        claim = {"id": uuid.uuid4(), "tenant_id": tenant_id, "incident_id": incident_id, "vehicle_id": i.vehicle_id,
+                 "driver_id": i.driver_id, "occurred_at": i.occurred_at or datetime.now(timezone.utc),
+                 "description": i.description, "location": None, "third_party": None, "injuries": None,
+                 "report": None, "liability": "a_determiner", "status": "ouvert", "driver_step": "tiers",
+                 "created_by": "chauffeur", "created_at": datetime.now(timezone.utc)}
+        self.claims.append(claim)
+        return claim["id"]
+
+    def driver_open_claim(self, tenant_id, driver_id, since):
+        found = [c for c in self.claims if c["tenant_id"] == tenant_id and c["driver_id"] == driver_id
+                 and c["created_at"] >= since and c["status"] not in ("indemnise", "clos")]
+        return dict(max(found, key=lambda c: c["created_at"])) if found else None
+
+    def claim_driver_answer(self, tenant_id, claim_id, step, field, value, next_step):
+        for c in self.claims:
+            if c["id"] == claim_id and c["driver_step"] == step:
+                c[field], c["driver_step"] = value, next_step
+                return dict(c)
+        return None
+
+    def claim_location(self, tenant_id, claim_id, location):
+        for c in self.claims:
+            if c["id"] == claim_id:
+                c["location"], c["driver_step"] = location, None
+
+    def add_claim_piece(self, tenant_id, claim_id, vehicle_id, **kw):
+        piece = {"id": uuid.uuid4(), "claim_id": claim_id, "vehicle_id": vehicle_id, **kw}
+        self.claim_pieces.append(piece)
+        return piece["id"]
 
     def current_documents(self, tenant_id, vehicle_id=None):
         out = []

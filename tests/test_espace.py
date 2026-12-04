@@ -100,9 +100,10 @@ def espace(pg):
     with psycopg.connect(admin_dsn, autocommit=True) as c:
         for slug in ("espace-a", "espace-b"):
             tid = ids[slug]
-            for table in ("ai_usage", "alerts_sent", "client_users", "audit_log", "fuel_advances", "incidents", "expenses", "stored_files",
-                          "maintenance_plans", "dashboard_readings", "vehicle_pieces", "vehicle_documents", "messages", "driver_badge_sessions", "driver_assignments",
-                          "garage_checks", "garage_stays", "vehicle_days", "drivers", "vehicles"):
+            for table in ("ai_usage", "alerts_sent", "client_users", "audit_log", "fuel_advances", "vehicle_pieces",
+                          "garage_checks", "garage_stays", "claims", "incidents", "expenses", "stored_files",
+                          "maintenance_plans", "dashboard_readings", "vehicle_documents", "messages",
+                          "driver_badge_sessions", "driver_assignments", "vehicle_days", "drivers", "vehicles"):
                 c.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tid,))
             c.execute("DELETE FROM tenants WHERE id = %s", (tid,))
 

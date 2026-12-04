@@ -71,7 +71,7 @@ GARAGE = """{% extends "base" %}{% block title %}Garage{% endblock %}{% block cr
 <button class="btn" name="reponse" value="n">Disponible</button></form></td></tr>{% endfor %}</tbody></table></div>
 <p class="note">La même question part aux référents sur Telegram, avec des boutons. Au garage : le séjour commence au premier jour d'arrêt.</p></section>{% endif %}
 <section class="panel"><div class="panel-head"><h2>Mettre un véhicule au garage</h2><span>{{ open_stays|length }} au garage en ce moment</span></div>
-<form method="post" action="{{ base }}/gestion/garage" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">{% if pre_incident %}<input type="hidden" name="incident_id" value="{{ pre_incident }}">{% endif %}
+<form method="post" action="{{ base }}/gestion/garage" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">{% if pre_incident %}<input type="hidden" name="incident_id" value="{{ pre_incident }}">{% endif %}{% if pre_claim %}<input type="hidden" name="claim_id" value="{{ pre_claim }}">{% endif %}
 <label>Véhicule<select name="vehicle_id" required><option value="">Choisir…</option>{% for v in vehicles if v.id not in at_garage %}<option value="{{ v.id }}" {{ 'selected' if v.id|string == pre_vehicle }}>{{ v.label }}</option>{% endfor %}</select></label>
 <label>Motif<select name="reason" required>{% for k, l in reasons.items() %}<option value="{{ k }}" {{ 'selected' if k == pre_reason }}>{{ l }}</option>{% endfor %}</select></label>
 <label>Garage<input name="garage" placeholder="Nom du garage (facultatif)" maxlength="120"></label>
@@ -197,7 +197,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
 
     @r.get("/gestion/garage", response_class=HTMLResponse)
     def garage_page(request: Request, slug: str, vehicule: str = "", incident: str = "", motif: str = "",
-                    details: str = ""):
+                    details: str = "", sinistre: str = ""):
         t, user = manager(request, slug)
         today = datetime.now(t.tz).date()
         views = [stay_view(s, today) for s in st.garage_stays(t.id, today - timedelta(days=90), today)]
@@ -207,6 +207,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
                       at_garage={s["vehicle_id"] for s in open_stays}, open_stays=open_stays,
                       past=[s for s in views if s["left_on"]], reasons=utilisation.GARAGE_REASONS,
                       pre_vehicle=vehicule, pre_incident=incident if _uuid(incident) else "",
+                      pre_claim=sinistre if _uuid(sinistre) else "",
                       pre_reason=motif if motif in utilisation.GARAGE_REASONS else "panne", pre_details=details[:300],
                       checks=st.garage_checks_pending(t.id), answers=ANSWER_CHOICES,
                       idle_days=t.rules.garage_idle_workdays)
@@ -239,7 +240,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         stay = st.add_garage_stay(t.id, vehicle, {
             "entered_on": entered, "reason": reason, "garage": (f.get("garage") or "").strip()[:120] or None,
             "details": (f.get("details") or "").strip()[:300] or None, "expected_out": expected,
-            "incident_id": _uuid(f.get("incident_id"))}, user["actor"])
+            "incident_id": _uuid(f.get("incident_id")), "claim_id": _uuid(f.get("claim_id"))}, user["actor"])
         if stay is None:
             return back(slug, "err=garage_deja")
         st.audit(t.id, user["actor"], "garage_entree", "vehicle", vehicle, {"motif": reason, "le": entered.isoformat()})

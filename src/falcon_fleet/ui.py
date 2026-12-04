@@ -569,8 +569,14 @@ PLANNING_CSS = """
 .c0{background:#1d4f91}.c1{background:#d4922a}.c2{background:#4a7fc1}.c3{background:#123c6e}.c4{background:#a86d12}.c5{background:#6b8db5}
 .rate{display:flex;align-items:center;gap:8px;min-width:150px}.rate .meter{flex:1;height:8px}.rate b{font-variant-numeric:tabular-nums;min-width:40px;text-align:right}
 .muted{color:var(--muted)}
+.monthbars{display:grid;grid-template-columns:repeat(12,1fr);gap:10px;padding:8px 0 0}
+.monthbars .mb i{display:flex;align-items:flex-end;justify-content:center;width:100%;height:96px}
+.monthbars .mb{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;min-width:0}
+.monthbars .mb span{display:block;width:min(36px,80%);background:#1d4f91;border-radius:3px 3px 0 0;min-height:1px}
+.monthbars .mb b{font-size:12px;font-weight:600;color:var(--ink)}.monthbars .mb small{font-size:11px;color:var(--muted)}
 section.panel>form.filters{margin-top:14px}
 @media (max-width:600px){.gantt .row,.gantt .scale{grid-template-columns:92px 1fr;gap:8px}.gantt .row>b{font-size:11.5px}}
-@media (min-width:900px){.kpis:has(>.kpi:nth-child(8):last-child){grid-template-columns:repeat(4,1fr)}}
+@media (min-width:900px){.kpis:has(>.kpi:nth-child(8):last-child){grid-template-columns:repeat(4,1fr)}
+.kpis:has(>.kpi:nth-child(9):last-child),.kpis:has(>.kpi:nth-child(6):last-child){grid-template-columns:repeat(3,1fr)}}
 """
 LIGHT_CSS = CSS[:_DARK_START] + CSS[_DARK_END:] + "thead th{background:#f0f5f7}" + PLANNING_CSS

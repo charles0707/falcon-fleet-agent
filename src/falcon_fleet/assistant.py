@@ -83,6 +83,10 @@ TOOLS = [
     _tool("utilisation", "Taux d'utilisation des véhicules entre deux dates (jours ouvrés roulés sur jours ouvrés "
           "mesurés par Wialon, km) et véhicules au garage (en cours et sur la période).",
           {"debut": _DATE, "fin": _DATE}, ["debut", "fin"]),
+    _tool("sinistres", "Sinistres (accidents) survenus entre deux dates : nombre, part responsable, coût, "
+          "indemnités, reste à charge, jours au garage, détail par chauffeur et par véhicule, et chaque dossier "
+          "(état, responsabilité, assureur).",
+          {"debut": _DATE, "fin": _DATE}, ["debut", "fin"]),
 ]
 
 
@@ -342,6 +346,31 @@ class FleetTools:
                             "sortie": f"{s['left_on']:%d/%m/%Y}" if s["left_on"] else "toujours au garage",
                             "sortie_prevue": f"{s['expected_out']:%d/%m/%Y}" if s["expected_out"] else None}
                            for s in stays]}
+
+    def t_sinistres(self, debut: str, fin: str) -> dict:
+        if not hasattr(self.source, "claims"):
+            raise ToolError("Sinistres indisponibles")
+        from . import sinistres
+        start, end = self._period(debut, fin, max_days=366)
+        tz = self.tenant.tz
+        claims = self.source.claims(self.tenant.id, datetime.combine(start, datetime.min.time(), tz),
+                                    datetime.combine(end + timedelta(days=1), datetime.min.time(), tz))
+        s = sinistres.summarize(claims, self.today, tz)
+        group = lambda g: {"nom": g.label, "sinistres": g.count, "responsable": g.liable,  # noqa: E731
+                           "reste_a_charge_fcfa": _r(g.remaining), "jours_garage": g.garage_days,
+                           "dernier": f"{g.last:%d/%m/%Y}"}
+        return {"periode": f"{start:%d/%m/%Y} au {end:%d/%m/%Y}", "nombre": s.count, "dossiers_ouverts": s.open,
+                "responsables_ou_partages": s.liable, "responsabilite_a_determiner": s.to_settle,
+                "avec_blesses": s.injuries, "cout_fcfa": _r(s.cost), "indemnites_fcfa": _r(s.compensation),
+                "reste_a_charge_fcfa": _r(s.remaining), "jours_garage": s.garage_days,
+                "par_chauffeur": [group(g) for g in s.by_driver], "par_vehicule": [group(g) for g in s.by_vehicle],
+                "dossiers": [{"date": _hm(c["occurred_at"], tz), "vehicule": c["vehicle_label"],
+                              "chauffeur": c["driver_name"], "lieu": c["location"],
+                              "circonstances": (c["description"] or "")[:200],
+                              "etat": sinistres.STATUSES[c["status"]],
+                              "responsabilite": sinistres.LIABILITY[c["liability"]], "assureur": c["insurer"],
+                              "cout_fcfa": _r(sinistres.cost(c)) or None,
+                              "reste_a_charge_fcfa": _r(sinistres.remaining(c))} for c in claims[:40]]}
 
     def t_incidents(self) -> dict:
         labels = {v["id"]: v["label"] for v in self.source.vehicle_rows(self.tenant.id)}

@@ -102,6 +102,15 @@ Chaque client consulte sa flotte à l'adresse `https://<service>/espace/<identif
   Gestion > Garage : entrée, motif, sortie prévue, sortie ; indicateur « Au garage » sur le tableau de
   bord. Un véhicule resté à l'arrêt `rules.garage_idle_workdays` jours ouvrés de suite (2) fait poser
   la question « au garage ? » aux référents, sur Telegram (boutons) et dans les Alertes.
+- **Sinistres** : un accident signalé par un chauffeur ouvre un dossier (`claims`, migration 020). Le
+  chauffeur répond sur Telegram par boutons (tiers impliqué, blessés, constat) ; « blessés » alerte
+  aussitôt les référents. Ses photos des 6 heures suivantes sont rangées dans le dossier (et dans le
+  dossier administratif du véhicule), puis le lieu qu'il écrit. Le référent complète dans la page
+  Sinistres : responsabilité, assureur, n° de dossier, état (ouvert → déclaré → expertise → réparation
+  → indemnisé → clos), réparations, autres frais, franchise, indemnité, pièces, mise au garage.
+  Indicateurs de l'année par chauffeur et par véhicule (nombre, part responsable, reste à charge =
+  coût − indemnité, jours au garage), export CSV, indicateur « Sinistres » sur le tableau de bord. Un
+  dossier peut aussi s'ouvrir à la main : le chauffeur est alors celui affecté au véhicule à cette date.
 - **Compte FALCON unique** : depuis `/admin`, le tableau « Tableaux de bord » résume chaque client
   (points critiques, à surveiller, reçus à vérifier, dépenses du mois) et « Ouvrir le tableau de
   bord » ouvre son espace avec les droits Gestion, sans identifiant propre au client. Un sélecteur

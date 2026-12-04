@@ -30,6 +30,9 @@ PIECE_KINDS = {
     "constat": "Constat d'accident",
     "proces_verbal": "Procès-verbal, amende",
     "facture_garage": "Facture de garage",
+    "photo_sinistre": "Photo d'un sinistre",
+    "devis": "Devis de réparation",
+    "expertise": "Rapport d'expertise",
     "autre": "Autre pièce",
 }
 LEVELS = {"EXPIRÉ": "critical", "J-7": "critical", "J-15": "warning", "J-30": "info", "OK": "good"}

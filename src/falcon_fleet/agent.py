@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Protocol
 
-from . import changement_vehicule, compteur_wialon, config, releves, utilisation
+from . import changement_vehicule, compteur_wialon, config, releves, sinistres, utilisation
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry, usage
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
@@ -76,7 +76,7 @@ REFERENT_MENU = [["💰 Donner une avance", "📊 Soldes des avances"], ["🧾 R
 DRIVER_MENU = [["📅 Mes échéances", "💰 Mon solde"], ["❓ Aide"]]
 MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "recus a verifier": "a_verifier",
                 "aide": "aide", "mes echeances": "echeances", "mon solde": "solde"}
-DRIVER_BUTTONS = ("vq", "aq")   # réponses Oui / Non du chauffeur
+DRIVER_BUTTONS = ("vq", "aq", "sq")   # réponses du chauffeur (changement de véhicule, avance, sinistre)
 ADVANCE_STATE_MINUTES = 15   # « Autre montant » : le montant tapé doit suivre dans ce délai
 METHODS = {"especes": "especes", "espèces": "especes", "cash": "especes", "mobile": "mobile_money",
            "wave": "mobile_money", "om": "mobile_money", "orange": "mobile_money", "momo": "mobile_money",
@@ -227,7 +227,9 @@ class Agent:
         raise ValueError(f"Bouton inconnu : {kind}:{verb}")
 
     def _driver_answer(self, tenant, driver, chat_id, kind: str, verb: str, ref: str) -> str | None:
-        """Oui / Non du chauffeur : changement de véhicule (vq) ou avance reçue (aq)."""
+        """Réponse du chauffeur : changement de véhicule (vq), avance reçue (aq), questions du sinistre (sq)."""
+        if kind == "sq":
+            return self._claim_answer(tenant, driver, chat_id, verb, ref)
         yes = verb == "o"
         if kind == "vq":
             change = self.store.pending_vehicle_change(
@@ -242,6 +244,62 @@ class Agent:
             return "Vous avez déjà répondu pour cette avance."
         self._confirm_advance(tenant, driver, chat_id, advance, yes)
         return None
+
+    # -- sinistre : questions au chauffeur après un accident ---------------------------------------------
+
+    def _claim_answer(self, tenant, driver, chat_id, code: str, ref: str) -> str | None:
+        if code not in sinistres.ANSWERS or not hasattr(self.store, "claim_driver_answer"):
+            raise ValueError(f"Réponse inconnue : {code}")
+        field, value, next_step = sinistres.ANSWERS[code]
+        claim = self.store.driver_open_claim(tenant.id, driver.id, sinistres.photo_window(datetime.now(timezone.utc)))
+        if not claim or claim["id"].hex != ref:
+            return "Ce signalement n'est plus en cours. Écrivez au référent si besoin."
+        updated = self.store.claim_driver_answer(tenant.id, claim["id"], sinistres.STEP_OF_FIELD[field], field,
+                                                 value, next_step)
+        if updated is None:
+            return "Vous avez déjà répondu à cette question."
+        if field == "injuries" and value:
+            vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
+            self.notify_referents(tenant, f"🚑 BLESSÉS signalés par {driver.full_name} "
+                                          f"({vehicle.label if vehicle else 'sans véhicule'}) après l'accident. "
+                                          "Appelez le chauffeur et les secours si nécessaire.")
+        if next_step == "photos":
+            self.reply(tenant, chat_id, sinistres.PHOTOS_TEXT, driver)
+            summary = sinistres.driver_summary(updated)
+            if summary:
+                self.notify_referents(tenant, f"Accident de {driver.full_name} : {summary}. "
+                                              f"Dossier à compléter : {_claims_link(tenant, claim['id'])}")
+        else:
+            self._claim_question(tenant, driver, chat_id, next_step, claim["id"])
+        return None
+
+    def _claim_question(self, tenant, driver, chat_id, step: str, claim_id) -> None:
+        text, buttons = sinistres.question(step, claim_id)
+        self.reply(tenant, chat_id, text, driver, buttons=buttons)
+
+    def _open_claim(self, tenant, driver, msg, incident_id, text: str) -> bool:
+        """Accident : le dossier sinistre s'ouvre et la première question part au chauffeur, par boutons."""
+        if not (hasattr(self.store, "open_claim") and self.has_buttons):
+            return False
+        try:
+            claim_id = self.store.open_claim(tenant.id, incident_id,
+                                             Incident("accident", driver.vehicle_id, driver.id, msg.sent_at, text))
+        except Exception:
+            log.exception("Dossier sinistre non ouvert (%s)", tenant.slug)
+            return False
+        if claim_id is None:
+            return False
+        self.store.audit(tenant.id, "agent", "sinistre_ouvert", "claim", claim_id, {"incident": str(incident_id)})
+        self.reply(tenant, msg.chat_id, "Accident enregistré, le référent est prévenu. Si quelqu'un est blessé, "
+                                        "appelez d'abord les secours. Trois questions rapides :", driver)
+        self._claim_question(tenant, driver, msg.chat_id, "tiers", claim_id)
+        return True
+
+    def _claim_for_photo(self, tenant, driver):
+        if not hasattr(self.store, "driver_open_claim"):
+            return None
+        claim = self.store.driver_open_claim(tenant.id, driver.id, sinistres.photo_window(datetime.now(timezone.utc)))
+        return claim if claim and claim.get("vehicle_id") else None
 
     # -- avance carburant donnée par boutons ------------------------------------------------------------
 
@@ -494,7 +552,8 @@ class Agent:
         content, path = self.messenger.download_file(file_id)
         media_type = media_type_for(path, msg.document_mime)
         # L'agent lit la photo d'origine ; seule une version allégée est rangée.
-        key = self.files.save(tenant.slug, *compress_image(content, media_type))
+        stored, media_type_out = compress_image(content, media_type)
+        key = self.files.save(tenant.slug, stored, media_type_out)
         vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
         context = f"Véhicule du chauffeur : {vehicle.label} ({vehicle.plate or 'immatriculation inconnue'})." if vehicle else ""
         if msg.text:
@@ -525,6 +584,17 @@ class Agent:
             return self._dashboard(tenant, driver, vehicle, msg, ex, sure, key, hashlib.sha256(content).hexdigest())
         if ex.kind == "document_vehicule":
             return self._vehicle_document(tenant, driver, vehicle, msg, ex, key, sure)
+        claim = self._claim_for_photo(tenant, driver)
+        if claim:
+            kind = "constat" if "constat" in f"{ex.summary or ''} {msg.text or ''}".lower() else "photo_sinistre"
+            self.store.add_claim_piece(tenant.id, claim["id"], claim["vehicle_id"], kind=kind,
+                                       title=sinistres.PIECE_KINDS[kind], file_key=key, media_type=media_type_out,
+                                       added_by=f"chauffeur:{driver.id}", note=ex.summary or None)
+            self.reply(tenant, msg.chat_id, "Photo rangée dans le dossier de l'accident. Envoyez les autres photos, "
+                                            "puis écrivez le lieu de l'accident.", driver)
+            self.notify_referents(tenant, f"📷 Photo de l'accident envoyée par {driver.full_name} : {ex.summary}. "
+                                          f"Dossier : {_claims_link(tenant, claim['id'])}", photo_key=key)
+            return
         self.reply(tenant, msg.chat_id, "Photo bien reçue, je la transmets au référent.", driver)
         self.notify_referents(tenant, f"Photo de {driver.full_name} : {ex.summary} (pièce {key}).")
 
@@ -1260,9 +1330,20 @@ class Agent:
         kind = next((k for word, k in INCIDENT_WORDS.items() if word in lowered), None)
         vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
         veh = vehicle.label if vehicle else "sans véhicule"
+        claim = None if kind else self._claim_for_photo(tenant, driver)
+        if claim and claim.get("driver_step") == "photos" and hasattr(self.store, "claim_location"):
+            self.store.claim_location(tenant.id, claim["id"], text[:300])
+            self.reply(tenant, msg.chat_id, "Lieu noté dans le dossier de l'accident. Merci, le référent suit le "
+                                            "dossier avec l'assureur.", driver)
+            self.notify_referents(tenant, f"Lieu de l'accident de {driver.full_name} : {text[:300]}")
+            return
         if kind:
             incident_id = self.store.open_incident(tenant.id, Incident(kind, driver.vehicle_id, driver.id, msg.sent_at, text))
             self.store.audit(tenant.id, "agent", "incident_ouvert", "incident", incident_id, {"kind": kind})
+            if kind == "accident" and self._open_claim(tenant, driver, msg, incident_id, text):
+                self.notify_referents(tenant, f"🚨 Accident signalé par {driver.full_name} ({veh}) : {text}\n"
+                                              "Le dossier sinistre est ouvert ; le chauffeur répond aux questions.")
+                return
             self.reply(tenant, msg.chat_id, f"Signalement enregistré ({kind}). Le référent est prévenu. "
                                             "Si ce n'est pas déjà fait, envoyez une photo et le lieu.", driver)
             label = INCIDENT_LABELS.get(kind, "Incident signalé")
@@ -1270,6 +1351,12 @@ class Agent:
             return
         self.reply(tenant, msg.chat_id, "Message bien reçu, je le transmets au référent.", driver)
         self.notify_referents(tenant, f"Message de {driver.full_name} ({veh}) : {text}")
+
+
+def _claims_link(tenant, claim_id) -> str:
+    url = config.public_url()
+    return (f"{url.rstrip('/')}/espace/{tenant.slug}/sinistres/{claim_id}" if url
+            else "l'espace client, rubrique Sinistres")
 
 
 def _alerts_link(tenant) -> str:
