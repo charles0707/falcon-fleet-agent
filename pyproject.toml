@@ -27,7 +27,7 @@ build-backend = "setuptools.build_meta"
 where = ["src"]
 
 [tool.setuptools.package-data]
-falcon_fleet = ["static/*"]
+falcon_fleet = ["static/*", "static/fonts/*", "static/marque/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

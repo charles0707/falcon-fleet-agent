@@ -82,7 +82,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <title>{% block title %}Tableau de bord{% endblock %} · {{ t.name }} · Falcon Fleet</title>
 <style>{{ ui_css|safe }}</style>{% block head %}{% endblock %}</head><body>
 {% if user %}<div class="app"><aside class="side">
-<a class="logo" href="{{ base }}"><b>F</b><span><strong>Falcon Fleet</strong><small>Gestion de flotte</small></span></a>
+<a class="logo" href="{{ base }}"><img src="/marque/logo-blanc.png" alt="FALCON" width="100" height="28"><span><strong>Fleet</strong><small>Gestion de flotte</small></span></a>
 <div class="org">{% if user.falcon %}<small>Client</small>
 <form method="get" action="/admin/espace"><select name="client" aria-label="Changer de client">{% for c in clients %}<option value="{{ c.slug }}" {{ 'selected' if c.slug == t.slug }}>{{ c.name }}</option>{% endfor %}</select><button>Ouvrir</button></form>
 {% else %}<small>Entreprise</small><strong>{{ t.name }}</strong>{% endif %}</div>
@@ -111,7 +111,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 {% block single %}{% endblock %}</div>{% endif %}</body></html>"""
 
 LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block single %}
-<section class="panel narrow"><div class="login-head"><span class="logo-mark">F</span><h1>{{ t.name }}</h1><p class="m">Connexion au tableau de bord de la flotte</p></div>
+<section class="panel narrow"><div class="login-head"><img class="logo-full" src="/marque/logo.png" alt="FALCON Control Systems" width="160" height="45"><h1>{{ t.name }}</h1><p class="m">Connexion au tableau de bord de la flotte</p></div>
 <form method="post" action="{{ base }}/connexion" class="stack"><input type="hidden" name="csrf" value="{{ login_csrf }}">
 <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
 <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>
@@ -321,16 +321,16 @@ EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %
 <a class="kpi {{ 'warning' if pending else 'good' }} {{ 'on' if filtre == 'a_verifier' }}" href="{{ base }}/depenses?mois={{ month.key }}&amp;filtre=a_verifier"><span class="label">À vérifier</span><span class="value">{{ pending }}</span><span class="sub">{{ fcfa(pending_amount) }} non comptés</span></a>
 </div>
 <section class="panel"><div class="panel-head"><h2>{{ shown|length }} pièce{{ 's' if shown|length > 1 }}{% if filtre %} · {{ expense_filters[filtre]|lower }}{% endif %}</h2><span>Total compté : {{ fcfa(total) }}CFA</span></div>
-{% if shown %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Véhicule</th><th>Chauffeur</th><th>Catégorie</th><th class="num">Montant</th><th class="num">Litres</th><th class="num">Compteur</th><th>Fournisseur</th><th>Statut</th><th>Contrôles</th><th></th></tr></thead><tbody>
-{% for e in shown %}<tr><td>{{ e.day.strftime('%d/%m/%Y') }}</td><td>{{ e.vehicle_label or '—' }}</td><td>{{ e.driver_name or '—' }}</td><td>{{ categories.get(e.category, e.category) }}</td>
-<td class="num">{{ fcfa(e.amount) }}</td><td class="num">{{ number(e.liters, 1) if e.liters else '—' }}</td><td class="num">{{ number(e.odometer) if e.odometer else '—' }}</td><td>{{ e.vendor or '—' }}</td>
+{% if shown %}<div class="tablewrap"><table><thead><tr><th>Date</th><th>Véhicule · chauffeur</th><th>Catégorie · fournisseur</th><th class="num">Montant</th><th class="num">Litres</th><th class="num">Compteur</th><th>Statut</th><th>Contrôles</th><th></th></tr></thead><tbody>
+{% for e in shown %}<tr><td>{{ e.day.strftime('%d/%m/%Y') }}</td><td class="two">{{ e.vehicle_label or '—' }}<small>{{ e.driver_name or 'sans chauffeur' }}</small></td><td class="two">{{ categories.get(e.category, e.category) }}{% if e.vendor %}<small>{{ e.vendor }}</small>{% endif %}</td>
+<td class="num">{{ fcfa(e.amount) }}</td><td class="num">{{ number(e.liters, 1) if e.liters else '—' }}</td><td class="num">{{ number(e.odometer) if e.odometer else '—' }}</td>
 <td><span class="chip {{ status_level[e.status] }}">{{ statuses[e.status] }}</span></td><td class="wrap-text"><small>{{ e.controls or '—' }}</small></td>
 <td><div class="btns">{% if e.receipt_file_key %}{{ viewer(base ~ '/pieces/' ~ e.id, e.receipt_file_key, 'd-' ~ e.id, 'Photo', (e.vehicle_label or 'Reçu') ~ ' · ' ~ e.day.strftime('%d/%m/%Y')) }}{% endif %}
 {% if e.status == 'a_verifier' and user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ e.id }}/valider?mois={{ month.key }}" class="validate"><input type="hidden" name="csrf" value="{{ csrf }}">
 <select name="vehicule" aria-label="Véhicule du reçu" title="Corrigez le véhicule si le reçu concerne un autre véhicule">{% if not e.vehicle_id %}<option value="">Véhicule ?</option>{% endif %}{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == e.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select>
 <button class="btn primary">Valider</button></form>
 <form method="post" action="{{ base }}/depenses/{{ e.id }}/rejeter?mois={{ month.key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}</div></td></tr>{% endfor %}</tbody>
-{% if not filtre %}<tfoot><tr><td colspan="4">Total compté (enregistré ou validé)</td><td class="num">{{ fcfa(total) }}</td><td class="num">{{ number(liters) }}</td><td colspan="5"></td></tr></tfoot>{% endif %}</table></div>
+{% if not filtre %}<tfoot><tr><td colspan="3">Total compté (enregistré ou validé)</td><td class="num">{{ fcfa(total) }}</td><td class="num">{{ number(liters) }}</td><td colspan="4"></td></tr></tfoot>{% endif %}</table></div>
 {% else %}<p class="empty">Aucune pièce {{ 'dans cette rubrique ' if filtre }}en {{ month.label }}.</p>{% endif %}
 <p class="note">Un reçu « à vérifier » ou « rejeté » n'est pas compté dans les totaux.</p></section>{% endblock %}"""
 
@@ -340,7 +340,7 @@ ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "acco
                           autoescape=select_autoescape(default=True, default_for_string=True))
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff",
-           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; "
                                       "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"}
 STATUS_LEVEL = {"enregistre": "good", "valide": "good", "a_verifier": "warning", "rejete": "muted"}
 

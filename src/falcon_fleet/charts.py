@@ -1,7 +1,7 @@
 """Graphiques du tableau de bord, dessinés côté serveur en SVG (aucun JavaScript, compatible CSP stricte).
 
 Chaque fonction renvoie un fragment SVG prêt à insérer dans la page. Les couleurs viennent des variables
-CSS du thème (`var(--s-carburant)`, `var(--accent)`…), les libellés sont échappés.
+CSS du thème (`var(--s-carburant)`, `var(--data)`…), les libellés sont échappés.
 """
 from __future__ import annotations
 
@@ -120,15 +120,15 @@ def line(points: list[tuple[str, float | None]], *, label: str, unit: str = "", 
         if len(seg) > 1:
             first_x, last_x = seg[0].split(",")[0], seg[-1].split(",")[0]
             area = " ".join(seg) + f" {last_x},{top + ph} {first_x},{top + ph}"
-            out.append(f'<polygon points="{area}" fill="var(--accent)" opacity="0.08"/>')
-            out.append(f'<polyline points="{" ".join(seg)}" fill="none" stroke="var(--accent)" stroke-width="2.5" '
+            out.append(f'<polygon points="{area}" fill="var(--data)" opacity="0.08"/>')
+            out.append(f'<polyline points="{" ".join(seg)}" fill="none" stroke="var(--data)" stroke-width="2.5" '
                        f'stroke-linejoin="round" stroke-linecap="round"/>')
     for i, (x, (name, v)) in enumerate(zip(xs, points)):
         last = i == len(points) - 1
         if v is not None:
             y = y_of(v)
             out.append(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{4.5 if last else 3.5}" fill="var(--surface)" '
-                       f'stroke="var(--accent)" stroke-width="2"><title>{escape(name)} : '
+                       f'stroke="var(--data)" stroke-width="2"><title>{escape(name)} : '
                        f'{escape(number(v, digits))} {escape(unit)}</title></circle>')
             out.append(f'<text x="{x:.1f}" y="{y - 9:.1f}" text-anchor="middle" {FONT} '
                        f'font-weight="{700 if last else 500}" fill="var(--ink)">{escape(number(v, digits))}</text>')
@@ -183,7 +183,7 @@ def hbars(rows: list[tuple[str, float | None, float | None, bool]], *, label: st
                    f'{escape(text)}<title>{escape(name)}</title></text>')
         out.append(f'<rect x="{left}" y="{y + 8}" width="{pw}" height="14" rx="3" fill="var(--surface-2)"/>')
         w = pw * v / vmax
-        color = "var(--critical)" if over else "var(--accent)"
+        color = "var(--critical)" if over else "var(--data)"
         out.append(f'<rect x="{left}" y="{y + 8}" width="{w:.1f}" height="14" rx="3" fill="{color}">'
                    f'<title>{escape(name)} : {escape(number(v, 1))} {escape(unit)}</title></rect>')
         if ref:

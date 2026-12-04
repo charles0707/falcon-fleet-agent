@@ -103,7 +103,7 @@ input.s{width:72px}input.m{width:136px}td select{max-width:170px}.muted{color:va
 .panel-head .btns{margin-left:auto}.pagehead .btn{white-space:nowrap}
 {{ extra_css|safe if extra_css }}</style></head><body>
 {% if admin %}<div class="app"><aside class="side">
-<a class="logo" href="/admin"><b>F</b><span><strong>Falcon Fleet</strong><small>Administration</small></span></a>
+<a class="logo" href="/admin"><img src="/marque/logo-blanc.png" alt="FALCON" width="100" height="28"><span><strong>Fleet</strong><small>Administration</small></span></a>
 <div class="org"><small>Espace</small><strong>FALCON · tous les clients</strong></div>
 <div class="navlabel">Administration</div>
 <nav aria-label="Menu">
@@ -124,7 +124,7 @@ input.s{width:72px}input.m{width:136px}td select{max-width:170px}.muted{color:va
 {% block single %}{% endblock %}</div>{% endif %}</body></html>"""
 
 LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block single %}
-<section class="panel narrow"><div class="login-head"><span class="logo-mark">F</span><h1>Administration</h1><p class="m">Falcon Fleet · accès réservé à FALCON</p></div>
+<section class="panel narrow"><div class="login-head"><img class="logo-full" src="/marque/logo.png" alt="FALCON Control Systems" width="160" height="45"><h1>Administration</h1><p class="m">Falcon Fleet · accès réservé à FALCON</p></div>
 <form method="post" action="/admin/login" class="stack">
 <input type="hidden" name="csrf" value="{{ login_csrf }}">
 <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
