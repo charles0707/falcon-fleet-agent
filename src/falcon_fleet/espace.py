@@ -30,7 +30,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, KINDS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
 from . import (badges_wialon, changement_vehicule, charts, compteur_wialon, espace_affectations, espace_carte,
-               espace_dossier, espace_gestion, espace_utilisation, ui)
+               espace_dossier, espace_gestion, espace_sinistres, espace_utilisation, ui)
 from .espace_store import EspaceStore
 from .extraction import quota_of, quota_state
 from .store import PostgresStore
@@ -61,9 +61,10 @@ ERRORS = {
 }
 
 ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES, **espace_dossier.MESSAGES, **compteur_wialon.MESSAGES,
-                **changement_vehicule.MESSAGES, **espace_affectations.MESSAGES, **espace_utilisation.MESSAGES}
+                **changement_vehicule.MESSAGES, **espace_affectations.MESSAGES, **espace_utilisation.MESSAGES,
+                **espace_sinistres.MESSAGES}
 ALL_ERRORS = {**ERRORS, **espace_gestion.ERRORS, **espace_dossier.ERRORS, **espace_affectations.ERRORS,
-              **espace_utilisation.ERRORS}
+              **espace_utilisation.ERRORS, **espace_sinistres.ERRORS}
 
 
 @dataclass
@@ -100,6 +101,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 {% if page == 'home' %}<div class="subitems">{% for key, label in [('alertes', 'Alertes'), ('parc', 'Parc'), ('utilisation', 'Utilisation'), ('consommation', 'Consommation'), ('echeances', 'Échéances'), ('avances', 'Avances'), ('rapport', 'Rapport des coûts')] %}<a href="{{ base }}/{{ key }}?mois={{ mois }}" class="sub {{ 'on' if view == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
 <a href="{{ base }}/carte" class="{{ 'on' if page == 'carte' }}">{{ icon('map') }}Carte en direct</a>
 <a href="{{ base }}/affectations" class="{{ 'on' if page == 'affectations' }}">{{ icon('driver') }}Affectations</a>
+<a href="{{ base }}/sinistres" class="{{ 'on' if page == 'sinistres' }}">{{ icon('alert') }}Sinistres</a>
 <a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' and not filtre }}">{{ icon('receipt') }}Dépenses et reçus</a>
 {% if page == 'depenses' %}<div class="subitems">{% for key, label in expense_filters.items() if key %}<a href="{{ base }}/depenses?mois={{ mois }}&amp;filtre={{ key }}" class="sub {{ 'on' if filtre == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
 <a href="{{ base }}/administratif" class="{{ 'on' if page == 'administratif' }}">{{ icon('folder') }}Administratif</a>
@@ -255,7 +257,7 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
 <form method="post" action="{{ base }}/releves/{{ it.reading_id }}/wialon/ignorer"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Ignorer</button></form>{% endif %}{% endif %}
 {% if user.role == 'gestion' %}{% if it.plan_id %}<form method="post" action="{{ base }}/gestion/entretiens/{{ it.plan_id }}/fait"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Fait aujourd'hui</button></form>
 <a class="btn" href="{{ base }}/gestion/entretiens#plan-{{ it.plan_id }}">Autre date</a>{% endif %}
-{% if it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
+{% if it.claim_id %}<a class="btn primary" href="{{ base }}/sinistres/{{ it.claim_id }}">Dossier sinistre</a>{% elif it.incident_id %}<form method="post" action="{{ base }}/gestion/incidents/{{ it.incident_id }}/clore"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil"><button class="btn primary">Clore</button></form>{% endif %}
 {% if it.document %}<a class="btn primary" href="{{ base }}/gestion/documents?vehicule={{ it.document[0] or '' }}&amp;type={{ it.document[1] or '' }}">Saisir le nouveau document</a>{% endif %}
 {% if it.driver_id %}<a class="btn" href="{{ base }}/gestion/avances?chauffeur={{ it.driver_id }}">Gérer les avances</a>{% endif %}{% endif %}</div></li>{% endfor %}</ul>
 {% else %}<p class="empty">Rien à traiter aujourd'hui.</p>{% endif %}</section>
@@ -374,7 +376,10 @@ ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "acco
                                              "carte": espace_carte.CARTE, "dossier": espace_dossier.DOSSIER,
                                              "affectations": espace_affectations.AFFECTATIONS,
                                              "utilisation": espace_utilisation.UTILISATION,
-                                             "garage": espace_utilisation.GARAGE}),
+                                             "garage": espace_utilisation.GARAGE,
+                                             "sinistres": espace_sinistres.SINISTRES,
+                                             "sinistre": espace_sinistres.SINISTRE,
+                                             "sinistre_macros": espace_sinistres.YESNO}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff",
@@ -592,6 +597,16 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                 o.kpis += espace_utilisation.overview_kpis(st, t, month, today)
         except Exception:
             log.exception("Indicateurs d'utilisation indisponibles (%s)", t.slug)
+        try:
+            links = st.claims_by_incident(t.id)
+            for it in o.queue:
+                if it.incident_id in links:
+                    it.claim_id = links[it.incident_id]
+            o.queue += espace_sinistres.claim_items(st, t, {it.claim_id for it in o.queue if it.claim_id})
+            if view == "synthese":
+                o.kpis.append(espace_sinistres.overview_kpi(st, t, month))
+        except Exception:
+            log.exception("Indicateurs sinistres indisponibles (%s)", t.slug)
         return page("home", request, t, user, page="home", view=view, titles=VIEWS,
                     view_url=f"/espace/{slug}" + (f"/{view}" if view != "synthese" else ""),
                     o=o, mois=month.key, groups=GROUPS, charts=charts, wialon_labels=compteur_wialon.STATUS_LABELS,
@@ -741,6 +756,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
 
     espace_utilisation.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                      check_csrf=check_csrf, page=page))
+    espace_sinistres.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
+                                                   check_csrf=check_csrf, page=page, save=save_file, headers=HEADERS))
     espace_affectations.add_routes(r, SimpleNamespace(
         store=st, tenant_or_404=tenant_or_404, require=require, check_csrf=check_csrf, page=page, headers=HEADERS,
         badges=lambda t: badges_wialon.page_sync(st, deps.telemetry(t) if deps.telemetry else None, t,
