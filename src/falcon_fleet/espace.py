@@ -29,7 +29,8 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, KINDS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
-from . import changement_vehicule, charts, compteur_wialon, espace_carte, espace_dossier, espace_gestion, ui
+from . import (badges_wialon, changement_vehicule, charts, compteur_wialon, espace_affectations, espace_carte,
+               espace_dossier, espace_gestion, espace_utilisation, ui)
 from .espace_store import EspaceStore
 from .extraction import quota_of, quota_state
 from .store import PostgresStore
@@ -59,8 +60,10 @@ ERRORS = {
     "deja_traite": "Ce reçu a déjà été traité : rien n'a été changé.",
 }
 
-ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES, **espace_dossier.MESSAGES, **compteur_wialon.MESSAGES, **changement_vehicule.MESSAGES}
-ALL_ERRORS = {**ERRORS, **espace_gestion.ERRORS, **espace_dossier.ERRORS}
+ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES, **espace_dossier.MESSAGES, **compteur_wialon.MESSAGES,
+                **changement_vehicule.MESSAGES, **espace_affectations.MESSAGES, **espace_utilisation.MESSAGES}
+ALL_ERRORS = {**ERRORS, **espace_gestion.ERRORS, **espace_dossier.ERRORS, **espace_affectations.ERRORS,
+              **espace_utilisation.ERRORS}
 
 
 @dataclass
@@ -75,6 +78,7 @@ class EspaceDeps:
     # Client Wialon du client (carte en direct) ; None : carte sans positions.
     telemetry: Callable[[object], object] | None = None
     map_cache: dict = field(default_factory=dict)
+    badge_sync: dict = field(default_factory=dict)   # dernière synchronisation des badges Wialon, par client
     # Adresse publique du service : liens d'invitation.
     public_url: str | None = None
 
@@ -93,13 +97,14 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <div class="navlabel">Pilotage</div>
 <nav aria-label="Menu">
 <a href="{{ base }}?mois={{ mois }}" class="{{ 'on' if page == 'home' and view == 'synthese' }}">{{ icon('overview') }}Tableau de bord</a>
-{% if page == 'home' %}<div class="subitems">{% for key, label in [('alertes', 'Alertes'), ('parc', 'Parc'), ('consommation', 'Consommation'), ('echeances', 'Échéances'), ('avances', 'Avances'), ('rapport', 'Rapport des coûts')] %}<a href="{{ base }}/{{ key }}?mois={{ mois }}" class="sub {{ 'on' if view == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
+{% if page == 'home' %}<div class="subitems">{% for key, label in [('alertes', 'Alertes'), ('parc', 'Parc'), ('utilisation', 'Utilisation'), ('consommation', 'Consommation'), ('echeances', 'Échéances'), ('avances', 'Avances'), ('rapport', 'Rapport des coûts')] %}<a href="{{ base }}/{{ key }}?mois={{ mois }}" class="sub {{ 'on' if view == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
 <a href="{{ base }}/carte" class="{{ 'on' if page == 'carte' }}">{{ icon('map') }}Carte en direct</a>
+<a href="{{ base }}/affectations" class="{{ 'on' if page == 'affectations' }}">{{ icon('driver') }}Affectations</a>
 <a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' and not filtre }}">{{ icon('receipt') }}Dépenses et reçus</a>
 {% if page == 'depenses' %}<div class="subitems">{% for key, label in expense_filters.items() if key %}<a href="{{ base }}/depenses?mois={{ mois }}&amp;filtre={{ key }}" class="sub {{ 'on' if filtre == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
 <a href="{{ base }}/administratif" class="{{ 'on' if page == 'administratif' }}">{{ icon('folder') }}Administratif</a>
 {% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' and section == 'synthese' }}">{{ icon('fleet') }}Gestion de la flotte</a>
-{% if page == 'gestion' %}<div class="subitems">{% for key, label in [('documents', 'Documents'), ('entretiens', 'Entretiens'), ('chauffeurs', 'Chauffeurs'), ('avances', 'Avances carburant'), ('incidents', 'Incidents'), ('vehicules', 'Véhicules'), ('equipe', 'Équipe et alertes')] %}<a href="{{ base }}/gestion/{{ key }}" class="sub {{ 'on' if section == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}{% endif %}
+{% if page == 'gestion' %}<div class="subitems">{% for key, label in [('documents', 'Documents'), ('entretiens', 'Entretiens'), ('chauffeurs', 'Chauffeurs'), ('garage', 'Garage'), ('avances', 'Avances carburant'), ('incidents', 'Incidents'), ('vehicules', 'Véhicules'), ('equipe', 'Équipe et alertes')] %}<a href="{{ base }}/gestion/{{ key }}" class="sub {{ 'on' if section == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}{% endif %}
 <a href="{{ base }}/compte" class="{{ 'on' if page == 'compte' }}">{{ icon('user') }}Mon compte</a>
 {% if user.falcon %}<a href="/admin">{{ icon('clients') }}Tous les clients</a>{% endif %}</nav>
 <div class="me"><span class="avatar">{{ initials(user.full_name) }}</span><div><strong>{{ user.full_name if not user.falcon else user.email }}</strong>
@@ -242,6 +247,9 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
 {% if it.change_id %}{% if it.has_photo %}{{ viewer(base ~ '/releves/' ~ it.change_id ~ '/photo', it.photo_key, 'c-' ~ it.change_id, 'Voir la photo', it.title) }}{% endif %}
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/releves/{{ it.change_id }}/vehicule/confirmer"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Confirmer</button></form>
 <form method="post" action="{{ base }}/releves/{{ it.change_id }}/vehicule/refuser"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Refuser</button></form>{% endif %}{% endif %}
+{% if it.garage_check_id and user.role == 'gestion' %}<form method="post" action="{{ base }}/gestion/garage/controles/{{ it.garage_check_id }}" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="retour" value="accueil">
+<select name="reponse" aria-label="Motif">{% for k, l in garage_answers %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select><button class="btn primary">Au garage</button>
+<button class="btn" name="reponse" value="n">Disponible</button></form>{% endif %}
 {% if it.reading_id %}{% if it.has_photo %}{{ viewer(base ~ '/releves/' ~ it.reading_id ~ '/photo', it.photo_key, 'r-' ~ it.reading_id, 'Voir la photo', it.title) }}{% endif %}
 {% if user.role == 'gestion' %}<form method="post" action="{{ base }}/releves/{{ it.reading_id }}/wialon"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Mettre à jour Wialon</button></form>
 <form method="post" action="{{ base }}/releves/{{ it.reading_id }}/wialon/ignorer"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Ignorer</button></form>{% endif %}{% endif %}
@@ -363,7 +371,10 @@ EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "account": ACCOUNT, "home": HOME,
                                              "invite": INVITE, "welcome": WELCOME,
                                              "expenses": EXPENSES, "period": PERIOD, "gestion": espace_gestion.GESTION,
-                                             "carte": espace_carte.CARTE, "dossier": espace_dossier.DOSSIER}),
+                                             "carte": espace_carte.CARTE, "dossier": espace_dossier.DOSSIER,
+                                             "affectations": espace_affectations.AFFECTATIONS,
+                                             "utilisation": espace_utilisation.UTILISATION,
+                                             "garage": espace_utilisation.GARAGE}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff",
@@ -575,6 +586,12 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                                    for r in st.wialon_readings(t.id, compteur_wialon.since(now))],
                            vehicle_changes=[{**c, "read_at": c["read_at"].astimezone(t.tz)}
                                             for c in st.vehicle_changes(t.id)])
+        try:
+            o.queue += espace_utilisation.garage_items(st, t)
+            if view == "synthese":
+                o.kpis += espace_utilisation.overview_kpis(st, t, month, today)
+        except Exception:
+            log.exception("Indicateurs d'utilisation indisponibles (%s)", t.slug)
         return page("home", request, t, user, page="home", view=view, titles=VIEWS,
                     view_url=f"/espace/{slug}" + (f"/{view}" if view != "synthese" else ""),
                     o=o, mois=month.key, groups=GROUPS, charts=charts, wialon_labels=compteur_wialon.STATUS_LABELS,
@@ -584,7 +601,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                     trend_l100=[(p.label, p.l_100km) for p in o.trend],
                     cons_rows=[(c.label, c.l_100km, c.reference, c.over) for c in o.consumption],
                     now=f"{now:%d/%m/%Y à %H h %M}", gap_pct=round(t.rules.fuel_gap_ratio * 100),
-                    ai=ai_quota(t, now) if view == "synthese" else {})
+                    ai=ai_quota(t, now) if view == "synthese" else {}, garage_answers=espace_utilisation.ANSWER_CHOICES)
 
     def ai_quota(t, now) -> dict:
         quota = quota_of(t)
@@ -722,6 +739,13 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                 log.exception("Chauffeur non prévenu du rejet d'un reçu (%s)", slug)
         return RedirectResponse(back + f"ok={status}", status_code=303)
 
+    espace_utilisation.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
+                                                     check_csrf=check_csrf, page=page))
+    espace_affectations.add_routes(r, SimpleNamespace(
+        store=st, tenant_or_404=tenant_or_404, require=require, check_csrf=check_csrf, page=page, headers=HEADERS,
+        badges=lambda t: badges_wialon.page_sync(st, deps.telemetry(t) if deps.telemetry else None, t,
+                                                 deps.badge_sync),
+        telemetry=deps.telemetry, memo=deps.badge_sync))
     espace_gestion.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                  check_csrf=check_csrf, page=page, notify=deps.notify, roles=ROLES,
                                                  public_url=deps.public_url))

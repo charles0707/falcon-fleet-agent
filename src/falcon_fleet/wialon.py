@@ -38,6 +38,33 @@ class Telemetry(Protocol):
 class OdometerWriter(Protocol):
     """Compteur kilométrique d'une unité Wialon (lu et recalé)."""
 
+    def drivers(self) -> list[dict]:
+        """Chauffeurs Wialon de toutes les ressources visibles : ressource, identifiant, nom, code du badge,
+        unité à laquelle le badge est affecté en ce moment (None si aucune) et heure de cette affectation."""
+        found = self._call("core/search_items", {
+            "spec": {"itemsType": "avl_resource", "propName": "drivers", "propValueMask": "*", "sortType": "drivers"},
+            "force": 1, "flags": 0x1 | 0x100, "from": 0, "to": 0})
+        out = []
+        for res in found.get("items") or []:
+            for d in (res.get("drvrs") or {}).values():
+                out.append({"resource_id": int(res["id"]), "resource_name": res.get("nm") or "",
+                            "id": int(d["id"]), "name": (d.get("n") or "").strip(), "code": d.get("c") or None,
+                            "unit": int(d["bu"]) if d.get("bu") else None,
+                            "bound_at": datetime.fromtimestamp(d["bt"], tz=timezone.utc) if d.get("bt") else None})
+        return out
+
+    def driver_bindings(self, resource_id: int, start: datetime, end: datetime) -> dict[int, list[tuple[datetime, int]]]:
+        """Affectations et séparations des badges d'une ressource entre deux instants : pour chaque chauffeur
+        Wialon, la liste (heure, unité) ; unité 0 = séparation."""
+        answer = self._call("resource/get_driver_bindings", {
+            "resourceId": int(resource_id), "unitId": 0, "driverId": 0,
+            "timeFrom": int(start.timestamp()), "timeTo": int(end.timestamp())})
+        out: dict[int, list[tuple[datetime, int]]] = {}
+        for driver_id, events in (answer or {}).items() if isinstance(answer, dict) else []:
+            out[int(driver_id)] = sorted((datetime.fromtimestamp(e["t"], tz=timezone.utc), int(e.get("u") or 0))
+                                         for e in events or [] if isinstance(e, dict) and e.get("t"))
+        return out
+
     def mileage_counter(self, unit_id: int) -> float | None: ...
 
     def set_mileage_counter(self, unit_id: int, km: float) -> float: ...
@@ -154,6 +181,33 @@ class WialonClient:
                         out[u] = replace(out[u], fuel_l=fuel)
             except Exception:
                 log.exception("Niveaux de carburant Wialon indisponibles")
+        return out
+
+    def drivers(self) -> list[dict]:
+        """Chauffeurs Wialon de toutes les ressources visibles : ressource, identifiant, nom, code du badge,
+        unité à laquelle le badge est affecté en ce moment (None si aucune) et heure de cette affectation."""
+        found = self._call("core/search_items", {
+            "spec": {"itemsType": "avl_resource", "propName": "drivers", "propValueMask": "*", "sortType": "drivers"},
+            "force": 1, "flags": 0x1 | 0x100, "from": 0, "to": 0})
+        out = []
+        for res in found.get("items") or []:
+            for d in (res.get("drvrs") or {}).values():
+                out.append({"resource_id": int(res["id"]), "resource_name": res.get("nm") or "",
+                            "id": int(d["id"]), "name": (d.get("n") or "").strip(), "code": d.get("c") or None,
+                            "unit": int(d["bu"]) if d.get("bu") else None,
+                            "bound_at": datetime.fromtimestamp(d["bt"], tz=timezone.utc) if d.get("bt") else None})
+        return out
+
+    def driver_bindings(self, resource_id: int, start: datetime, end: datetime) -> dict[int, list[tuple[datetime, int]]]:
+        """Affectations et séparations des badges d'une ressource entre deux instants : pour chaque chauffeur
+        Wialon, la liste (heure, unité) ; unité 0 = séparation."""
+        answer = self._call("resource/get_driver_bindings", {
+            "resourceId": int(resource_id), "unitId": 0, "driverId": 0,
+            "timeFrom": int(start.timestamp()), "timeTo": int(end.timestamp())})
+        out: dict[int, list[tuple[datetime, int]]] = {}
+        for driver_id, events in (answer or {}).items() if isinstance(answer, dict) else []:
+            out[int(driver_id)] = sorted((datetime.fromtimestamp(e["t"], tz=timezone.utc), int(e.get("u") or 0))
+                                         for e in events or [] if isinstance(e, dict) and e.get("t"))
         return out
 
     def mileage_counter(self, unit_id: int) -> float | None:

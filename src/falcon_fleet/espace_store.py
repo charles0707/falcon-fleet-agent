@@ -7,11 +7,11 @@ connecté : la base elle-même empêche un utilisateur de voir les données d'un
 from __future__ import annotations
 
 import secrets
-from datetime import date
+from datetime import date, datetime
 from uuid import UUID
 
 from .controls import COUNTED_ADVANCES, advance_balance
-from .store import COUNTED_EXPENSES, PostgresStore, _set_contact
+from .store import COUNTED_EXPENSES, PostgresStore, _set_contact, trace_assignment
 
 VEHICLE_FIELDS = {
     "label": str, "plate": str, "category": str, "fuel_type": str, "tank_capacity_l": float,
@@ -338,15 +338,18 @@ class EspaceStore(PostgresStore):
             return c.execute("SELECT 1 FROM drivers WHERE active AND lower(full_name) = lower(%s)",
                              (full_name,)).fetchone() is not None
 
-    def add_driver(self, tenant_id: UUID, full_name: str, vehicle_id: UUID | None) -> str:
+    def add_driver(self, tenant_id: UUID, full_name: str, vehicle_id: UUID | None, actor: str | None = None) -> str:
         code = new_link_code()
         with self._tx(tenant_id) as c:
+            trace_assignment(c, "espace", actor)
             c.execute("INSERT INTO drivers (tenant_id, full_name, vehicle_id, link_code) VALUES (%s, %s, %s, %s)",
                       (tenant_id, full_name, vehicle_id, code))
         return code
 
-    def update_driver(self, tenant_id: UUID, driver_id: UUID, *, vehicle_id: UUID | None, active: bool) -> None:
+    def update_driver(self, tenant_id: UUID, driver_id: UUID, *, vehicle_id: UUID | None, active: bool,
+                      actor: str | None = None) -> None:
         with self._tx(tenant_id) as c:
+            trace_assignment(c, "espace", actor)
             c.execute("UPDATE drivers SET vehicle_id = %s, active = %s WHERE id = %s",
                       (vehicle_id, active, driver_id))
 
@@ -359,6 +362,86 @@ class EspaceStore(PostgresStore):
                                WHERE id = %s AND active RETURNING id""", (code, driver_id)).fetchone()
         return code if row else None
 
+
+    # -- historique des affectations ----------------------------------------------------------------
+
+    def assignments(self, tenant_id: UUID, start: datetime, end: datetime, tz: str) -> list[dict]:
+        """Périodes d'affectation qui touchent [start, end[, avec ce qui s'est passé sur le véhicule pendant
+        la part de la période comprise dans la fenêtre : kilomètres relevés, dépenses comptées, litres."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """WITH a AS (
+                       SELECT a.*, d.full_name AS driver_name, v.label AS vehicle_label, v.plate,
+                              greatest(a.started_at, %(start)s) AS lo,
+                              least(coalesce(a.ended_at, now()), %(end)s) AS hi
+                         FROM driver_assignments a JOIN drivers d ON d.id = a.driver_id
+                         JOIN vehicles v ON v.id = a.vehicle_id
+                        WHERE a.started_at < %(end)s AND coalesce(a.ended_at, 'infinity') > %(start)s)
+                   SELECT a.*, r.km_min, r.km_max, r.readings, e.amount, e.liters, e.receipts
+                     FROM a
+                     LEFT JOIN LATERAL (
+                          SELECT min(odometer_km) AS km_min, max(odometer_km) AS km_max, count(*) AS readings
+                            FROM dashboard_readings
+                           WHERE vehicle_id = a.vehicle_id AND recorded AND odometer_km IS NOT NULL
+                             AND read_at >= a.lo AND read_at < a.hi) r ON true
+                     LEFT JOIN LATERAL (
+                          SELECT sum(amount_fcfa) AS amount,
+                                 sum(liters) FILTER (WHERE category = 'carburant') AS liters, count(*) AS receipts
+                            FROM expenses x
+                           WHERE x.vehicle_id = a.vehicle_id AND x.status = ANY(%(counted)s)
+                             AND CASE WHEN x.spent_on IS NULL OR x.spent_on = (x.created_at AT TIME ZONE %(tz)s)::date
+                                      THEN x.created_at
+                                      ELSE (x.spent_on + time '12:00') AT TIME ZONE %(tz)s END
+                                 >= a.lo
+                             AND CASE WHEN x.spent_on IS NULL OR x.spent_on = (x.created_at AT TIME ZONE %(tz)s)::date
+                                      THEN x.created_at
+                                      ELSE (x.spent_on + time '12:00') AT TIME ZONE %(tz)s END
+                                 < a.hi) e ON true
+                    ORDER BY a.vehicle_label, a.started_at""",
+                {"start": start, "end": end, "tz": tz, "counted": list(COUNTED_EXPENSES)}).fetchall()
+
+    def badge_sessions(self, tenant_id: UUID, start: datetime, end: datetime) -> list[dict]:
+        """Prises de poste par badge Wialon qui touchent [start, end[."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """SELECT b.*, d.full_name AS driver_name, v.label AS vehicle_label FROM driver_badge_sessions b
+                   JOIN drivers d ON d.id = b.driver_id JOIN vehicles v ON v.id = b.vehicle_id
+                   WHERE b.started_at < %s AND coalesce(b.ended_at, 'infinity') > %s
+                   ORDER BY b.started_at DESC""", (end, start)).fetchall()
+
+    def open_assignments(self, tenant_id: UUID) -> list[dict]:
+        """Affectations en cours : qui conduit quoi aujourd'hui, et depuis quand."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """SELECT a.*, d.full_name AS driver_name, v.label AS vehicle_label FROM driver_assignments a
+                   JOIN drivers d ON d.id = a.driver_id JOIN vehicles v ON v.id = a.vehicle_id
+                   WHERE a.ended_at IS NULL ORDER BY v.label, a.started_at""").fetchall()
+
+    def add_assignment_period(self, tenant_id: UUID, driver_id: UUID, vehicle_id: UUID, start: datetime,
+                              end: datetime, actor: str) -> str | None:
+        """Période passée ajoutée après coup. Renvoie None, ou la raison du refus : « chevauchement » si le
+        chauffeur avait déjà un véhicule sur une partie de la période, « inconnu » sinon."""
+        with self._tx(tenant_id) as c:
+            # Verrou sur le chauffeur : deux ajouts simultanés ne peuvent pas se chevaucher.
+            if c.execute("SELECT 1 FROM drivers WHERE id = %s FOR UPDATE", (driver_id,)).fetchone() is None:
+                return "inconnu"
+            if c.execute("SELECT 1 FROM vehicles WHERE id = %s", (vehicle_id,)).fetchone() is None:
+                return "inconnu"
+            if c.execute("""SELECT 1 FROM driver_assignments WHERE driver_id = %s AND started_at < %s
+                              AND coalesce(ended_at, 'infinity') > %s""", (driver_id, end, start)).fetchone():
+                return "chevauchement"
+            c.execute("""INSERT INTO driver_assignments (tenant_id, driver_id, vehicle_id, started_at, ended_at,
+                                                         source, actor, ended_by)
+                         VALUES (%s, %s, %s, %s, %s, 'periode', %s, %s)""",
+                      (tenant_id, driver_id, vehicle_id, start, end, actor, actor))
+        return None
+
+    def delete_assignment_period(self, tenant_id: UUID, assignment_id: UUID) -> dict | None:
+        """Retire une période ajoutée après coup (les autres périodes sont l'historique réel : on ne les
+        efface pas). Renvoie la période retirée, ou None."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""DELETE FROM driver_assignments WHERE id = %s AND source = 'periode'
+                                RETURNING *""", (assignment_id,)).fetchone()
 
 
 __all__ = ["EspaceStore", "COUNTED_EXPENSES"]

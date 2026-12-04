@@ -551,4 +551,26 @@ def initials(name: str) -> str:
 # Thème clair uniquement (même si le système est en mode sombre), pour l'espace client et l'administration.
 _DARK_START = CSS.index("@media (prefers-color-scheme:dark){:root{")
 _DARK_END = CSS.index("color-scheme:dark}}", _DARK_START) + len("color-scheme:dark}}")
-LIGHT_CSS = CSS[:_DARK_START] + CSS[_DARK_END:] + "thead th{background:#f0f5f7}"
+# Affectations (chronologie par véhicule) et utilisation (taux en barre).
+PLANNING_CSS = """
+.gantt{display:grid;gap:6px;padding:4px 0 2px}
+.gantt .row{display:grid;grid-template-columns:minmax(120px,190px) 1fr;gap:12px;align-items:center}
+.gantt .row>b{font-size:12.5px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gantt .lane{position:relative;height:26px;background:var(--surface-2);border:1px solid var(--line);border-radius:4px;overflow:hidden}
+.gantt .lane .seg{position:absolute;top:2px;bottom:2px;border-radius:3px;font-size:11.5px;font-weight:500;line-height:20px;
+ padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff;text-decoration:none;min-width:3px}
+.gantt .lane .seg:hover{filter:brightness(1.08);text-decoration:none}
+.gantt .lane .seg.garage{background:repeating-linear-gradient(135deg,#fdf1f0 0 6px,#f6d9d5 6px 12px);color:var(--critical);border:1px solid #f3d3cf}
+.gantt .lane .seg.badge{top:auto;bottom:1px;height:4px;padding:0;border-radius:2px;background:#0b2545;opacity:.85;z-index:2}
+.badge-key{display:inline-block;width:18px;height:4px;border-radius:2px;background:#0b2545;vertical-align:middle;margin-right:4px}
+.gantt .lane .future{position:absolute;top:0;bottom:0;right:0;background:repeating-linear-gradient(135deg,transparent 0 5px,#e9edf2 5px 6px)}
+.gantt .scale{display:grid;grid-template-columns:minmax(120px,190px) 1fr;gap:12px;font-size:11px;color:var(--muted)}
+.gantt .scale div{display:flex;justify-content:space-between}
+.c0{background:#1d4f91}.c1{background:#d4922a}.c2{background:#4a7fc1}.c3{background:#123c6e}.c4{background:#a86d12}.c5{background:#6b8db5}
+.rate{display:flex;align-items:center;gap:8px;min-width:150px}.rate .meter{flex:1;height:8px}.rate b{font-variant-numeric:tabular-nums;min-width:40px;text-align:right}
+.muted{color:var(--muted)}
+section.panel>form.filters{margin-top:14px}
+@media (max-width:600px){.gantt .row,.gantt .scale{grid-template-columns:92px 1fr;gap:8px}.gantt .row>b{font-size:11.5px}}
+@media (min-width:900px){.kpis:has(>.kpi:nth-child(8):last-child){grid-template-columns:repeat(4,1fr)}}
+"""
+LIGHT_CSS = CSS[:_DARK_START] + CSS[_DARK_END:] + "thead th{background:#f0f5f7}" + PLANNING_CSS
