@@ -27,6 +27,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from . import admin_conso, ui
 from .admin_store import VEHICLE_FIELDS, AdminStore
+from .invitations import invite_view, unusable_password_hash
 from .espace import admin_session, client_summary
 from .maintenance import maintenance_due, maintenance_next_text
 from .runtime import ENV, Runtime
@@ -52,7 +53,9 @@ MESSAGES = {
     "import": "Import Wialon terminé.",
     "entretien": "Entretien enregistré.",
     "entretien_supprime": "Entretien supprimé.",
-    "acces": "Accès créé : transmettez l'adresse, l'e-mail et le mot de passe provisoire à la personne.",
+    "acces": "Accès créé : envoyez-lui le lien d'invitation ci-dessous (WhatsApp ou e-mail).",
+    "invitation": "Nouveau lien d'invitation créé : l'ancien ne marche plus. Envoyez-le à la personne.",
+    "invitation_en_cours": "Invitation en cours : renvoyez ce message à la personne.",
     "acces_modifie": "Accès mis à jour.",
 }
 ERRORS = {
@@ -72,7 +75,7 @@ ERRORS = {
     "chauffeur_inactif": "Réactivez d'abord ce chauffeur : un lien d'activation ne fonctionne que pour un chauffeur actif.",
     "chauffeur_existe": "Un chauffeur actif porte déjà ce nom.",
     "formulaire": "Formulaire expiré : rechargez la page et recommencez.",
-    "acces": "Accès incomplet : nom, e-mail valide et mot de passe provisoire de 12 caractères au moins.",
+    "acces": "Accès incomplet : nom et e-mail valide.",
     "acces_existe": "Un accès existe déjà pour cet e-mail chez ce client.",
 }
 MAX_TRACKED_FAILURES = 10_000
@@ -246,22 +249,23 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <button class="btn">Ajouter</button></form></section>
 
 <section class="panel" id="acces"><div class="panel-head"><h2>Accès au tableau de bord</h2></div>
-<p class="note">Adresse à transmettre au client : <code>{{ espace_url }}</code>. La personne choisit son mot de passe
-personnel à la première connexion. « Gestion » permet aussi de valider ou rejeter les reçus à vérifier.</p>
-{% if users %}<div class="tablewrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Dernière connexion</th><th>Actif</th><th>Nouveau mot de passe provisoire</th><th></th></tr></thead><tbody>
+<p class="note">Saisissez le nom, l'e-mail et le rôle, puis cliquez « Inviter » : vous obtenez un message prêt à envoyer par WhatsApp. La personne y choisit son mot de passe (lien valable 7 jours) puis active ses alertes Telegram. Adresse de connexion ensuite : <code>{{ espace_url }}</code>. « Gestion » permet aussi de valider ou rejeter les reçus à vérifier.</p>
+{% if invite %}<div class="callout" id="invitation"><b>Invitation de {{ invite_user.full_name }}</b>
+{% if invite.expired %}<p>Ce lien a expiré : créez-en un nouveau.</p>{% else %}<pre class="note" style="white-space:pre-wrap">{{ invite.text }}</pre>
+<p><a class="btn primary" href="{{ invite.whatsapp }}" target="_blank" rel="noopener">Envoyer par WhatsApp</a></p>{% endif %}</div>{% endif %}
+{% if users %}<div class="tablewrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Dernière connexion</th><th>Actif</th><th></th></tr></thead><tbody>
 {% for u in users %}{% set f = 'u-' ~ u.id %}<tr>
 <td>{{ u.full_name }}</td><td>{{ u.email }}</td>
 <td><select form="{{ f }}" name="role">{% for k, l in roles %}<option value="{{ k }}" {{ 'selected' if u.role == k }}>{{ l }}</option>{% endfor %}</select></td>
-<td>{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') if u.last_login_at else 'jamais' }}{% if u.must_change_password %} <span class="chip warning">provisoire</span>{% endif %}</td>
+<td>{% if u.invite_code %}<span class="chip warning">invitation envoyée</span>{% else %}{{ u.last_login_at.strftime('%d/%m/%Y %H:%M') if u.last_login_at else 'jamais' }}{% if u.must_change_password %} <span class="chip warning">provisoire</span>{% endif %}{% endif %}</td>
 <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if u.active }}></td>
-<td><input form="{{ f }}" name="password" type="password" autocomplete="new-password" class="m" placeholder="inchangé"></td>
-<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/acces/{{ u.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button></form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
+<td><form id="{{ f }}" method="post" action="/admin/clients/{{ t.slug }}/acces/{{ u.id }}" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
+{% if u.active %}<button class="btn" formaction="/admin/clients/{{ t.slug }}/acces/{{ u.id }}/invitation" title="Première connexion ou mot de passe oublié">{{ "Voir l’invitation" if u.invite_code else "Nouveau lien d’accès" }}</button>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>{% endif %}
 <form method="post" action="/admin/clients/{{ t.slug }}/acces" class="fgrid"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nom<input name="full_name" required placeholder="Awa Koné"></label>
 <label>E-mail<input name="email" type="email" required></label>
 <label>Rôle<select name="role">{% for k, l in roles %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
-<label>Mot de passe provisoire (12 caractères au moins)<input name="password" type="password" autocomplete="new-password" minlength="12" required></label>
-<button class="btn">Créer l'accès</button></form></section>{% endblock %}"""
+<button class="btn primary">Inviter</button></form></section>{% endblock %}"""
 
 ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block crumb %}Mon compte{% endblock %}{% block body %}
 <div class="pagehead"><div><h1>Mon compte</h1><p>{{ admin }} · Administrateur FALCON</p></div></div>
@@ -511,10 +515,12 @@ def build_router(deps: AdminDeps) -> APIRouter:
         return back(slug, ok="client_cree")
 
     @r.get("/clients/{slug}", response_class=HTMLResponse)
-    def client(request: Request, slug: str):
+    def client(request: Request, slug: str, invite: str = ""):
         s = require(request)
         t, row = tenant_or_404(slug)
         month = f"{datetime.now(t.tz):%Y-%m}"
+        users = st.users(t.id)
+        invite_user = next((u for u in users if str(u["id"]) == invite), None)
         prices = (t.settings.get("fuel_prices") or {})
         prices = prices.get(month, {}) if isinstance(prices.get(month), dict) else prices
         rules = t.rules
@@ -535,7 +541,8 @@ def build_router(deps: AdminDeps) -> APIRouter:
                     quota_hint=admin_conso.DEFAULT_READINGS * max(1, sum(1 for v in st.vehicle_rows(t.id) if v["active"])),
                     vehicles=st.vehicle_rows(t.id), drivers=st.driver_rows(t.id),
                     plans=[_plan_row(m, datetime.now(t.tz).date(), rules) for m in st.maintenance_rows(t.id)],
-                    users=st.users(t.id), roles=ACCESS_ROLES,
+                    users=users, roles=ACCESS_ROLES, invite_user=invite_user,
+                    invite=invite_view(invite_user, t, deps.public_url) if invite_user else None,
                     espace_url=f"{(deps.public_url or '').rstrip('/')}/espace/{slug}")
 
     @r.post("/clients/{slug}/parametres")
@@ -801,18 +808,34 @@ def build_router(deps: AdminDeps) -> APIRouter:
 
     @r.post("/clients/{slug}/acces")
     def add_access(request: Request, slug: str, csrf: str = Form(""), full_name: str = Form(""),
-                   email: str = Form(""), role: str = Form("lecture"), password: str = Form("")):
+                   email: str = Form(""), role: str = Form("lecture")):
         s = require(request)
         check_csrf(s, csrf)
         t, _ = tenant_or_404(slug)
         email = email.strip().lower()
-        if not full_name.strip() or not EMAIL.fullmatch(email) or len(password) < 12 or role not in dict(ACCESS_ROLES):
+        if not full_name.strip() or not EMAIL.fullmatch(email) or role not in dict(ACCESS_ROLES):
             return back(slug, err="acces", anchor="#acces")
-        if not st.add_user(t.id, email=email, full_name=full_name.strip(), role=role,
-                           password_hash=hash_password(password)):
+        new_id = st.invite_user(t.id, email=email, full_name=full_name.strip(), role=role,
+                                unusable_hash=unusable_password_hash())
+        if new_id is None:
             return back(slug, err="acces_existe", anchor="#acces")
-        st.audit(t.id, f"admin:{s['email']}", "acces_cree", "client_user", None, {"email": email, "role": role})
-        return back(slug, ok="acces", anchor="#acces")
+        st.audit(t.id, f"admin:{s['email']}", "acces_cree", "client_user", new_id, {"email": email, "role": role})
+        return RedirectResponse(f"/admin/clients/{slug}?ok=acces&invite={new_id}#invitation", status_code=303)
+
+    @r.post("/clients/{slug}/acces/{user_id}/invitation")
+    def access_invite(request: Request, slug: str, user_id: UUID, csrf: str = Form("")):
+        s = require(request)
+        check_csrf(s, csrf)
+        t, _ = tenant_or_404(slug)
+        target = st.get_user(t.id, user_id)
+        if target is None:
+            return back(slug, err="acces", anchor="#acces")
+        ok = "invitation_en_cours"
+        if not (target.get("invite_code") and invite_view(target, t, deps.public_url).get("expired") is False):
+            st.new_invite(t.id, user_id)
+            st.audit(t.id, f"admin:{s['email']}", "invitation", "client_user", user_id, None)
+            ok = "invitation"
+        return RedirectResponse(f"/admin/clients/{slug}?ok={ok}&invite={user_id}#invitation", status_code=303)
 
     @r.post("/clients/{slug}/acces/{user_id}")
     def update_access(request: Request, slug: str, user_id: UUID, csrf: str = Form(""),

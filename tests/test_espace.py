@@ -124,6 +124,19 @@ def connect(app, slug, email, password=PROVISOIRE, change_to=PERSO):
     return client
 
 
+def by_invite(app, slug, tid, email, app_dsn, password=PERSO):
+    """Ouvre le lien d'invitation reçu et choisit son mot de passe ; renvoie le client connecté."""
+    code = next(u for u in EspaceStore(app_dsn).users(tid) if u["email"] == email)["invite_code"]
+    client = TestClient(app)
+    page = client.get(f"/espace/{slug}/invitation/{code}")
+    assert "choisissez votre mot de passe" in page.text
+    csrf = re.search(r'name="csrf" value="([^"]+)"', page.text)[1]
+    r = client.post(f"/espace/{slug}/invitation/{code}", data={"csrf": csrf, "new": password, "confirm": password},
+                    follow_redirects=False)
+    assert r.headers["location"] == f"/espace/{slug}/bienvenue", r.headers["location"]
+    return client
+
+
 def csrf_of(client, slug):
     return re.search(r'name="csrf" value="([0-9a-f]+)"', client.get(f"/espace/{slug}").text)[1]
 
@@ -245,26 +258,46 @@ def test_acces_crees_par_ladmin(espace, pg):
     assert "https://flotte.example/espace/espace-b" in page
     csrf = re.search(r'name="csrf" value="([0-9a-f]+)"', page)[1]
     r = admin.post("/admin/clients/espace-b/acces", data={"csrf": csrf, "full_name": "Awa Koné",
-                                                          "email": "Awa@B.example", "role": "lecture",
-                                                          "password": "court"}, follow_redirects=False)
+                                                          "email": "pas-un-email", "role": "lecture"},
+                   follow_redirects=False)
     assert "err=acces" in r.headers["location"]
+    # Invitation : nom, e-mail, rôle ; un message prêt à envoyer par WhatsApp, sans mot de passe à transmettre.
     r = admin.post("/admin/clients/espace-b/acces", data={"csrf": csrf, "full_name": "Awa Koné",
-                                                          "email": "Awa@B.example", "role": "lecture",
-                                                          "password": PROVISOIRE}, follow_redirects=False)
-    assert "ok=acces" in r.headers["location"]
-    assert "awa@b.example" in admin.get("/admin/clients/espace-b").text
-    client = connect(app_espace, "espace-b", "awa@b.example")
+                                                          "email": "Awa@B.example", "role": "gestion"},
+                   follow_redirects=False)
+    assert "ok=acces&invite=" in r.headers["location"]
+    page = admin.get(r.headers["location"].split("#")[0]).text
+    awa = next(u for u in deps.store.users(ids["espace-b"]) if u["email"] == "awa@b.example")
+    assert f"https://flotte.example/espace/espace-b/invitation/{awa['invite_code']}" in page
+    assert "https://wa.me/?text=Bonjour%20Awa" in page and "invitation envoyée" in page
+    # Le mot de passe inconnu n'ouvre rien : seule l'invitation donne l'accès.
+    anon = TestClient(app_espace)
+    login_csrf = re.search(r'name="csrf" value="([^"]+)"', anon.get("/espace/espace-b/connexion").text)[1]
+    assert anon.post("/espace/espace-b/connexion", data={"email": "awa@b.example", "password": PROVISOIRE,
+                     "csrf": login_csrf}, follow_redirects=False).headers["location"].endswith("err=connexion")
+    # Mots de passe différents : refusé, le lien reste valable.
+    code = awa["invite_code"]
+    form = anon.get(f"/espace/espace-b/invitation/{code}").text
+    inv_csrf = re.search(r'name="csrf" value="([^"]+)"', form)[1]
+    r = anon.post(f"/espace/espace-b/invitation/{code}", data={"csrf": inv_csrf, "new": PERSO, "confirm": "autre-chose-12"},
+                  follow_redirects=False)
+    assert r.headers["location"].endswith("err=invitation")
+    client = by_invite(app_espace, "espace-b", ids["espace-b"], "awa@b.example", app_dsn)
+    assert "Bienvenue Awa Koné" in client.get("/espace/espace-b/bienvenue").text
     assert client.get("/espace/espace-b").status_code == 200
+    # Lien à usage unique.
+    assert "n'est plus valable" in TestClient(app_espace).get(f"/espace/espace-b/invitation/{code}").text
 
-    # Réinitialisation par l'admin : la session ouverte est fermée, nouveau mot de passe provisoire.
-    uid = next(u["id"] for u in deps.store.users(ids["espace-b"]) if u["email"] == "awa@b.example")
-    admin.post(f"/admin/clients/espace-b/acces/{uid}", data={"csrf": csrf, "role": "gestion", "active": "1",
-                                                            "password": "nouveau-provisoire"})
+    # Mot de passe oublié : nouveau lien d'accès ; la session ouverte reste jusqu'au nouveau mot de passe.
+    uid = awa["id"]
+    r = admin.post(f"/admin/clients/espace-b/acces/{uid}/invitation", data={"csrf": csrf}, follow_redirects=False)
+    assert "ok=invitation&invite=" in r.headers["location"]
+    r = admin.post(f"/admin/clients/espace-b/acces/{uid}/invitation", data={"csrf": csrf}, follow_redirects=False)
+    assert "ok=invitation_en_cours" in r.headers["location"]  # le lien en cours est remontré, pas remplacé
+    by_invite(app_espace, "espace-b", ids["espace-b"], "awa@b.example", app_dsn, password="encore-un-autre-mdp")
     assert client.get("/espace/espace-b", follow_redirects=False).headers["location"] == "/espace/espace-b/connexion"
-    connect(app_espace, "espace-b", "awa@b.example", password="nouveau-provisoire", change_to="encore-un-autre-mdp")
     # Désactivé : plus de connexion possible.
     admin.post(f"/admin/clients/espace-b/acces/{uid}", data={"csrf": csrf, "role": "gestion", "password": ""})
-    anon = TestClient(app_espace)
     csrf = re.search(r'name="csrf" value="([^"]+)"', anon.get("/espace/espace-b/connexion").text)[1]
     r = anon.post("/espace/espace-b/connexion", data={"email": "awa@b.example", "password": "encore-un-autre-mdp",
                                                      "csrf": csrf}, follow_redirects=False)
@@ -366,10 +399,13 @@ def test_equipe_et_alertes_telegram(espace, pg):
     assert "err=soi_meme" in r.headers["location"]
     # Invitation d'un collègue.
     r = g.post("/espace/espace-a/gestion/equipe", data={"csrf": csrf, "full_name": "Comptable", "role": "lecture",
-                                                      "email": "compta@a.example", "password": PROVISOIRE},
+                                                      "email": "compta@a.example"},
                follow_redirects=False)
-    assert "ok=acces" in r.headers["location"]
-    connect(app, "espace-a", "compta@a.example")
+    assert "ok=acces&invite=" in r.headers["location"]
+    assert "Envoyer par WhatsApp" in g.get(r.headers["location"].split("#")[0]).text
+    compta_client = by_invite(app, "espace-a", a, "compta@a.example", app_dsn)
+    # Page de bienvenue : son lien Telegram personnel est prêt.
+    assert re.search(r"https://t\.me/a_flotte_bot\?start=a[\w-]+", compta_client.get("/espace/espace-a/bienvenue").text)
 
     # Lien d'alertes : ouvert dans Telegram, il range le compte parmi les référents.
     r = g.post("/espace/espace-a/gestion/equipe/telegram", data={"csrf": csrf}, follow_redirects=False)

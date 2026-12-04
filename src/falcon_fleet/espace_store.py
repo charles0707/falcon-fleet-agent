@@ -30,6 +30,9 @@ EXPENSE_COLUMNS = """e.id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.
                      e.receipt_number"""
 
 
+INVITE_DAYS = 7
+
+
 class EspaceStore(PostgresStore):
 
     def set_expense_vehicle(self, tenant_id: UUID, expense_id: UUID, vehicle_id: UUID) -> bool:
@@ -78,6 +81,44 @@ class EspaceStore(PostgresStore):
                 """INSERT INTO client_users (tenant_id, email, full_name, role, password_hash)
                    VALUES (%s, %s, %s, %s, %s) ON CONFLICT (tenant_id, email) DO NOTHING RETURNING id""",
                 (tenant_id, email.strip().lower(), full_name, role, password_hash)).fetchone() is not None
+
+    # -- invitations ------------------------------------------------------------------------------
+
+    def invite_user(self, tenant_id: UUID, *, email: str, full_name: str, role: str,
+                    unusable_hash: str) -> UUID | None:
+        """Crée un accès sans mot de passe utilisable et son lien d'invitation. None si l'e-mail existe déjà."""
+        with self._tx(tenant_id) as c:
+            row = c.execute(
+                """INSERT INTO client_users (tenant_id, email, full_name, role, password_hash)
+                   VALUES (%s, %s, %s, %s, %s) ON CONFLICT (tenant_id, email) DO NOTHING RETURNING id""",
+                (tenant_id, email.strip().lower(), full_name, role, unusable_hash)).fetchone()
+        if row is None:
+            return None
+        self.new_invite(tenant_id, row["id"])
+        return row["id"]
+
+    def new_invite(self, tenant_id: UUID, user_id: UUID, days: int = INVITE_DAYS) -> str | None:
+        """Nouveau lien d'invitation (première connexion ou mot de passe oublié). L'ancien lien ne marche plus."""
+        code = secrets.token_urlsafe(24)
+        with self._tx(tenant_id) as c:
+            row = c.execute("""UPDATE client_users SET invite_code = %s,
+                                   invite_expires_at = now() + make_interval(days => %s)
+                               WHERE id = %s AND active RETURNING id""", (code, days, user_id)).fetchone()
+        return code if row else None
+
+    def find_invite(self, tenant_id: UUID, code: str) -> dict | None:
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT * FROM client_users WHERE invite_code = %s AND active
+                                AND invite_expires_at > now()""", (code,)).fetchone()
+
+    def accept_invite(self, tenant_id: UUID, code: str, password_hash: str) -> dict | None:
+        """Mot de passe choisi : le lien est consommé. Renvoie le compte, ou None si le lien n'est plus valable."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """UPDATE client_users SET password_hash = %s, must_change_password = false, invite_code = NULL,
+                       invite_expires_at = NULL, last_login_at = now()
+                   WHERE invite_code = %s AND active AND invite_expires_at > now() RETURNING *""",
+                (password_hash, code)).fetchone()
 
     def update_user(self, tenant_id: UUID, user_id: UUID, *, role: str, active: bool) -> None:
         """Rôle et activation d'un accès. Les alertes Telegram suivent : un accès désactivé ne les reçoit

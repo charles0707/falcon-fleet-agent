@@ -203,7 +203,7 @@ def main(argv: list[str] | None = None) -> None:
             espace = EspaceDeps(store=EspaceStore(config.database_url()), vault=runtime.vault,
                                 notify=lambda t, chat_id, text: _notify(runtime, t, chat_id, text),
                                 files_root=None if config.files_backend() == "postgres" else str(config.files_root()),
-                                telemetry=runtime.telemetry)
+                                telemetry=runtime.telemetry, public_url=config.public_url())
         else:
             logging.warning("SECRETS_KEY absente : espaces d'administration et client désactivés")
         app = create_app(store, lambda tenant: _agent(runtime, tenant, extractor),
