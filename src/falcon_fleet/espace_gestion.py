@@ -20,6 +20,7 @@ from fastapi.responses import RedirectResponse
 from .dashboard import INCIDENT_LABELS
 from .deadlines import DOC_LABELS, document_status
 from .maintenance import maintenance_due, maintenance_next_text
+from .invitations import invite_view, unusable_password_hash
 from .vault import hash_password
 
 log = logging.getLogger("falcon_fleet")
@@ -41,7 +42,9 @@ MESSAGES = {
     "avance": "Avance enregistrée.",
     "avance_prevenu": "Avance enregistrée : le chauffeur doit confirmer la réception sur Telegram.",
     "incident": "Incident clos.",
-    "acces": "Accès créé : transmettez l'adresse, l'e-mail et le mot de passe provisoire à la personne.",
+    "acces": "Accès créé : envoyez-lui le lien d'invitation ci-dessous (WhatsApp ou e-mail).",
+    "invitation_en_cours": "Invitation en cours : renvoyez ce message à la personne.",
+    "invitation": "Nouveau lien d'invitation créé : l'ancien ne marche plus. Envoyez-le à la personne.",
     "acces_modifie": "Accès mis à jour.",
     "telegram": "Lien créé : ouvrez-le sur le téléphone qui doit recevoir les alertes.",
     "telegram_arret": "Vous ne recevez plus les alertes sur Telegram.",
@@ -52,7 +55,7 @@ ERRORS = {
     "entretien": "Indiquez l'opération et au moins un intervalle (km ou mois).",
     "chauffeur_existe": "Un chauffeur actif porte déjà ce nom.",
     "chauffeur_inactif": "Réactivez d'abord ce chauffeur.",
-    "acces": f"Accès incomplet : nom, e-mail valide et mot de passe provisoire de {MIN_PASSWORD} caractères au moins.",
+    "acces": "Accès incomplet : nom et e-mail valide.",
     "acces_existe": "Un accès existe déjà pour cet e-mail.",
     "soi_meme": "Vous ne pouvez pas retirer votre propre rôle Gestion ni désactiver votre propre accès.",
     "bot": "Le bot Telegram de votre flotte n'est pas encore configuré : contactez FALCON.",
@@ -169,20 +172,24 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 {% elif my_link %}<p>Ouvrez ce lien sur votre téléphone (Telegram installé) : <a href="{{ my_link }}" rel="noopener">{{ my_link }}</a></p>
 {% else %}<p>Un clic, puis ouvrez le lien sur votre téléphone : aucun identifiant à recopier.</p>
 <form method="post" action="{{ base }}/gestion/equipe/telegram"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn primary">Créer mon lien</button></form>{% endif %}</div>{% endif %}
-<div class="tablewrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Alertes Telegram</th><th>Dernière connexion</th><th>Actif</th><th>Mot de passe provisoire</th><th></th></tr></thead><tbody>
+{% if invite %}<div class="callout" id="invitation"><b>Invitation de {{ invite_user.full_name }}</b>
+{% if invite.expired %}<p>Ce lien a expiré : créez-en un nouveau.</p>{% else %}<p>Envoyez ce message à la personne. Elle choisira son mot de passe et activera ses alertes Telegram au même endroit.</p>
+<pre class="note" style="white-space:pre-wrap">{{ invite.text }}</pre>
+<p><a class="btn primary" href="{{ invite.whatsapp }}" target="_blank" rel="noopener">Envoyer par WhatsApp</a></p>{% endif %}</div>{% endif %}
+<div class="tablewrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Alertes Telegram</th><th>Dernière connexion</th><th>Actif</th><th></th></tr></thead><tbody>
 {% for u in users %}{% set f = 'u-' ~ u.id %}<tr><td>{{ u.full_name }}</td><td>{{ u.email }}</td>
 <td><select form="{{ f }}" name="role" aria-label="Rôle">{% for k, l in roles.items() %}<option value="{{ k }}" {{ 'selected' if u.role == k }}>{{ l }}</option>{% endfor %}</select></td>
 <td>{% if u.telegram_chat_id %}<span class="chip good">oui</span>{% elif u.telegram_link_code and bot %}<span class="chip warning">lien envoyé</span><br><code>https://t.me/{{ bot }}?start={{ u.telegram_link_code }}</code>{% else %}<span class="chip muted">non</span>{% endif %}</td>
-<td>{{ u.last_login_at.strftime('%d/%m/%Y') if u.last_login_at else 'jamais' }}</td>
+<td>{% if u.invite_code %}<span class="chip warning">invitation envoyée</span>{% else %}{{ u.last_login_at.strftime('%d/%m/%Y') if u.last_login_at else 'jamais' }}{% endif %}</td>
 <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if u.active }} aria-label="Actif"></td>
-<td><input form="{{ f }}" name="password" type="password" autocomplete="new-password" placeholder="inchangé" class="km" aria-label="Nouveau mot de passe provisoire"></td>
 <td><form id="{{ f }}" method="post" action="{{ base }}/gestion/equipe/{{ u.id }}" class="btns"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
-{% if u.active and not u.telegram_chat_id and u.id != user.id %}<button class="btn" formaction="{{ base }}/gestion/equipe/{{ u.id }}/telegram">Lien d'alertes</button>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
+{% if u.active and not u.telegram_chat_id and u.id != user.id %}<button class="btn" formaction="{{ base }}/gestion/equipe/{{ u.id }}/telegram">Lien d'alertes</button>{% endif %}
+{% if u.active and u.id != user.id %}<button class="btn" formaction="{{ base }}/gestion/equipe/{{ u.id }}/invitation" title="Première connexion ou mot de passe oublié">{{ "Voir l’invitation" if u.invite_code else "Nouveau lien d’accès" }}</button>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
 <form method="post" action="{{ base }}/gestion/equipe" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nom<input name="full_name" required></label><label>E-mail<input name="email" type="email" required></label>
 <label>Rôle<select name="role">{% for k, l in roles.items() %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
-<label>Mot de passe provisoire<input name="password" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
-<button class="btn primary">Donner l'accès</button></form>
+<button class="btn primary">Inviter</button></form>
+<p class="note">La personne reçoit un lien (valable 7 jours) pour choisir elle-même son mot de passe. Mot de passe oublié : « Nouveau lien d’accès ».</p>
 <p class="note">Consultation : voit le tableau de bord ; sur Telegram, reçoit les alertes importantes (documents à moins de 7 jours ou expirés). Gestion : tient la flotte ici et reçoit toutes les alertes et les reçus à vérifier.</p></section>{% endif %}
 {% endblock %}"""
 
@@ -255,7 +262,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
 
     @r.get("/gestion/{section}")
     def gestion(request: Request, slug: str, section: str, vehicule: str = "", type: str = "", chauffeur: str = "",
-                lien: str = ""):
+                lien: str = "", invite: str = ""):
         if section not in SECTIONS:
             raise HTTPException(status_code=404)
         t, user = manager(request, slug)
@@ -283,8 +290,11 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
                               due.status.value, "muted")})
         my_link = f"https://t.me/{bot}?start={user['telegram_link_code']}" if (
             bot and user.get("telegram_link_code") and lien == "moi") else None
+        users = st.users(t.id)
+        invite_user = next((u for u in users if str(u["id"]) == invite), None) if section == "equipe" else None
         return h.page("gestion", request, t, user, page="gestion", section=section, sections=SECTIONS, mois="", today=today, vehicles=vehicles,
-                      documents=docs, plans=plans, drivers=st.driver_rows(t.id), users=st.users(t.id), bot=bot,
+                      invite_user=invite_user, invite=invite_view(invite_user, t, h.public_url) if invite_user else None,
+                      documents=docs, plans=plans, drivers=st.driver_rows(t.id), users=users, bot=bot,
                       incidents=st.open_incidents(t.id), vehicle_labels={v["id"]: v["label"] for v in vehicles},
                       incident_labels=INCIDENT_LABELS, doc_types=DOC_TYPES, methods=METHODS, num=_fmt,
                       pre_vehicle=vehicule, pre_type=type, pre_driver=chauffeur, my_link=my_link)
@@ -446,13 +456,27 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         f = await form_of(request)
         t, user = manager(request, slug, f.get("csrf", ""))
         email = (f.get("email") or "").strip().lower()
-        name, role, password = (f.get("full_name") or "").strip(), f.get("role"), f.get("password") or ""
-        if not name or not EMAIL.fullmatch(email) or len(password) < MIN_PASSWORD or role not in h.roles:
+        name, role = (f.get("full_name") or "").strip(), f.get("role")
+        if not name or not EMAIL.fullmatch(email) or role not in h.roles:
             return back(slug, "equipe", err="acces")
-        if not st.add_user(t.id, email=email, full_name=name, role=role, password_hash=hash_password(password)):
+        new_id = st.invite_user(t.id, email=email, full_name=name, role=role, unusable_hash=unusable_password_hash())
+        if new_id is None:
             return back(slug, "equipe", err="acces_existe")
-        st.audit(t.id, user["actor"], "acces_cree", "client_user", None, {"email": email, "role": role})
-        return back(slug, "equipe", ok="acces")
+        st.audit(t.id, user["actor"], "acces_cree", "client_user", new_id, {"email": email, "role": role})
+        return back(slug, "equipe", ok="acces", extra=f"&invite={new_id}#invitation")
+
+    @r.post("/gestion/equipe/{user_id}/invitation")
+    async def user_invite(request: Request, slug: str, user_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        target = st.get_user(t.id, user_id)
+        if target is None or user_id == user["id"]:
+            return back(slug, "equipe", err="acces")
+        if target.get("invite_code") and invite_view(target, t, h.public_url).get("expired") is False:
+            return back(slug, "equipe", ok="invitation_en_cours", extra=f"&invite={user_id}#invitation")
+        st.new_invite(t.id, user_id)
+        st.audit(t.id, user["actor"], "invitation", "client_user", user_id, None)
+        return back(slug, "equipe", ok="invitation", extra=f"&invite={user_id}#invitation")
 
     @r.post("/gestion/equipe/telegram")
     async def my_telegram(request: Request, slug: str):

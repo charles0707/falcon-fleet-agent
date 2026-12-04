@@ -54,6 +54,7 @@ ERRORS = {
     "formulaire": "Formulaire expiré : rechargez la page et recommencez.",
     "mot_de_passe": f"Mot de passe actuel incorrect, ou nouveau mot de passe trop court ({MIN_PASSWORD} caractères au moins).",
     "provisoire": "Choisissez votre mot de passe personnel avant de continuer.",
+    "invitation": f"Les deux mots de passe doivent être identiques et faire {MIN_PASSWORD} caractères au moins.",
     "deja_traite": "Ce reçu a déjà été traité : rien n'a été changé.",
 }
 
@@ -73,6 +74,8 @@ class EspaceDeps:
     # Client Wialon du client (carte en direct) ; None : carte sans positions.
     telemetry: Callable[[object], object] | None = None
     map_cache: dict = field(default_factory=dict)
+    # Adresse publique du service : liens d'invitation.
+    public_url: str | None = None
 
 
 # -- gabarits -----------------------------------------------------------------------------------------
@@ -116,8 +119,30 @@ LOGIN = """{% extends "base" %}{% block title %}Connexion{% endblock %}{% block 
 <label>E-mail<input name="email" type="email" autocomplete="username" required></label>
 <label>Mot de passe<input name="password" type="password" autocomplete="current-password" required></label>
 <button class="big">Se connecter</button></form>
-<p class="note">Accès fourni par votre administrateur ou par FALCON. Mot de passe oublié : contactez-le.</p></section>
+<p class="note">Accès fourni par votre administrateur ou par FALCON. Mot de passe oublié : demandez-lui un nouveau lien d'invitation.</p></section>
 <p class="note powered">Falcon Fleet · gestion de flotte</p>{% endblock %}"""
+
+INVITE = """{% extends "base" %}{% block title %}Invitation{% endblock %}{% block single %}
+<section class="panel narrow"><div class="login-head"><img class="logo-full" src="/marque/logo.png" alt="FALCON Control Systems" width="160" height="45"><h1>{{ t.name }}</h1>
+{% if invited %}<p class="m">Bonjour {{ invited.full_name }}, choisissez votre mot de passe pour ouvrir le tableau de bord de la flotte.</p></div>
+<form method="post" action="{{ base }}/invitation/{{ code }}" class="stack"><input type="hidden" name="csrf" value="{{ invite_csrf }}">
+<label>E-mail (votre identifiant)<input value="{{ invited.email }}" autocomplete="username" readonly></label>
+<label>Mot de passe ({{ min_password }} caractères au moins)<input name="new" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
+<label>Confirmation<input name="confirm" type="password" autocomplete="new-password" minlength="{{ min_password }}" required></label>
+<button class="big">Ouvrir mon accès</button></form>
+{% else %}<p class="m">Ce lien d'invitation n'est plus valable : il a déjà servi ou il a expiré (7 jours).</p></div>
+<p>Demandez un nouveau lien à la personne qui vous a invité, ou <a href="{{ base }}/connexion">connectez-vous</a> si vous avez déjà choisi votre mot de passe.</p>{% endif %}</section>
+<p class="note powered">Falcon Fleet · gestion de flotte</p>{% endblock %}"""
+
+WELCOME = """{% extends "base" %}{% block title %}Bienvenue{% endblock %}{% block crumb %}Bienvenue{% endblock %}{% block body %}
+<div class="pagehead"><div><h1>Bienvenue {{ user.full_name }}</h1><p>Votre accès est prêt · rôle {{ roles[user.role] }}</p></div></div>
+<section class="panel narrow"><div class="panel-head"><h2>Dernière étape : les alertes sur votre téléphone</h2></div>
+{% if user.telegram_chat_id %}<p>Vous recevez déjà les alertes sur Telegram.</p>
+{% elif tg_link %}<p>Ouvrez ce lien sur votre téléphone (application Telegram installée), puis appuyez sur « Démarrer » :</p>
+<p><a class="btn primary" href="{{ tg_link }}" rel="noopener">Recevoir les alertes sur Telegram</a></p><p class="note"><code>{{ tg_link }}</code></p>
+<p class="note">{% if user.role == 'gestion' %}Vous recevrez toutes les alertes de la flotte et les reçus à vérifier.{% else %}Vous recevrez les alertes importantes (documents à moins de 7 jours ou expirés).{% endif %}</p>
+{% else %}<p>Les alertes Telegram ne sont pas encore configurées pour votre entreprise.</p>{% endif %}
+<p><a class="btn" href="{{ base }}">Ouvrir le tableau de bord</a></p></section>{% endblock %}"""
 
 ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% block crumb %}Mon compte{% endblock %}{% block body %}
 <div class="pagehead"><div><h1>Mon compte</h1><p>Profil, sécurité et alertes</p></div></div>
@@ -335,6 +360,7 @@ EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %
 <p class="note">Un reçu « à vérifier » ou « rejeté » n'est pas compté dans les totaux.</p></section>{% endblock %}"""
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "account": ACCOUNT, "home": HOME,
+                                             "invite": INVITE, "welcome": WELCOME,
                                              "expenses": EXPENSES, "period": PERIOD, "gestion": espace_gestion.GESTION,
                                              "carte": espace_carte.CARTE, "dossier": espace_dossier.DOSSIER}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
@@ -459,6 +485,43 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         resp = RedirectResponse(target, status_code=303)
         set_session(resp, t, user)
         return resp
+
+    # -- invitation : la personne choisit son mot de passe depuis le lien reçu ----------------------------
+
+    @r.get("/invitation/{code}", response_class=HTMLResponse)
+    def invite_form(request: Request, slug: str, code: str):
+        t = tenant_or_404(slug)
+        invited = st.find_invite(t.id, code)
+        return page("invite", request, t, None, invited=invited, code=code,
+                    invite_csrf=deps.vault.sign({"invite": code, "espace": slug}, 3600))
+
+    @r.post("/invitation/{code}")
+    def accept_invite(request: Request, slug: str, code: str, csrf: str = Form(""), new: str = Form(""),
+                      confirm: str = Form("")):
+        t = tenant_or_404(slug)
+        signed = deps.vault.unsign(csrf) or {}
+        if signed.get("invite") != code or signed.get("espace") != slug:
+            return RedirectResponse(f"/espace/{slug}/invitation/{code}?err=formulaire", status_code=303)
+        if len(new) < MIN_PASSWORD or new != confirm:
+            return RedirectResponse(f"/espace/{slug}/invitation/{code}?err=invitation", status_code=303)
+        user = st.accept_invite(t.id, code, hash_password(new))
+        if user is None:
+            return RedirectResponse(f"/espace/{slug}/invitation/{code}", status_code=303)
+        st.audit(t.id, f"client:{user['email']}", "invitation_acceptee", "client_user", user["id"], None)
+        resp = RedirectResponse(f"/espace/{slug}/bienvenue", status_code=303)
+        set_session(resp, t, user)
+        return resp
+
+    @r.get("/bienvenue", response_class=HTMLResponse)
+    def welcome(request: Request, slug: str):
+        t = tenant_or_404(slug)
+        user = require(request, t)
+        bot = (st.tenant_active(slug) or {}).get("telegram_bot_username")
+        tg_link = None
+        if bot and not user["falcon"] and not user.get("telegram_chat_id"):
+            code = user.get("telegram_link_code") or st.new_telegram_code(t.id, user["id"])
+            tg_link = f"https://t.me/{bot}?start={code}"
+        return page("welcome", request, t, user, page="compte", mois="", tg_link=tg_link)
 
     @r.post("/deconnexion")
     def logout(request: Request, slug: str, csrf: str = Form("")):
@@ -659,7 +722,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         return RedirectResponse(back + f"ok={status}", status_code=303)
 
     espace_gestion.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
-                                                 check_csrf=check_csrf, page=page, notify=deps.notify, roles=ROLES))
+                                                 check_csrf=check_csrf, page=page, notify=deps.notify, roles=ROLES,
+                                                 public_url=deps.public_url))
     espace_dossier.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                  check_csrf=check_csrf, page=page, serve=serve, save=save_file))
     changement_vehicule.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
