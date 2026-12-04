@@ -393,16 +393,22 @@ class PostgresStore:
 
     # -- sinistres (accidents) ---------------------------------------------------------------------
 
-    def open_claim(self, tenant_id, incident_id, i: Incident) -> UUID | None:
-        """Dossier sinistre d'un accident signalé : les questions au chauffeur commencent par le tiers."""
+    def open_claim(self, tenant_id, incident_id, i: Incident, created_by: str = "chauffeur") -> UUID | None:
+        """Dossier sinistre d'un accident signalé : les questions commencent par le tiers."""
         with self._tx(tenant_id) as c:
             row = c.execute(
                 """INSERT INTO claims (tenant_id, incident_id, vehicle_id, driver_id, occurred_at, description,
                                        driver_step, created_by)
-                   VALUES (%s, %s, %s, %s, coalesce(%s, now()), %s, 'tiers', 'chauffeur')
+                   VALUES (%s, %s, %s, %s, coalesce(%s, now()), %s, 'tiers', %s)
                    ON CONFLICT (incident_id) DO NOTHING RETURNING id""",
-                (tenant_id, incident_id, i.vehicle_id, i.driver_id, i.occurred_at, i.description)).fetchone()
+                (tenant_id, incident_id, i.vehicle_id, i.driver_id, i.occurred_at, i.description,
+                 created_by)).fetchone()
             return row["id"] if row else None
+
+    def claim_brief(self, tenant_id, claim_id) -> dict | None:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT id, vehicle_id, driver_step, status FROM claims WHERE id = %s",
+                             (claim_id,)).fetchone()
 
     def driver_open_claim(self, tenant_id, driver_id, since) -> dict | None:
         """Dernier dossier ouvert par ce chauffeur depuis « since » (questions et photos en cours)."""
@@ -1031,14 +1037,17 @@ class MemoryStore:
         self.incidents.append((tenant_id, iid, incident))
         return iid
 
-    def open_claim(self, tenant_id, incident_id, i):
+    def claim_brief(self, tenant_id, claim_id):
+        return next((dict(c) for c in self.claims if c["id"] == claim_id), None)
+
+    def open_claim(self, tenant_id, incident_id, i, created_by="chauffeur"):
         if any(c["incident_id"] == incident_id for c in self.claims):
             return None
         claim = {"id": uuid.uuid4(), "tenant_id": tenant_id, "incident_id": incident_id, "vehicle_id": i.vehicle_id,
                  "driver_id": i.driver_id, "occurred_at": i.occurred_at or datetime.now(timezone.utc),
                  "description": i.description, "location": None, "third_party": None, "injuries": None,
                  "report": None, "liability": "a_determiner", "status": "ouvert", "driver_step": "tiers",
-                 "created_by": "chauffeur", "created_at": datetime.now(timezone.utc)}
+                 "created_by": created_by, "created_at": datetime.now(timezone.utc)}
         self.claims.append(claim)
         return claim["id"]
 

@@ -67,14 +67,18 @@ REFERENT_HELP = (
     "Utilisez les boutons en bas de l'écran :\n"
     "• « Donner une avance » : enregistrer en quelques appuis une avance carburant remise à un chauffeur ;\n"
     "• « Soldes des avances » : avances reçues, justifiées et restant à justifier, par chauffeur ;\n"
-    "• « Reçus à vérifier » : les reçus en attente, avec la photo et les boutons Valider / Rejeter.\n"
+    "• « Reçus à vérifier » : les reçus en attente, avec la photo et les boutons Valider / Rejeter ;\n"
+    "• « Déclarer un accident » : à la place d'un chauffeur qui ne peut pas le faire (blessé, téléphone "
+    "cassé) ; vous répondez aux questions et envoyez les photos.\n"
     "Les alertes qui demandent une décision arrivent avec leurs boutons.\n\n"
     "Vous pouvez aussi poser vos questions sur la flotte en écrivant simplement, par exemple : "
     "« où est le DOKKER ? », « combien de carburant ce mois-ci ? », « quels documents expirent bientôt ? »."
 )
-REFERENT_MENU = [["💰 Donner une avance", "📊 Soldes des avances"], ["🧾 Reçus à vérifier", "❓ Aide"]]
+REFERENT_MENU = [["💰 Donner une avance", "📊 Soldes des avances"], ["🧾 Reçus à vérifier", "🚨 Déclarer un accident"],
+                 ["❓ Aide"]]
 DRIVER_MENU = [["📅 Mes échéances", "💰 Mon solde"], ["❓ Aide"]]
 MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "recus a verifier": "a_verifier",
+                "declarer un accident": "accident",
                 "aide": "aide", "mes echeances": "echeances", "mon solde": "solde"}
 DRIVER_BUTTONS = ("vq", "aq", "sq")   # réponses du chauffeur (changement de véhicule, avance, sinistre)
 ADVANCE_STATE_MINUTES = 15   # « Autre montant » : le montant tapé doit suivre dans ce délai
@@ -211,6 +215,8 @@ class Agent:
             return self._review(tenant, chat_id, ref, verb == "v", quiet=True)
         if kind == "ga":
             return utilisation.answer(self.store, tenant, uuid.UUID(hex=ref), verb, actor)
+        if kind == "sr":
+            return self._referent_accident(tenant, chat_id, verb, ref)
         reading_id = uuid.UUID(hex=ref)
         if kind == "cw" and verb == "v":
             return compteur_wialon.MESSAGES[compteur_wialon.validate(self.store, self.telemetry, tenant.id,
@@ -251,27 +257,114 @@ class Agent:
         if code not in sinistres.ANSWERS or not hasattr(self.store, "claim_driver_answer"):
             raise ValueError(f"Réponse inconnue : {code}")
         field, value, next_step = sinistres.ANSWERS[code]
-        claim = self.store.driver_open_claim(tenant.id, driver.id, sinistres.photo_window(datetime.now(timezone.utc)))
-        if not claim or claim["id"].hex != ref:
-            return "Ce signalement n'est plus en cours. Écrivez au référent si besoin."
-        updated = self.store.claim_driver_answer(tenant.id, claim["id"], sinistres.STEP_OF_FIELD[field], field,
+        state = self._referent_claim(tenant, chat_id)
+        if state and state["claim"] == ref:
+            # Accident déclaré par un référent à la place du chauffeur.
+            claim_id, who, veh = uuid.UUID(hex=ref), state.get("chauffeur") or "chauffeur non identifié", state["vehicule"]
+            notify = lambda text: self._notify_other_referents(tenant, chat_id, text)  # noqa: E731
+        else:
+            claim = self.store.driver_open_claim(
+                tenant.id, driver.id, sinistres.photo_window(datetime.now(timezone.utc))) if driver else None
+            if not claim or claim["id"].hex != ref:
+                return "Ce signalement n'est plus en cours. Écrivez au référent si besoin."
+            vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
+            claim_id, who, veh = claim["id"], driver.full_name, vehicle.label if vehicle else "sans véhicule"
+            notify = lambda text: self.notify_referents(tenant, text)  # noqa: E731
+        updated = self.store.claim_driver_answer(tenant.id, claim_id, sinistres.STEP_OF_FIELD[field], field,
                                                  value, next_step)
         if updated is None:
             return "Vous avez déjà répondu à cette question."
         if field == "injuries" and value:
-            vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
-            self.notify_referents(tenant, f"🚑 BLESSÉS signalés par {driver.full_name} "
-                                          f"({vehicle.label if vehicle else 'sans véhicule'}) après l'accident. "
-                                          "Appelez le chauffeur et les secours si nécessaire.")
+            notify(f"🚑 BLESSÉS dans l'accident de {who} ({veh}). Appelez le chauffeur et les secours si nécessaire.")
         if next_step == "photos":
             self.reply(tenant, chat_id, sinistres.PHOTOS_TEXT, driver)
             summary = sinistres.driver_summary(updated)
             if summary:
-                self.notify_referents(tenant, f"Accident de {driver.full_name} : {summary}. "
-                                              f"Dossier à compléter : {_claims_link(tenant, claim['id'])}")
+                notify(f"Accident de {who} ({veh}) : {summary}. Dossier à compléter : {_claims_link(tenant, claim_id)}")
         else:
-            self._claim_question(tenant, driver, chat_id, next_step, claim["id"])
+            self._claim_question(tenant, driver, chat_id, next_step, claim_id)
         return None
+
+    # -- accident déclaré par un référent (chauffeur dans l'incapacité) -----------------------------------
+
+    def _referent_claim(self, tenant, chat_id) -> dict | None:
+        if chat_id not in tenant.referent_chat_ids:
+            return None
+        state = self.store.chat_state(tenant.id, chat_id, sinistres.photo_window(datetime.now(timezone.utc)))
+        return state if state and state.get("etape") == "sinistre" else None
+
+    def _notify_other_referents(self, tenant, chat_id, text: str) -> None:
+        for other in tenant.referent_chat_ids:
+            if other != chat_id:
+                self._alert(tenant, other, text)
+
+    def _accident_start(self, tenant, chat_id) -> None:
+        if not hasattr(self.store, "open_claim"):
+            return self.reply(tenant, chat_id, "Les sinistres ne sont pas disponibles.", menu=REFERENT_MENU)
+        vehicles = self.store.list_vehicles(tenant.id)
+        if not vehicles:
+            return self.reply(tenant, chat_id, "Aucun véhicule n'est enregistré.", menu=REFERENT_MENU)
+        rows = [[(v.label, f"sr:v:{v.id.hex}") for v in vehicles[i:i + 2]] for i in range(0, len(vehicles), 2)]
+        rows.append([("Annuler", "sr:x:")])
+        self.reply(tenant, chat_id, "Déclaration d'un accident à la place du chauffeur. Quel véhicule est "
+                                    "accidenté ?", buttons=rows)
+
+    def _referent_accident(self, tenant, chat_id, verb: str, ref: str) -> str | None:
+        if verb == "x":
+            return "Déclaration annulée : rien n'a été enregistré."
+        vehicle = next((v for v in self.store.list_vehicles(tenant.id) if v.id.hex == ref), None)
+        if vehicle is None:
+            return "Ce véhicule n'est plus actif : rien n'a été enregistré."
+        driver = next((d for d in self.store.list_drivers(tenant.id) if d.vehicle_id == vehicle.id), None)
+        now = datetime.now(timezone.utc)
+        text = (f"Accident déclaré par le référent pour {driver.full_name if driver else 'le chauffeur'}, "
+                "dans l'incapacité de le signaler.")
+        incident = Incident("accident", vehicle.id, driver.id if driver else None, now, text)
+        incident_id = self.store.open_incident(tenant.id, incident)
+        claim_id = self.store.open_claim(tenant.id, incident_id, incident, created_by=f"referent:{chat_id}")
+        self.store.audit(tenant.id, f"referent:{chat_id}", "sinistre_ouvert", "claim", claim_id,
+                         {"incident": str(incident_id), "par": "referent"})
+        self.store.set_chat_state(tenant.id, chat_id, {"etape": "sinistre", "claim": claim_id.hex,
+                                                       "vehicule": vehicle.label,
+                                                       "chauffeur": driver.full_name if driver else None})
+        self.reply(tenant, chat_id, f"Dossier ouvert pour {vehicle.label}"
+                                    f"{f' ({driver.full_name})' if driver else ''}. Trois questions rapides :")
+        self._claim_question(tenant, None, chat_id, "tiers", claim_id)
+        self._notify_other_referents(tenant, chat_id, f"🚨 Accident de {vehicle.label}"
+                                     f"{f' ({driver.full_name})' if driver else ''} déclaré par un référent : "
+                                     "le chauffeur ne peut pas le signaler.")
+        return None
+
+    def _referent_claim_message(self, tenant, msg, text: str) -> bool:
+        """Photos et lieu envoyés par le référent après les questions. True si le message est pris en charge."""
+        state = self._referent_claim(tenant, msg.chat_id)
+        if not state:
+            return False
+        claim_id = uuid.UUID(hex=state["claim"])
+        claim = self.store.claim_brief(tenant.id, claim_id)
+        if claim is None:
+            self.store.set_chat_state(tenant.id, msg.chat_id, None)
+            return False
+        if msg.photo_file_id or msg.document_file_id:
+            content, path = self.messenger.download_file(msg.photo_file_id or msg.document_file_id)
+            stored, media_type = compress_image(content, media_type_for(path, msg.document_mime))
+            key = self.files.save(tenant.slug, stored, media_type)
+            vehicle_id = claim["vehicle_id"]
+            kind = "constat" if "constat" in text.lower() else "photo_sinistre"
+            self.store.add_claim_piece(tenant.id, claim_id, vehicle_id, kind=kind, title=sinistres.PIECE_KINDS[kind],
+                                       file_key=key, media_type=media_type, added_by=f"referent:{msg.chat_id}",
+                                       note=text[:300] or None)
+            self.store.set_chat_state(tenant.id, msg.chat_id, state)   # le délai repart de cette photo
+            self.reply(tenant, msg.chat_id, "Photo rangée dans le dossier de l'accident. Envoyez les autres, puis "
+                                            "écrivez le lieu de l'accident.")
+            return True
+        if claim["driver_step"] == "photos" and text and not text.startswith("/") and MENU_CHOICES.get(_fold(re.sub(r"^\W+", "", text))) is None:
+            self.store.claim_location(tenant.id, claim_id, text[:300])
+            self.store.set_chat_state(tenant.id, msg.chat_id, None)
+            self.reply(tenant, msg.chat_id, "Lieu noté. Le dossier est à compléter dans l'espace client : "
+                                            f"{_claims_link(tenant, claim_id)}", menu=REFERENT_MENU)
+            return True
+        return False
 
     def _claim_question(self, tenant, driver, chat_id, step: str, claim_id) -> None:
         text, buttons = sinistres.question(step, claim_id)
@@ -431,6 +524,10 @@ class Agent:
         choice = MENU_CHOICES.get(_fold(re.sub(r"^\W+", "", text))) if 0 < len(text) < 40 else None
         if msg.chat_id in tenant.referent_chat_ids:
             if text and self._typed_amount(tenant, msg, text):
+                return
+            if choice == "accident":
+                return self._accident_start(tenant, msg.chat_id)
+            if self._referent_claim_message(tenant, msg, text):
                 return
             if choice == "avance":
                 return self._advance_start(tenant, msg.chat_id)

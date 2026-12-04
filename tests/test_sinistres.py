@@ -79,7 +79,7 @@ def test_accident_ouvre_le_dossier_et_pose_les_questions(world):
     assert tg.answers[-1] == "Vous avez déjà répondu à cette question."
     hurt = [a for a in tg.alerts if a[0] == DRIVER_CHAT][-1][2][0][0][1]
     agent.handle_callback(tenant, press(hurt, chat=DRIVER_CHAT))
-    assert claim["injuries"] is True and any("BLESSÉS signalés par KOUAKOU BRUNO" in t for t in tg.texts(REFERENT))
+    assert claim["injuries"] is True and any("BLESSÉS dans l'accident de KOUAKOU BRUNO" in t for t in tg.texts(REFERENT))
     amiable = [a for a in tg.alerts if a[0] == DRIVER_CHAT][-1][2][0][0][1]
     assert amiable.startswith("sq:ca:")
     agent.handle_callback(tenant, press(amiable, chat=DRIVER_CHAT))
@@ -108,6 +108,39 @@ def test_question_d_un_autre_dossier_refusee(world):
     # Un référent ne peut pas répondre à la place du chauffeur.
     agent.handle_callback(tenant, press(f"sq:tn:{store.claims[0]['id'].hex}", chat=REFERENT))
     assert store.claims[0]["third_party"] is None
+
+
+def test_accident_declare_par_le_referent(world):
+    store, tenant, vehicle, driver = world
+    tenant.settings["referent_telegram_chat_ids"] = [REFERENT, 902]
+    agent, tg = buttons_agent(world)
+    agent.handle(tenant, msg(1, text="🚨 Déclarer un accident", user=REFERENT))
+    rows = tg.alerts[-1][2]
+    assert rows[0][0] == ("4868 LL 01 · DOKKER", f"sr:v:{vehicle.id.hex}") and rows[-1][0][1] == "sr:x:"
+    agent.handle_callback(tenant, press(rows[0][0][1]))
+    [claim] = store.claims
+    assert (claim["vehicle_id"], claim["driver_id"]) == (vehicle.id, driver.id)
+    assert claim["created_by"] == f"referent:{REFERENT}" and "dans l'incapacité" in claim["description"]
+    assert any("déclaré par un référent" in t for t in tg.texts(902))
+    assert not any("déclaré par un référent" in t for t in tg.texts(REFERENT))
+    # Le texte tapé avant la fin des questions ne devient pas le lieu.
+    for _ in range(3):
+        code = [a for a in tg.alerts if a[0] == REFERENT][-1][2][0][0][1]
+        assert code.startswith("sq:") and code.endswith(claim["id"].hex)
+        agent.handle_callback(tenant, press(code))
+    assert (claim["third_party"], claim["injuries"], claim["report"]) == (True, True, "amiable")
+    assert any("BLESSÉS dans l'accident de KOUAKOU BRUNO" in t for t in tg.texts(902))
+    assert tg.texts(REFERENT)[-1] == sinistres.PHOTOS_TEXT
+    agent.handle(tenant, msg(2, photo="p1", user=REFERENT))
+    [piece] = store.claim_pieces
+    assert piece["claim_id"] == claim["id"] and piece["added_by"] == f"referent:{REFERENT}"
+    agent.handle(tenant, msg(3, text="Pont HKB, sens Plateau", user=REFERENT))
+    assert claim["location"] == "Pont HKB, sens Plateau" and claim["driver_step"] is None
+    assert "Lieu noté" in tg.texts(REFERENT)[-1]
+    # Le chauffeur ne peut pas répondre aux questions de ce dossier à la place du référent, et inversement.
+    agent.handle(tenant, msg(4, text="🚨 Déclarer un accident", user=REFERENT))
+    agent.handle_callback(tenant, press("sr:x:"))
+    assert len(store.claims) == 1 and "annulée" in tg.answers[-1]
 
 
 def test_panne_n_ouvre_pas_de_dossier(world):
