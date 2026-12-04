@@ -282,7 +282,11 @@ def test_acces_crees_par_ladmin(espace, pg):
     r = anon.post(f"/espace/espace-b/invitation/{code}", data={"csrf": inv_csrf, "new": PERSO, "confirm": "autre-chose-12"},
                   follow_redirects=False)
     assert r.headers["location"].endswith("err=invitation")
-    client = by_invite(app_espace, "espace-b", ids["espace-b"], "awa@b.example", app_dsn)
+    # 7 caractères : trop court ; 8 suffisent pour un utilisateur de l'espace client.
+    r = anon.post(f"/espace/espace-b/invitation/{code}", data={"csrf": inv_csrf, "new": "Awa2026", "confirm": "Awa2026"},
+                  follow_redirects=False)
+    assert r.headers["location"].endswith("err=invitation")
+    client = by_invite(app_espace, "espace-b", ids["espace-b"], "awa@b.example", app_dsn, password="Awa2026!")
     assert "Bienvenue Awa Koné" in client.get("/espace/espace-b/bienvenue").text
     assert client.get("/espace/espace-b").status_code == 200
     # Lien à usage unique.
