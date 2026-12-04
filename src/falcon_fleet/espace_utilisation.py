@@ -62,7 +62,8 @@ UTILISATION = """{% extends "base" %}{% from "period" import bar %}{% block titl
 {% endblock %}"""
 
 GARAGE = """{% extends "base" %}{% block title %}Garage{% endblock %}{% block crumb %}Gestion de la flotte / Garage{% endblock %}{% block body %}
-<div class="pagehead"><div><h1>Garage</h1><p>Entrées et sorties des véhicules immobilisés · le tableau de bord les compte comme indisponibles</p></div></div>
+<div class="pagehead"><div><h1>Garage</h1><p>Entrées et sorties des véhicules immobilisés · le tableau de bord les compte comme indisponibles</p></div>
+<div class="months"><a class="btn" href="{{ base }}/gestion">‹ Synthèse de la gestion</a></div></div>
 {% if checks %}<section class="panel"><div class="panel-head"><h2>À confirmer</h2><span>véhicules restés à l'arrêt {{ idle_days }} jours ouvrés ou plus, d'après la balise</span></div>
 <div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>À l'arrêt depuis</th><th>Réponse</th></tr></thead><tbody>
 {% for c in checks %}<tr><td>{{ c.vehicle_label }}</td><td>{{ c.idle_since.strftime('%d/%m/%Y') }} <small class="muted">({{ c.idle_days }} jours ouvrés)</small></td>

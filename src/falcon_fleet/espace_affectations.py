@@ -71,10 +71,10 @@ AFFECTATIONS = """{% extends "base" %}{% from "period" import bar %}{% block tit
 {% else %}<p class="empty">Aucune affectation enregistrée {{ month.noun }}{{ ' pour ce filtre' if f_vehicle or f_driver }}.</p>{% endif %}</section>
 
 <section class="panel"><div class="panel-head"><h2>Aujourd'hui</h2><span>qui conduit quoi</span></div>
-{% if current %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th>Depuis</th></tr></thead><tbody>
-{% for a in current %}<tr><td><a href="{{ base }}/affectations?mois={{ month.key }}&amp;vehicule={{ a.vehicle_id }}">{{ a.vehicle_label }}</a></td>
-<td><a href="{{ base }}/affectations?mois={{ month.key }}&amp;chauffeur={{ a.driver_id }}">{{ a.driver_name }}</a></td><td>{{ a.since }}<br><small class="muted">{{ a.duration }}</small></td></tr>{% endfor %}
-{% for v in free_vehicles %}<tr><td>{{ v }}</td><td colspan="2"><span class="chip warning">sans chauffeur</span></td></tr>{% endfor %}</tbody></table></div>
+{% if current %}<div class="tablewrap"><table><thead><tr><th>Véhicule · chauffeur</th><th>Depuis</th></tr></thead><tbody>
+{% for a in current %}<tr><td class="two"><a href="{{ base }}/affectations?mois={{ month.key }}&amp;vehicule={{ a.vehicle_id }}">{{ a.vehicle_label }}</a><small><a href="{{ base }}/affectations?mois={{ month.key }}&amp;chauffeur={{ a.driver_id }}">{{ a.driver_name }}</a></small></td>
+<td class="two">{{ a.since }}<small>{{ a.duration }}</small></td></tr>{% endfor %}
+{% for v in free_vehicles %}<tr><td>{{ v }}</td><td><span class="chip warning">sans chauffeur</span></td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucun chauffeur affecté pour le moment.</p>{% endif %}</section>
 </div>
 

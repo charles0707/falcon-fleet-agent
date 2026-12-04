@@ -190,7 +190,7 @@ PERIOD = """{% macro bar(month, today, kinds, url, extra='') %}<div class="perio
 
 HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crumb %}{{ titles[view][0] }}{% endblock %}{% block body %}
 <div class="pagehead"><div><h1>{{ titles[view][0] }}</h1><p>{{ titles[view][1]|capitalize }} · <span class="stamp">données du {{ now }}</span></p></div>
-{{ bar(o.month, o.today, kinds, view_url) }}</div>
+{% if view in ('echeances', 'avances') %}<span class="asof">situation à ce jour</span>{% else %}{{ bar(o.month, o.today, kinds, view_url) }}{% endif %}</div>
 {% set crit = o.queue|selectattr('level', 'equalto', 'critical')|list|length %}
 {% if view == 'synthese' %}
 <div class="kpis">{% for k in o.kpis %}<a class="kpi {{ k.tone }}" href="{{ base }}/{{ k.href }}?mois={{ mois }}"><span class="label">{{ k.label }}</span><span class="value">{{ k.value }}</span>
@@ -361,11 +361,11 @@ EXPENSES = """{% extends "base" %}{% from "period" import bar %}{% block title %
 {% for e in shown %}<tr><td>{{ e.day.strftime('%d/%m/%Y') }}</td><td class="two">{{ e.vehicle_label or '—' }}<small>{{ e.driver_name or 'sans chauffeur' }}</small></td><td class="two">{{ categories.get(e.category, e.category) }}{% if e.vendor %}<small>{{ e.vendor }}</small>{% endif %}</td>
 <td class="num">{{ fcfa(e.amount) }}</td><td class="num">{{ number(e.liters, 1) if e.liters else '—' }}</td><td class="num">{{ number(e.odometer) if e.odometer else '—' }}</td>
 <td><span class="chip {{ status_level[e.status] }}">{{ statuses[e.status] }}</span></td><td class="wrap-text"><small>{{ e.controls or '—' }}</small></td>
-<td><div class="btns">{% if e.receipt_file_key %}{{ viewer(base ~ '/pieces/' ~ e.id, e.receipt_file_key, 'd-' ~ e.id, 'Photo', (e.vehicle_label or 'Reçu') ~ ' · ' ~ e.day.strftime('%d/%m/%Y')) }}{% endif %}
-{% if e.status == 'a_verifier' and user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ e.id }}/valider?mois={{ month.key }}" class="validate"><input type="hidden" name="csrf" value="{{ csrf }}">
+<td><div class="btns{{ ' review' if e.status == 'a_verifier' and user.role == 'gestion' }}">{% if e.status == 'a_verifier' and user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ e.id }}/valider?mois={{ month.key }}" class="validate"><input type="hidden" name="csrf" value="{{ csrf }}">
 <select name="vehicule" aria-label="Véhicule du reçu" title="Corrigez le véhicule si le reçu concerne un autre véhicule">{% if not e.vehicle_id %}<option value="">Véhicule ?</option>{% endif %}{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == e.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select>
-<button class="btn primary">Valider</button></form>
-<form method="post" action="{{ base }}/depenses/{{ e.id }}/rejeter?mois={{ month.key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}</div></td></tr>{% endfor %}</tbody>
+<button class="btn primary">Valider</button></form>{% endif %}
+{% if e.receipt_file_key %}{{ viewer(base ~ '/pieces/' ~ e.id, e.receipt_file_key, 'd-' ~ e.id, 'Photo', (e.vehicle_label or 'Reçu') ~ ' · ' ~ e.day.strftime('%d/%m/%Y')) }}{% endif %}
+{% if e.status == 'a_verifier' and user.role == 'gestion' %}<form method="post" action="{{ base }}/depenses/{{ e.id }}/rejeter?mois={{ month.key }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Rejeter</button></form>{% endif %}</div></td></tr>{% endfor %}</tbody>
 {% if not filtre %}<tfoot><tr><td colspan="3">Total compté (enregistré ou validé)</td><td class="num">{{ fcfa(total) }}</td><td class="num">{{ number(liters) }}</td><td colspan="4"></td></tr></tfoot>{% endif %}</table></div>
 {% else %}<p class="empty">Aucune pièce {{ 'dans cette rubrique ' if filtre }}en {{ month.label }}.</p>{% endif %}
 <p class="note">Un reçu « à vérifier » ou « rejeté » n'est pas compté dans les totaux.</p></section>{% endblock %}"""
