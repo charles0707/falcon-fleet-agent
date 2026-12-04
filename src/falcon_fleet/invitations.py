@@ -9,6 +9,10 @@ from urllib.parse import quote
 
 from .vault import hash_password
 
+# Utilisateurs de l'espace client (le compte administrateur FALCON reste à 12 caractères). Le blocage
+# après échecs répétés à la connexion protège contre les essais en série.
+CLIENT_MIN_PASSWORD = 8
+
 ROLE_LABELS = {"lecture": "Consultation", "gestion": "Gestion"}
 
 

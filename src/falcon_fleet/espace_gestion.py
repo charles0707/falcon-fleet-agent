@@ -20,7 +20,7 @@ from fastapi.responses import RedirectResponse
 from .dashboard import INCIDENT_LABELS
 from .deadlines import DOC_LABELS, document_status
 from .maintenance import maintenance_due, maintenance_next_text
-from .invitations import invite_view, unusable_password_hash
+from .invitations import CLIENT_MIN_PASSWORD, invite_view, unusable_password_hash
 from .vault import hash_password
 
 log = logging.getLogger("falcon_fleet")
@@ -29,7 +29,7 @@ DOC_TYPES = list(DOC_LABELS.items())
 METHODS = [("especes", "Espèces"), ("mobile_money", "Mobile Money"), ("autre", "Autre")]
 METHOD_TEXT = {"especes": "en espèces", "mobile_money": "par Mobile Money", "autre": ""}
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
-MIN_PASSWORD = 12
+MIN_PASSWORD = CLIENT_MIN_PASSWORD
 
 MESSAGES = {
     "document": "Document enregistré : les alertes repartent sur la nouvelle échéance.",

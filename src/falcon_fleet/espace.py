@@ -33,6 +33,7 @@ from . import changement_vehicule, charts, compteur_wialon, espace_carte, espace
 from .espace_store import EspaceStore
 from .extraction import quota_of, quota_state
 from .store import PostgresStore
+from .invitations import CLIENT_MIN_PASSWORD
 from .vault import Vault, check_password, hash_password
 
 log = logging.getLogger("falcon_fleet")
@@ -41,7 +42,7 @@ COOKIE = "falcon_espace"
 SESSION_TTL_S = 12 * 3600
 ADMIN_SESSION_TTL_S = 8 * 3600
 MAX_FAILURES, LOCK_S, MAX_TRACKED = 5, 15 * 60, 10_000
-MIN_PASSWORD = 12
+MIN_PASSWORD = CLIENT_MIN_PASSWORD
 ROLES = {"lecture": "Consultation", "gestion": "Gestion"}
 
 MESSAGES = {

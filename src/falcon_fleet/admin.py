@@ -27,7 +27,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 
 from . import admin_conso, ui
 from .admin_store import VEHICLE_FIELDS, AdminStore
-from .invitations import invite_view, unusable_password_hash
+from .invitations import CLIENT_MIN_PASSWORD, invite_view, unusable_password_hash
 from .espace import admin_session, client_summary
 from .maintenance import maintenance_due, maintenance_next_text
 from .runtime import ENV, Runtime
@@ -843,7 +843,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
         s = require(request)
         check_csrf(s, csrf)
         t, _ = tenant_or_404(slug)
-        if role not in dict(ACCESS_ROLES) or (password and len(password) < 12):
+        if role not in dict(ACCESS_ROLES) or (password and len(password) < CLIENT_MIN_PASSWORD):
             return back(slug, err="acces", anchor="#acces")
         st.update_user(t.id, user_id, role=role, active=active == "1")
         if password:
