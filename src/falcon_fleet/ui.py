@@ -369,15 +369,15 @@ html.map-full,html.map-full body{overflow:hidden}.mpop{display:flex;flex-directi
 @font-face{font-family:"Plex";src:url(/fonts/plex-sans-500.woff2) format("woff2");font-weight:500;font-display:swap}
 @font-face{font-family:"Plex";src:url(/fonts/plex-sans-600.woff2) format("woff2");font-weight:600 700;font-display:swap}
 :root{--bg:#f5f6f8;--surface:#fff;--surface-2:#f8f9fa;--ink:#121a21;--ink-2:#3b4752;--muted:#6a7580;--line:#e2e5e9;--grid:#eef0f2;
---chrome:#063f4f;--chrome-2:#0b4d5f;--chrome-ink:#c4d9df;
---brand:#005b73;--brand-ink:#063f4f;--accent:#1f6fcf;--accent-hover:#1a5fb2;--accent-soft:#edf4fc;
+--chrome:#0b2545;--chrome-2:#14325a;--chrome-ink:#c3cfdf;
+--brand:#123c6e;--brand-soft:#e9eff7;--brand-ink:#0b2545;--accent:#1f6fcf;--accent-hover:#1a5fb2;--accent-soft:#edf4fc;
 --s-carburant:#2a6cc4;--s-entretien:#d9822b;--s-autres:#a9bccb;
---critical:#b42318;--critical-soft:#fdf1f0;--warning:#9a4a07;--warning-soft:#fdf6ec;--good:#0b6b52;--good-soft:#ecf6f2;
+--critical:#b42318;--critical-soft:#fdf1f0;--warning:#9a4a07;--warning-soft:#fdf6ec;--good:#123c6e;--good-soft:#e9eff7;
 --info:#1f5fae;--info-soft:#eef4fb;--shadow:none;--r:6px}
 body{font-family:"Plex","IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;font-size:13.5px;line-height:1.5;background:var(--bg);color:var(--ink);font-feature-settings:"kern"}
 .value,.num,td.num,.total,.d,.report b,.stepper .cur,.dlegend b,.vmeta{font-variant-numeric:tabular-nums lining-nums}
 
-/* bande du haut : pétrole profond, teinte foncée du logo FALCON (#005b73) */
+/* bande du haut : bleu foncé FALCON, couleur dominante de la marque */
 .topbar{height:56px;padding:0 28px;background:var(--chrome);box-shadow:none;border-bottom:1px solid var(--chrome)}
 .topbar .crumbs{font-size:13px}.topbar .crumbs,.topbar .crumbs a{color:var(--chrome-ink)}.topbar .crumbs span:last-child{color:#fff;font-weight:500}
 .topbar .logout .btn{height:30px;padding:0 10px;border:1px solid rgba(255,255,255,.18);background:transparent;color:var(--chrome-ink);font-weight:500;font-size:12.5px}
@@ -400,14 +400,14 @@ body{font-family:"Plex","IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Robot
 .side nav a{padding:7px 10px;border-radius:var(--r);font-size:13.5px;font-weight:500;color:var(--ink-2);gap:10px}
 .side nav a .ico{width:17px;height:17px;color:var(--muted)}
 .side nav a:hover{background:var(--surface-2);color:var(--ink)}
-.side nav a.on,.side nav a.on:hover{background:#eef2f5;color:var(--ink);font-weight:600;box-shadow:inset 2px 0 0 var(--brand)}
+.side nav a.on,.side nav a.on:hover{background:#edf1f7;color:var(--ink);font-weight:600;box-shadow:inset 2px 0 0 var(--brand)}
 .side nav a.on .ico{color:var(--brand)}
 .subitems{margin:2px 0 6px 18px;padding-left:10px;border-left:1px solid var(--line)}
 .side nav a.sub{padding:5px 10px;font-size:13px;font-weight:400;color:var(--muted)}
 .side nav a.sub:hover{background:none;color:var(--ink)}
 .side nav a.sub.on,.side nav a.sub.on:hover{background:none;color:var(--brand);font-weight:600;box-shadow:inset 2px 0 0 var(--brand)}
 .side .me{border-top:1px solid var(--line);padding:12px 6px 0}.side .me form{display:none}
-.avatar{width:30px;height:30px;background:#e6eef1;color:var(--brand);font-size:11.5px}
+.avatar{width:30px;height:30px;background:#e7edf6;color:var(--brand);font-size:11.5px}
 .me strong{font-size:13px;font-weight:600}.me small{font-size:11.5px}
 
 /* page */
@@ -457,7 +457,7 @@ tfoot td{background:var(--surface-2)}
 .chip.critical{background:var(--critical-soft);color:var(--critical);border-color:#f3d3cf}
 .chip.warning{background:var(--warning-soft);color:var(--warning);border-color:#f0dcbf}
 .chip.info{background:var(--info-soft);color:var(--info);border-color:#d3e2f4}
-.chip.good{background:var(--good-soft);color:var(--good);border-color:#cfe6dc}
+.chip.good{background:var(--good-soft);color:var(--good);border-color:#cdd9ea}
 .chip.muted{background:var(--surface-2);color:var(--muted);border-color:var(--line)}
 
 /* boutons et champs */
@@ -490,7 +490,7 @@ label{font-size:12.5px;color:var(--ink-2)}
 .hub{gap:10px}
 a.hubcard{border-radius:8px;padding:14px;transition:border-color .12s,background .12s}
 a.hubcard:hover{border-color:#c4ccd4;background:var(--surface-2);box-shadow:none;text-decoration:none}
-a.hubcard .ico{width:34px;height:34px;padding:8px;border-radius:6px;background:#eef2f5;color:var(--brand)}
+a.hubcard .ico{width:34px;height:34px;padding:8px;border-radius:6px;background:#edf1f7;color:var(--brand)}
 a.hubcard b{font-size:14px;font-weight:600;color:var(--ink)}
 a.hubcard em{border-radius:4px;font-weight:500;padding:0 6px;line-height:20px}
 
@@ -523,6 +523,9 @@ label.check input[type=checkbox],label input[type=checkbox]{display:inline-block
 .options{border-color:var(--line);border-radius:8px;padding:12px 16px}
 .options legend{font-size:13px;color:var(--ink)}
 .fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:12px;align-items:end}
+
+/* carte : véhicules à l'arrêt en bleu FALCON (plus de bleu-vert) */
+.dot.arret,.vm.arret,.maplegend i.arret{background:var(--brand)}
 
 @media (max-width:900px){
 .app{grid-template-columns:minmax(0,1fr);background:none}

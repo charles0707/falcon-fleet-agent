@@ -49,7 +49,7 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
 
     @app.get("/marque/{name}")
     def marque(name: str) -> Response:
-        """Logo FALCON (version pétrole pour fond clair, version blanche pour la bande du haut)."""
+        """Logo FALCON (bleu foncé pour fond clair, blanc pour la bande du haut)."""
         if name not in MARQUE:
             raise HTTPException(status_code=404)
         return Response((MARQUE_DIR / name).read_bytes(), media_type="image/png",
