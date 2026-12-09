@@ -92,3 +92,13 @@ def test_remise_non_declaree_close_automatiquement(world):
 def replace_chat(m, chat):
     from dataclasses import replace
     return replace(m, chat_id=chat, user_id=chat)
+
+
+def test_prise_avec_kilometrage_incertain_ne_perd_pas_la_garde(world):
+    """Pendant une prise, pas de question de kilométrage : elle effacerait l'étape « garde » en cours."""
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.reader = reader(odometer_km=168_350.0, plate_seen=None, fuel_level_pct=60, confidence=0.7)
+    agent.handle(tenant, say(1, "🔑 Je prends le véhicule", chat=DRIVER_CHAT))
+    agent.handle(tenant, photo(2))
+    [k] = store.open_custodies(tenant.id)
+    assert k["driver_id"] == driver.id and not any("Est-ce bien le kilométrage" in t for t in tg.texts(DRIVER_CHAT))
