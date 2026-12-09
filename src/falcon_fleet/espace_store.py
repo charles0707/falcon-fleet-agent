@@ -513,6 +513,16 @@ class EspaceStore(PostgresStore):
                    WHERE b.started_at < %s AND coalesce(b.ended_at, 'infinity') > %s
                    ORDER BY b.started_at DESC""", (end, start)).fetchall()
 
+    def custody_log(self, tenant_id: UUID, start: datetime, end: datetime) -> list[dict]:
+        """Gardes des véhicules (prise et remise des clés) qui touchent [start, end[, et toutes celles en cours."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """SELECT k.*, d.full_name AS driver_name, v.label AS vehicle_label, r.full_name AS to_name
+                     FROM vehicle_custody k JOIN drivers d ON d.id = k.driver_id JOIN vehicles v ON v.id = k.vehicle_id
+                     LEFT JOIN drivers r ON r.id = k.returned_to_driver_id
+                    WHERE k.returned_at IS NULL OR (k.taken_at < %s AND k.returned_at > %s)
+                    ORDER BY k.taken_at DESC""", (end, start)).fetchall()
+
     def open_assignments(self, tenant_id: UUID) -> list[dict]:
         """Affectations en cours : qui conduit quoi aujourd'hui, et depuis quand."""
         with self._tx(tenant_id) as c:

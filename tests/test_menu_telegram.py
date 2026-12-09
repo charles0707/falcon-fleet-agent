@@ -148,7 +148,7 @@ def test_menu_du_chauffeur(world):
     store, tenant, *_ = world
     agent, tg = buttons_agent(world)
     agent.handle(tenant, say(1, "❓ Aide", chat=DRIVER_CHAT))
-    assert "« Mes échéances »" in tg.texts(DRIVER_CHAT)[-1] and tg.menus[-1][1][0][0] == "📅 Mes échéances"
+    assert "« Mes échéances »" in tg.texts(DRIVER_CHAT)[-1] and tg.menus[-1][1][1][0] == "📅 Mes échéances"
     agent.handle(tenant, say(2, "💰 Mon solde", chat=DRIVER_CHAT))
     assert "Aucune avance carburant" in tg.texts(DRIVER_CHAT)[-1]
     agent.handle(tenant, say(3, "📅 Mes échéances", chat=DRIVER_CHAT))

@@ -1,0 +1,94 @@
+"""Garde des véhicules : « Je prends le véhicule » / « Je remets le véhicule », photo du tableau de bord
+à chaque étape ; tant que la remise n'est pas déclarée, le véhicule reste sous la garde du chauffeur."""
+
+from datetime import datetime, timedelta, timezone
+
+from test_agent import DRIVER_CHAT, REFERENT, world  # noqa: F401
+from test_boutons_telegram import buttons_agent, press
+from test_menu_telegram import code, labels, say
+from test_releves import at, reader
+
+OTHER_CHAT = 555
+
+
+def photo(m, minutes=0):
+    return at(m, datetime.now(timezone.utc) + timedelta(minutes=minutes))
+
+
+def driver_buttons(tg, chat=DRIVER_CHAT):
+    return [a for a in tg.alerts if a[0] == chat][-1][2]
+
+
+def setup(world):
+    store, tenant, vehicle, driver = world
+    tenant.settings["vehicle_manager"] = "M. COULIBALY"
+    other = store.add_driver(tenant, "YAO SERGE", telegram_user_id=OTHER_CHAT, telegram_chat_id=OTHER_CHAT)
+    agent, tg = buttons_agent(world, reader(odometer_km=168_350.0, plate_seen=None, fuel_level_pct=60))
+    return store, tenant, vehicle, driver, other, agent, tg
+
+
+def test_prise_puis_remise_a_un_autre_chauffeur(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.handle(tenant, say(1, "🔑 Je prends le véhicule", chat=DRIVER_CHAT))
+    assert "Envoyez maintenant la photo du tableau de bord" in tg.texts(DRIVER_CHAT)[-1]
+    agent.handle(tenant, photo(2))
+    [k] = store.open_custodies(tenant.id)
+    assert (k["vehicle_id"], k["driver_id"], k["taken_km"]) == (vehicle.id, driver.id, 168_350.0)
+    assert "Prise du 4868 LL 01 · DOKKER enregistrée" in tg.texts(DRIVER_CHAT)[-1]
+
+    agent.handle(tenant, say(3, "🔑 Je remets le véhicule", chat=DRIVER_CHAT))
+    assert labels(driver_buttons(tg)) == ["Au gestionnaire (M. COULIBALY)", "YAO SERGE", "Annuler"]
+    agent.handle_callback(tenant, press(code(driver_buttons(tg), "YAO SERGE"), chat=DRIVER_CHAT))
+    assert "Remise à YAO SERGE" in tg.texts(DRIVER_CHAT)[-1]
+    assert store.open_custodies(tenant.id)          # pas close tant que la photo n'est pas arrivée
+    agent.reader = reader(odometer_km=168_420.0, plate_seen=None, fuel_level_pct=45)
+    agent.handle(tenant, photo(4, 1))
+    assert store.open_custodies(tenant.id) == []
+    [k] = store.custodies
+    assert (k["returned_to"], k["returned_to_driver_id"], k["returned_km"]) == ("chauffeur", other.id, 168_420.0)
+    assert "n'est plus sous votre garde" in tg.texts(DRIVER_CHAT)[-1]
+    assert "KOUAKOU BRUNO vous remet les clés du 4868 LL 01 · DOKKER" in tg.texts(OTHER_CHAT)[-1]
+
+
+def test_remise_au_gestionnaire_et_annulation(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.handle(tenant, say(1, "🔑 Je remets le véhicule", chat=DRIVER_CHAT))
+    assert "Aucune prise de véhicule n'est enregistrée" in tg.texts(DRIVER_CHAT)[-1]
+    agent.handle(tenant, say(2, "🔑 Je prends le véhicule", chat=DRIVER_CHAT))
+    agent.handle(tenant, photo(3))
+    agent.handle(tenant, say(4, "🔑 Je remets le véhicule", chat=DRIVER_CHAT))
+    agent.handle_callback(tenant, press(code(driver_buttons(tg), "Annuler"), chat=DRIVER_CHAT))
+    assert "reste sous votre garde" in tg.answers[-1]
+    agent.handle(tenant, say(5, "🔑 Je remets le véhicule", chat=DRIVER_CHAT))
+    agent.handle_callback(tenant, press(code(driver_buttons(tg), "Au gestionnaire (M. COULIBALY)"), chat=DRIVER_CHAT))
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, fuel_level_pct=50)
+    agent.handle(tenant, photo(6, 1))
+    [k] = store.custodies
+    assert k["returned_to"] == "gestionnaire" and k["returned_at"] is not None
+    assert "Remise du 4868 LL 01 · DOKKER à M. COULIBALY enregistrée" in tg.texts(DRIVER_CHAT)[-1]
+
+
+def test_photo_sans_bouton_n_ouvre_pas_de_garde(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.handle(tenant, photo(1))
+    assert store.custodies == []
+
+
+def test_remise_non_declaree_close_automatiquement(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.handle(tenant, say(1, "🔑 Je prends le véhicule", chat=DRIVER_CHAT))
+    agent.handle(tenant, photo(2))
+    # YAO SERGE prend le même véhicule sans que KOUAKOU BRUNO ait déclaré la remise.
+    other.vehicle_id = vehicle.id
+    agent.reader = reader(odometer_km=168_400.0, plate_seen=None, fuel_level_pct=40)
+    agent.handle(tenant, say(3, "🔑 Je prends le véhicule", chat=OTHER_CHAT))
+    agent.handle(tenant, replace_chat(photo(4, 1), OTHER_CHAT))
+    first, second = store.custodies
+    assert first["returned_to"] == "automatique" and first["returned_to_driver_id"] == other.id
+    assert second["driver_id"] == other.id and second["returned_at"] is None
+    assert any("KOUAKOU BRUNO n'a pas déclaré la remise" in t for t in tg.texts(REFERENT))
+
+
+def replace_chat(m, chat):
+    from dataclasses import replace
+    return replace(m, chat_id=chat, user_id=chat)
