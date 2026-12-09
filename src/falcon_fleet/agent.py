@@ -60,7 +60,10 @@ HELP = (
     "• la photo du tableau de bord (compteur et jauge visibles) avant et après chaque plein ;\n"
     "• tout incident (panne, accident, amende), avec une photo et le lieu ;\n"
     "• la photo d'un document renouvelé (assurance, visite technique…).\n\n"
-    "Utilisez les boutons en bas de l'écran : « Mes échéances » pour les échéances de votre véhicule, "
+    "Chaque jour, à la prise du véhicule, appuyez sur « Je prends le véhicule » et envoyez la photo du "
+    "tableau de bord. À la remise des clés, appuyez sur « Je remets le véhicule » et envoyez de nouveau la "
+    "photo. Tant que la remise n'est pas déclarée, le véhicule reste sous votre responsabilité.\n\n"
+    "Autres boutons : « Mes échéances » pour les échéances de votre véhicule, "
     "« Mon solde » pour vos avances carburant, « Aide » pour ce message."
 )
 
@@ -77,12 +80,15 @@ REFERENT_HELP = (
 )
 REFERENT_MENU = [["💰 Donner une avance", "📊 Soldes des avances"], ["🧾 Reçus à vérifier", "🚨 Déclarer un accident"],
                  ["❓ Aide"]]
-DRIVER_MENU = [["📅 Mes échéances", "💰 Mon solde"], ["❓ Aide"]]
+DRIVER_MENU = [["🔑 Je prends le véhicule", "🔑 Je remets le véhicule"], ["📅 Mes échéances", "💰 Mon solde"],
+               ["❓ Aide"]]
 MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "recus a verifier": "a_verifier",
                 "declarer un accident": "accident",
-                "aide": "aide", "mes echeances": "echeances", "mon solde": "solde"}
-DRIVER_BUTTONS = ("vq", "aq", "sq", "km", "vy")   # réponses du chauffeur (changement de véhicule, avance,
-                                                  # sinistre, kilométrage à confirmer, voyants au contact)
+                "aide": "aide", "mes echeances": "echeances", "mon solde": "solde",
+                "je prends le vehicule": "prise", "je remets le vehicule": "remise"}
+DRIVER_BUTTONS = ("vq", "aq", "sq", "gr", "km", "vy")   # réponses du chauffeur (changement de véhicule, avance,
+#                         sinistre, remise des clés, kilométrage à confirmer, voyants au contact)
+CUSTODY_STATE_MINUTES = 30   # après « Je prends / Je remets », la photo du tableau de bord doit suivre
 LIGHTS_QUESTION = "Démarrez le moteur : les voyants s'éteignent-ils tous ?"
 KM_STATE_MINUTES = 120   # kilométrage proposé au chauffeur : sa réponse (bouton ou chiffre tapé) doit suivre
 ADVANCE_STATE_MINUTES = 15   # « Autre montant » : le montant tapé doit suivre dans ce délai
@@ -240,6 +246,8 @@ class Agent:
         """Réponse du chauffeur : changement de véhicule (vq), avance reçue (aq), questions du sinistre (sq)."""
         if kind == "sq":
             return self._claim_answer(tenant, driver, chat_id, verb, ref)
+        if kind == "gr":
+            return self._custody_recipient(tenant, driver, chat_id, verb, ref)
         if kind == "km":
             return self._km_answer(tenant, driver, chat_id, verb, ref)
         if kind == "vy":
@@ -577,6 +585,10 @@ class Agent:
             return self._deadlines(tenant, driver, msg.chat_id, today)
         if command == "/solde" or choice == "solde":
             return self._driver_balance(tenant, driver, msg.chat_id)
+        if choice == "prise":
+            return self._custody_take_start(tenant, driver, msg.chat_id)
+        if choice == "remise":
+            return self._custody_return_start(tenant, driver, msg.chat_id)
         if text and not (msg.photo_file_id or msg.document_file_id) and self._typed_km(tenant, driver, msg, text):
             return
         answer = re.fullmatch(r"(oui|non)\W*(\d[\d .]*)?\W*", text.lower())
@@ -662,6 +674,12 @@ class Agent:
         stored, media_type_out = compress_image(content, media_type)
         key = self.files.save(tenant.slug, stored, media_type_out)
         vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
+        custody = self._custody_state(tenant, driver, msg)
+        if custody and custody.get("garde") == "remise":
+            # Remise des clés : la photo est celle du véhicule sous la garde du chauffeur.
+            held = self._held(tenant, driver)
+            if held:
+                vehicle = self.store.get_vehicle(tenant.id, held["vehicle_id"]) or vehicle
         context = f"Véhicule du chauffeur : {vehicle.label} ({vehicle.plate or 'immatriculation inconnue'})." if vehicle else ""
         if msg.text:
             context += f" Légende du chauffeur : {msg.text}"
@@ -688,7 +706,14 @@ class Agent:
         if ex.kind in CATEGORY_BY_KIND:
             return self._expense(tenant, driver, vehicle, msg, ex, key, sure, hashlib.sha256(content).hexdigest())
         if ex.kind == "tableau_de_bord":
-            return self._dashboard(tenant, driver, vehicle, msg, ex, sure, key, hashlib.sha256(content).hexdigest())
+            reading_id, shown = self._dashboard(tenant, driver, vehicle, msg, ex, sure, key,
+                                                hashlib.sha256(content).hexdigest(), propose=not custody)
+            if custody:
+                self._custody_photo(tenant, driver, msg, custody, reading_id, shown, ex, sure)
+            return
+        if custody:
+            self.reply(tenant, msg.chat_id, "Pour la prise ou la remise du véhicule, j'attends la photo du tableau "
+                                            "de bord (compteur et jauge visibles).", driver)
         if ex.kind == "document_vehicule":
             return self._vehicle_document(tenant, driver, vehicle, msg, ex, key, sure)
         claim = self._claim_for_photo(tenant, driver)
@@ -752,6 +777,141 @@ class Agent:
         else:
             text = f"{stage} % du quota de lectures de photos du mois utilisés : {used} sur {quota}."
         self.notify_referents(tenant, text)
+
+    # -- garde du véhicule : prise et remise des clés ------------------------------------------------
+
+    def _manager_label(self, tenant) -> str:
+        name = (tenant.settings.get("vehicle_manager") or "").strip()
+        return f"Au gestionnaire ({name})" if name else "Au gestionnaire des véhicules"
+
+    def _to_manager(self, tenant) -> str:
+        name = (tenant.settings.get("vehicle_manager") or "").strip()
+        return f"à {name}" if name else "au gestionnaire des véhicules"
+
+    def _held(self, tenant, driver) -> dict | None:
+        """Garde en cours du chauffeur (la plus récente)."""
+        mine = [k for k in self.store.open_custodies(tenant.id) if k["driver_id"] == driver.id]
+        return mine[-1] if mine else None
+
+    def _custody_state(self, tenant, driver, msg) -> dict | None:
+        state = self.store.chat_state(tenant.id, msg.chat_id, msg.sent_at - timedelta(minutes=CUSTODY_STATE_MINUTES))
+        return state if state and state.get("garde") else None
+
+    def _custody_take_start(self, tenant, driver, chat_id) -> None:
+        held = self._held(tenant, driver)
+        if held:
+            v = self.store.get_vehicle(tenant.id, held["vehicle_id"])
+            when = held["taken_at"].astimezone(tenant.tz)
+            note = (f"Le {v.label if v else 'véhicule'} est déjà sous votre garde depuis le {when:%d/%m à %H:%M}. "
+                    "Si vous prenez un autre véhicule, sa photo clôt cette garde. ")
+        else:
+            note = ""
+        self.store.set_chat_state(tenant.id, chat_id, {"garde": "prise"})
+        self.reply(tenant, chat_id, note + "Envoyez maintenant la photo du tableau de bord du véhicule que vous "
+                                           "prenez (compteur et jauge visibles).", driver, menu=DRIVER_MENU)
+
+    def _custody_return_start(self, tenant, driver, chat_id) -> None:
+        held = self._held(tenant, driver)
+        if not held:
+            return self.reply(tenant, chat_id, "Aucune prise de véhicule n'est enregistrée à votre nom. À la prise "
+                                               "d'un véhicule, appuyez sur « Je prends le véhicule ».", driver,
+                              menu=DRIVER_MENU)
+        v = self.store.get_vehicle(tenant.id, held["vehicle_id"])
+        others = [d for d in self.store.list_drivers(tenant.id) if d.id != driver.id]
+        rows = [[(self._manager_label(tenant), "gr:g:")]]
+        rows += [[(d.full_name, f"gr:d:{d.id.hex}") for d in others[i:i + 2]] for i in range(0, len(others), 2)]
+        rows.append([("Annuler", "gr:x:")])
+        self.reply(tenant, chat_id, f"À qui remettez-vous les clés du {v.label if v else 'véhicule'} ?", driver,
+                   buttons=rows)
+
+    def _custody_recipient(self, tenant, driver, chat_id, verb: str, ref: str) -> str | None:
+        if verb == "x":
+            self.store.set_chat_state(tenant.id, chat_id, None)
+            return "Remise annulée : le véhicule reste sous votre garde."
+        held = self._held(tenant, driver)
+        if not held:
+            return "Aucune prise de véhicule n'est enregistrée à votre nom."
+        if verb == "d":
+            to = next((d for d in self.store.list_drivers(tenant.id) if d.id.hex == ref), None)
+            if to is None:
+                return "Ce chauffeur n'est plus actif."
+            state, to_whom = {"garde": "remise", "to": "chauffeur", "to_driver": ref}, f"à {to.full_name}"
+        elif verb == "g":
+            state, to_whom = {"garde": "remise", "to": "gestionnaire"}, self._to_manager(tenant)
+        else:
+            raise ValueError(f"Remise inconnue : {verb}")
+        self.store.set_chat_state(tenant.id, chat_id, state)
+        return (f"Remise {to_whom}. Envoyez maintenant la photo du tableau de bord (compteur et jauge visibles) "
+                "pour la terminer.")
+
+    def _custody_photo(self, tenant, driver, msg, state, reading_id, vehicle, ex: Extraction, sure) -> None:
+        """Photo du tableau de bord qui suit « Je prends » ou « Je remets » : ouvre ou clôt la garde."""
+        at = msg.sent_at
+        when = at.astimezone(tenant.tz)
+        km = ex.odometer_km if sure else None
+        km_text = f", compteur {num(km)} km" if km else ""
+        point = {"reading_id": reading_id, "km": km, "fuel_pct": ex.fuel_level_pct if sure else None}
+        if vehicle is None:
+            return self.reply(tenant, msg.chat_id, "Je n'ai pas reconnu le véhicule sur cette photo : la "
+                                                   f"{'prise' if state['garde'] == 'prise' else 'remise'} n'est pas "
+                                                   "encore enregistrée. Renvoyez une photo où le compteur est bien "
+                                                   "lisible.", driver)
+        opens = self.store.open_custodies(tenant.id)
+        if state["garde"] == "remise":
+            held = next((k for k in reversed(opens) if k["driver_id"] == driver.id), None)
+            if held is None:
+                self.store.set_chat_state(tenant.id, msg.chat_id, None)
+                return self.reply(tenant, msg.chat_id, "Aucune prise de véhicule n'est enregistrée à votre nom.",
+                                  driver, menu=DRIVER_MENU)
+            if held["vehicle_id"] != vehicle.id:
+                kept = self.store.get_vehicle(tenant.id, held["vehicle_id"])
+                return self.reply(tenant, msg.chat_id, f"Cette photo semble être celle du {vehicle.label}, alors "
+                                                       f"que vous remettez le {kept.label if kept else 'véhicule'}. "
+                                                       "Envoyez la photo du bon tableau de bord.", driver)
+            to_driver = uuid.UUID(hex=state["to_driver"]) if state.get("to_driver") else None
+            self.store.close_custody(tenant.id, held["id"], {"returned_at": at, "to": state["to"],
+                                                              "to_driver_id": to_driver, **point})
+            self.store.set_chat_state(tenant.id, msg.chat_id, None)
+            self.store.audit(tenant.id, "chauffeur", "remise_vehicule", "vehicle", vehicle.id,
+                             {"chauffeur": driver.full_name, "a": state["to"], "km": km})
+            receiver = next((d for d in self.store.list_drivers(tenant.id) if d.id == to_driver), None)
+            to_whom = f"à {receiver.full_name}" if receiver else self._to_manager(tenant)
+            self.reply(tenant, msg.chat_id, f"Remise du {vehicle.label} {to_whom} enregistrée le {when:%d/%m/%Y} à "
+                                            f"{when:%H:%M}{km_text}. Le véhicule n'est plus sous votre garde.",
+                       driver, menu=DRIVER_MENU)
+            if receiver and receiver.telegram_chat_id:
+                self.reply(tenant, receiver.telegram_chat_id,
+                           f"{driver.full_name} vous remet les clés du {vehicle.label}. Appuyez sur « Je prends le "
+                           "véhicule » et envoyez la photo du tableau de bord.", receiver, menu=DRIVER_MENU)
+            return
+        # Prise du véhicule
+        self.store.set_chat_state(tenant.id, msg.chat_id, None)
+        if any(k["vehicle_id"] == vehicle.id and k["driver_id"] == driver.id for k in opens):
+            return self.reply(tenant, msg.chat_id, f"Le {vehicle.label} est déjà sous votre garde : photo "
+                                                   "enregistrée.", driver, menu=DRIVER_MENU)
+        for k in opens:
+            if k["vehicle_id"] == vehicle.id or k["driver_id"] == driver.id:
+                other = next((d for d in self.store.list_drivers(tenant.id, with_inactive=True)
+                              if d.id == k["driver_id"]), None)
+                kept = self.store.get_vehicle(tenant.id, k["vehicle_id"])
+                same = k["vehicle_id"] == vehicle.id
+                note = (f"remise non déclarée : {driver.full_name} a pris le véhicule" if same else
+                        f"remise non déclarée : le chauffeur a pris le {vehicle.label}")
+                self.store.close_custody(tenant.id, k["id"], {"returned_at": at, "to": "automatique",
+                                                              "to_driver_id": driver.id if same else None,
+                                                              "note": note})
+                self.notify_referents(tenant, f"🔑 {other.full_name if other else 'Un chauffeur'} n'a pas déclaré la "
+                                              f"remise du {kept.label if kept else 'véhicule'} : "
+                                              + (f"{driver.full_name} l'a pris le {when:%d/%m à %H:%M}." if same else
+                                                 f"il a pris le {vehicle.label} le {when:%d/%m à %H:%M}.")
+                                              + " Garde close automatiquement.")
+        self.store.add_custody(tenant.id, {"vehicle_id": vehicle.id, "driver_id": driver.id, "taken_at": at,
+                                           **point})
+        self.store.audit(tenant.id, "chauffeur", "prise_vehicule", "vehicle", vehicle.id,
+                         {"chauffeur": driver.full_name, "km": km})
+        self.reply(tenant, msg.chat_id, f"Prise du {vehicle.label} enregistrée le {when:%d/%m/%Y} à {when:%H:%M}"
+                                        f"{km_text}. Le véhicule est sous votre responsabilité jusqu'à ce que vous "
+                                        "appuyiez sur « Je remets le véhicule ».", driver, menu=DRIVER_MENU)
 
     def _vehicle_by_plate(self, tenant: Tenant, driver: Driver, vehicle, ex: Extraction):
         """Véhicule partagé ou remplacement : la plaque lue sur la pièce désigne le véhicule, quand elle
@@ -1052,11 +1212,14 @@ class Agent:
                                                             "référent. Rapprochez-vous de lui si besoin.", driver)
         return result
 
-    def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure, key=None, sha256=None) -> None:
-        if not sure and vehicle and ex.odometer_km and not ex.missing_required():
+    def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure, key=None, sha256=None,
+                   propose: bool = True):
+        if propose and not sure and vehicle and ex.odometer_km and not ex.missing_required():
             # Lecture incertaine mais un chiffre est lu : le chauffeur confirme ou corrige d'un appui, plutôt
-            # que de renvoyer une photo qui ne sera pas meilleure.
-            return self._propose_km(tenant, driver, vehicle, msg, ex, key, sha256)
+            # que de renvoyer une photo qui ne sera pas meilleure. (Pas pendant une prise ou remise de véhicule,
+            # qui attend sa photo dans la même conversation.)
+            self._propose_km(tenant, driver, vehicle, msg, ex, key, sha256)
+            return None, vehicle
         recorded = False
         rules = tenant.rules
         blocking: list[Anomaly] = []      # relevé non retenu, le référent tranche
@@ -1159,10 +1322,11 @@ class Agent:
         question = [("Oui", f"vq:o:{reading_id.hex}"), ("Non", f"vq:n:{reading_id.hex}")] if change else None
         if lights_question and not question:
             self.reply(tenant, msg.chat_id, f"{text}\n\n{lights_question[0]}", driver, buttons=lights_question[1])
-            return
+            return reading_id, (change[0] if change else vehicle)
         self.reply(tenant, msg.chat_id, text, driver, buttons=question)
         if lights_question:
             self.reply(tenant, msg.chat_id, lights_question[0], driver, buttons=lights_question[1])
+        return reading_id, (change[0] if change else vehicle)
 
     def _report_lights(self, tenant, driver, vehicle, when, lights: list[str], key=None) -> str:
         """Voyants allumés moteur en marche : incident ouvert et référents prévenus."""

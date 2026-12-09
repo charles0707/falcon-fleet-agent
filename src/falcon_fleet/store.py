@@ -66,6 +66,9 @@ class Store(Protocol):
     def expenses_to_review(self, tenant_id: UUID, limit: int = 10) -> tuple[list[tuple[UUID, Expense]], int]: ...
     def chat_state(self, tenant_id: UUID, chat_id: int, since: datetime) -> dict | None: ...
     def set_chat_state(self, tenant_id: UUID, chat_id: int, state: dict | None) -> None: ...
+    def open_custodies(self, tenant_id: UUID) -> list[dict]: ...
+    def add_custody(self, tenant_id: UUID, custody: dict) -> UUID: ...
+    def close_custody(self, tenant_id: UUID, custody_id: UUID, closing: dict) -> bool: ...
     def add_advance(self, tenant_id: UUID, driver_id: UUID, amount_fcfa: float, given_on: date,
                     method: str, given_by: int | None) -> UUID: ...
     def advances(self, tenant_id: UUID, driver_id: UUID | None = None) -> list[Advance]: ...
@@ -746,6 +749,34 @@ class PostgresStore:
                                                                           updated_at = now()""",
                           (tenant_id, chat_id, json.dumps(state)))
 
+    # -- garde des véhicules (prise et remise des clés) ---------------------------------------------
+
+    def open_custodies(self, tenant_id):
+        """Gardes en cours : véhicule pris et pas encore remis."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT * FROM vehicle_custody WHERE returned_at IS NULL
+                                ORDER BY taken_at""").fetchall()
+
+    def add_custody(self, tenant_id, custody):
+        k = custody
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """INSERT INTO vehicle_custody (tenant_id, vehicle_id, driver_id, taken_at, taken_reading_id,
+                       taken_km, taken_fuel_pct) VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                (tenant_id, k["vehicle_id"], k["driver_id"], k["taken_at"], k.get("reading_id"), k.get("km"),
+                 k.get("fuel_pct"))).fetchone()["id"]
+
+    def close_custody(self, tenant_id, custody_id, closing):
+        """Remise des clés ; sans effet sur une garde déjà close."""
+        k = closing
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """UPDATE vehicle_custody SET returned_at = %s, returned_reading_id = %s, returned_km = %s,
+                       returned_fuel_pct = %s, returned_to = %s, returned_to_driver_id = %s, note = %s
+                   WHERE id = %s AND returned_at IS NULL""",
+                (k["returned_at"], k.get("reading_id"), k.get("km"), k.get("fuel_pct"), k["to"],
+                 k.get("to_driver_id"), k.get("note"), custody_id)).rowcount == 1
+
     def set_expense_status(self, tenant_id, expense_id, status):
         """Décision du référent : seul un reçu encore « à vérifier » peut être tranché."""
         with self._tx(tenant_id) as c:
@@ -843,6 +874,7 @@ class MemoryStore:
         self.chat_states: dict[tuple[UUID, int], tuple[dict, datetime]] = {}
         self.claims: list[dict] = []
         self.claim_pieces: list[dict] = []
+        self.custodies: list[dict] = []
 
     # Aides de construction pour les tests
     def add_tenant(self, slug: str, name: str, settings: dict | None = None) -> Tenant:
@@ -1159,6 +1191,30 @@ class MemoryStore:
             self.chat_states.pop((tenant_id, chat_id), None)
         else:
             self.chat_states[(tenant_id, chat_id)] = (state, datetime.now(timezone.utc))
+
+    def open_custodies(self, tenant_id):
+        return sorted((k for k in self.custodies if k["tenant_id"] == tenant_id and k["returned_at"] is None),
+                      key=lambda k: k["taken_at"])
+
+    def add_custody(self, tenant_id, custody):
+        cid = uuid.uuid4()
+        self.custodies.append({"id": cid, "tenant_id": tenant_id, "vehicle_id": custody["vehicle_id"],
+                               "driver_id": custody["driver_id"], "taken_at": custody["taken_at"],
+                               "taken_reading_id": custody.get("reading_id"), "taken_km": custody.get("km"),
+                               "taken_fuel_pct": custody.get("fuel_pct"), "returned_at": None,
+                               "returned_to": None, "returned_to_driver_id": None, "note": None})
+        return cid
+
+    def close_custody(self, tenant_id, custody_id, closing):
+        k = next((k for k in self.custodies if k["tenant_id"] == tenant_id and k["id"] == custody_id
+                  and k["returned_at"] is None), None)
+        if k is None:
+            return False
+        k.update(returned_at=closing["returned_at"], returned_reading_id=closing.get("reading_id"),
+                 returned_km=closing.get("km"), returned_fuel_pct=closing.get("fuel_pct"),
+                 returned_to=closing["to"], returned_to_driver_id=closing.get("to_driver_id"),
+                 note=closing.get("note"))
+        return True
 
     def set_expense_status(self, tenant_id, expense_id, status):
         for eid, e in self._expenses(tenant_id):

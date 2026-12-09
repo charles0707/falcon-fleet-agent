@@ -329,3 +329,24 @@ def test_question_garage_dans_les_alertes(espace, pg):
 
 
 TODAY_ = datetime.now(UTC).date()
+
+
+def test_garde_des_vehicules_dans_les_affectations(espace, pg):
+    app, ids, _ = espace
+    admin_dsn, _ = pg
+    a, b = ids["espace-a"], ids["espace-b"]
+    now = datetime.now(UTC)
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        d1, v1 = c.execute("SELECT id, vehicle_id FROM drivers WHERE tenant_id = %s", (a,)).fetchone()
+        v2 = c.execute("SELECT id FROM vehicles WHERE tenant_id = %s AND label = 'SUZUKI'", (a,)).fetchone()[0]
+        c.execute("""INSERT INTO vehicle_custody (tenant_id, vehicle_id, driver_id, taken_at, taken_km, returned_at,
+                         returned_km, returned_to) VALUES (%s, %s, %s, %s, 168000, %s, 168120, 'gestionnaire')""",
+                  (a, v2, d1, now - timedelta(hours=6), now - timedelta(hours=3)))
+        c.execute("""INSERT INTO vehicle_custody (tenant_id, vehicle_id, driver_id, taken_at, taken_km)
+                     VALUES (%s, %s, %s, %s, 168350)""", (a, v1, d1, now - timedelta(hours=2)))
+        c.execute("UPDATE tenants SET settings = settings || '{\"vehicle_manager\": \"M. COULIBALY\"}' WHERE id = %s", (a,))
+    page = _plain(connect(app, "espace-a", "direction@a.example").get("/espace/espace-a/affectations").text)
+    assert "Garde des véhicules" in page and "2 prises de véhicule" in page
+    assert "M. COULIBALY" in page and "120" in page and "sous sa garde" in page
+    assert "KOUAKOU" not in connect(app, "espace-b", "direction@b.example").get("/espace/espace-b/affectations").text
+    assert b

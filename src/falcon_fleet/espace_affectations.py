@@ -78,6 +78,18 @@ AFFECTATIONS = """{% extends "base" %}{% from "period" import bar %}{% block tit
 {% else %}<p class="empty">Aucun chauffeur affecté pour le moment.</p>{% endif %}</section>
 </div>
 
+<section class="panel" id="garde"><div class="panel-head"><h2>Garde des véhicules</h2><span>prise et remise des clés déclarées sur Telegram, photo du tableau de bord à l'appui</span></div>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Clés en ce moment</th><th>Depuis</th><th class="num">Compteur à la prise</th></tr></thead><tbody>
+{% for k in keys_now %}<tr><td>{{ k.vehicle_label }}</td><td>{% if k.driver_name %}<b>{{ k.driver_name }}</b>{% elif k.returned_to == 'gestionnaire' %}{{ manager }}{% else %}<span class="muted">aucun chauffeur</span>{% endif %}</td>
+<td>{{ k.since or '—' }}{% if k.duration %}<small class="muted"> · {{ k.duration }}</small>{% endif %}</td><td class="num">{{ number(k.taken_km) if k.taken_km else '—' }}</td></tr>{% endfor %}</tbody></table></div>
+{% if custody %}<details {{ 'open' if custody|length <= 12 }}><summary>{{ custody|length }} prise{{ 's' if custody|length > 1 }} de véhicule {{ month.noun }}</summary>
+<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th>Pris le</th><th>Remis le</th><th>Remis à</th><th class="num">Km parcourus</th></tr></thead><tbody>
+{% for k in custody %}<tr><td>{{ k.vehicle_label }}</td><td>{{ k.driver_name }}</td><td>{{ k.taken_text }}</td>
+<td>{% if k.open %}<span class="chip info">sous sa garde</span>{% else %}{{ k.returned_text }}{% endif %}</td>
+<td>{% if k.returned_to == 'chauffeur' %}{{ k.to_name }}{% elif k.returned_to == 'gestionnaire' %}{{ manager }}{% elif k.returned_to == 'automatique' %}<span class="chip warning" title="{{ k.note or '' }}">remise non déclarée</span>{% endif %}</td>
+<td class="num">{{ number(k.km) if k.km is not none else '—' }}</td></tr>{% endfor %}</tbody></table></div></details>{% endif %}
+<p class="note">Tant que la remise n'est pas déclarée, le véhicule reste sous la garde du chauffeur : kilomètres, carburant, amendes et dommages lui sont imputés.</p></section>
+
 <section class="panel" id="historique"><div class="panel-head"><h2>Historique</h2><span>kilomètres et dépenses comptés sur la part de chaque affectation comprise dans la période</span></div>
 {% if rows %}<div class="tablewrap"><table><thead><tr><th>Véhicule</th><th>Chauffeur</th><th>Du</th><th>Au</th><th class="num">Durée</th><th class="num">Km relevés</th><th class="num">Dépenses</th><th class="num">Carburant</th><th>Origine</th>{% if user.role == 'gestion' %}<th></th>{% endif %}</tr></thead><tbody>
 {% for a in rows %}<tr><td><a href="{{ base }}/affectations?mois={{ month.key }}&amp;vehicule={{ a.vehicle_id }}">{{ a.vehicle_label }}</a></td>
@@ -198,6 +210,35 @@ def build(st, t, month: Month, now: datetime, f_vehicle: UUID | None, f_driver: 
             "changes": changes, "shared": sum(1 for s in per_vehicle.values() if len(s) > 1), "shown_end": shown_end}
 
 
+def custody_view(st, t, month: Month, now: datetime, vehicles: list[dict], f_vehicle, f_driver):
+    """Prises et remises des clés de la période, et qui a les clés de chaque véhicule en ce moment."""
+    tz = t.tz
+    start, end = window(month, tz)
+    log, last = [], {}
+    for k in st.custody_log(t.id, start, end):
+        last.setdefault(k["vehicle_id"], k)            # trié du plus récent au plus ancien
+        if (f_vehicle and k["vehicle_id"] != f_vehicle) or (f_driver and k["driver_id"] != f_driver):
+            continue
+        if k["taken_at"] >= end:
+            continue
+        km = (float(k["returned_km"]) - float(k["taken_km"])) if k["returned_km"] and k["taken_km"] else None
+        log.append({**k, "open": k["returned_at"] is None, "taken_text": _when(k["taken_at"], tz),
+                    "returned_text": _when(k["returned_at"], tz) if k["returned_at"] else "",
+                    "km": km if km is None or km >= 0 else None})
+    keys_now = []
+    for v in vehicles:
+        if f_vehicle and v["id"] != f_vehicle:
+            continue
+        k = last.get(v["id"])
+        held = k and k["returned_at"] is None
+        keys_now.append({"vehicle_label": v["label"], "driver_name": k["driver_name"] if held else None,
+                         "returned_to": None if held or not k else k["returned_to"],
+                         "since": _when((k["taken_at"] if held else k["returned_at"]), tz) if k else None,
+                         "duration": duration_text(now - k["taken_at"]) if held else "",
+                         "taken_km": k["taken_km"] if held else None})
+    return log, keys_now
+
+
 def _uuid(raw: str) -> UUID | None:
     try:
         return UUID(raw) if raw else None
@@ -231,6 +272,8 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         taken = {a["vehicle_id"] for a in current}
         busy = {a["driver_id"] for a in current}
         extra = (f"&vehicule={fv}" if fv else "") + (f"&chauffeur={fd}" if fd else "")
+        custody, keys_now = custody_view(st, t, month, now, vehicles, fv, fd)
+        manager = (t.settings.get("vehicle_manager") or "").strip() or "Gestionnaire des véhicules"
         return h.page("affectations", request, t, user, page="affectations", mois=month.key, month=month, today=today,
                       extra=extra, f_vehicle=str(fv or ""), f_driver=str(fd or ""), vehicles=vehicles, drivers=drivers,
                       current=current, free_vehicles=[v["label"] for v in vehicles if v["id"] not in taken],
@@ -238,7 +281,8 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
                       assigned=len({v["id"] for v in vehicles} & taken), active_vehicles=len(vehicles),
                       sources=SOURCES, badge_error=badge_error,
                       badge_drivers=sum(1 for d in drivers if d.get("wialon_driver_id")),
-                      wialon_choices=wialon_choices(t, vehicles) if user["role"] == "gestion" else None, **data)
+                      wialon_choices=wialon_choices(t, vehicles) if user["role"] == "gestion" else None,
+                      custody=custody, keys_now=keys_now, manager=manager, **data)
 
     @r.get("/affectations.csv")
     def affectations_csv(request: Request, slug: str, mois: str | None = None, vehicule: str = "", chauffeur: str = ""):
