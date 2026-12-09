@@ -13,6 +13,7 @@ import re
 import unicodedata
 import uuid
 from dataclasses import dataclass
+from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Protocol
 
@@ -80,7 +81,9 @@ DRIVER_MENU = [["📅 Mes échéances", "💰 Mon solde"], ["❓ Aide"]]
 MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "recus a verifier": "a_verifier",
                 "declarer un accident": "accident",
                 "aide": "aide", "mes echeances": "echeances", "mon solde": "solde"}
-DRIVER_BUTTONS = ("vq", "aq", "sq")   # réponses du chauffeur (changement de véhicule, avance, sinistre)
+DRIVER_BUTTONS = ("vq", "aq", "sq", "km")   # réponses du chauffeur (changement de véhicule, avance, sinistre,
+                                            # kilométrage lu à confirmer)
+KM_STATE_MINUTES = 120   # kilométrage proposé au chauffeur : sa réponse (bouton ou chiffre tapé) doit suivre
 ADVANCE_STATE_MINUTES = 15   # « Autre montant » : le montant tapé doit suivre dans ce délai
 METHODS = {"especes": "especes", "espèces": "especes", "cash": "especes", "mobile": "mobile_money",
            "wave": "mobile_money", "om": "mobile_money", "orange": "mobile_money", "momo": "mobile_money",
@@ -236,6 +239,8 @@ class Agent:
         """Réponse du chauffeur : changement de véhicule (vq), avance reçue (aq), questions du sinistre (sq)."""
         if kind == "sq":
             return self._claim_answer(tenant, driver, chat_id, verb, ref)
+        if kind == "km":
+            return self._km_answer(tenant, driver, chat_id, verb, ref)
         yes = verb == "o"
         if kind == "vq":
             change = self.store.pending_vehicle_change(
@@ -569,6 +574,8 @@ class Agent:
             return self._deadlines(tenant, driver, msg.chat_id, today)
         if command == "/solde" or choice == "solde":
             return self._driver_balance(tenant, driver, msg.chat_id)
+        if text and self._typed_km(tenant, driver, msg, text):
+            return
         answer = re.fullmatch(r"(oui|non)\W*(\d[\d .]*)?\W*", text.lower())
         if answer:
             change = None if answer[2] else self.store.pending_vehicle_change(
@@ -1043,6 +1050,10 @@ class Agent:
         return result
 
     def _dashboard(self, tenant, driver, vehicle, msg, ex: Extraction, sure, key=None, sha256=None) -> None:
+        if not sure and vehicle and ex.odometer_km and not ex.missing_required():
+            # Lecture incertaine mais un chiffre est lu : le chauffeur confirme ou corrige d'un appui, plutôt
+            # que de renvoyer une photo qui ne sera pas meilleure.
+            return self._propose_km(tenant, driver, vehicle, msg, ex, key, sha256)
         recorded = False
         rules = tenant.rules
         blocking: list[Anomaly] = []      # relevé non retenu, le référent tranche
@@ -1144,6 +1155,88 @@ class Agent:
                                           f"voyant(s) allumé(s) — {lights}.")
         question = [("Oui", f"vq:o:{reading_id.hex}"), ("Non", f"vq:n:{reading_id.hex}")] if change else None
         self.reply(tenant, msg.chat_id, text, driver, buttons=question)
+
+    # -- kilométrage lu avec un doute : confirmation du chauffeur --------------------------------------------
+
+    def _propose_km(self, tenant, driver, vehicle, msg, ex: Extraction, key, sha256) -> None:
+        ref = uuid.uuid4().hex
+        self.store.set_chat_state(tenant.id, msg.chat_id, {
+            "etape": "km_confirmer", "ref": ref, "vehicule": vehicle.id.hex, "km": ex.odometer_km,
+            "carburant": ex.fuel_level_pct, "voyants": ex.warning_lights, "moteur": ex.engine_running,
+            "heure": ex.display_time.isoformat(timespec="minutes") if ex.display_time else None,
+            "plaque": ex.plate_seen, "resume": ex.summary, "confiance": ex.confidence,
+            "piece": key, "sha256": sha256, "envoye_le": msg.sent_at.isoformat()})
+        self.store.audit(tenant.id, "agent", "releve_a_confirmer", "vehicle", vehicle.id,
+                         {"km": ex.odometer_km, "confidence": ex.confidence, "key": key})
+        fuel = f" et un niveau de carburant d'environ {ex.fuel_level_pct:.0f} %" if ex.fuel_level_pct is not None else ""
+        text = f"J'ai lu {num(ex.odometer_km)} km au compteur{fuel}. Est-ce bien le kilométrage affiché ?"
+        if self.has_buttons:
+            return self.reply(tenant, msg.chat_id, text, driver,
+                              buttons=[("✅ Oui, c'est juste", f"km:o:{ref}"), ("✏️ Non, je corrige", f"km:c:{ref}")])
+        self.reply(tenant, msg.chat_id, text + " Répondez OUI, ou écrivez le bon kilométrage en chiffres.", driver)
+
+    def _km_state(self, tenant, chat_id) -> dict | None:
+        state = self.store.chat_state(tenant.id, chat_id,
+                                      datetime.now(timezone.utc) - timedelta(minutes=KM_STATE_MINUTES))
+        return state if state and state.get("etape") == "km_confirmer" else None
+
+    def _km_answer(self, tenant, driver, chat_id, verb: str, ref: str) -> str | None:
+        state = self._km_state(tenant, chat_id)
+        if not state or state.get("ref") != ref:
+            return "Ce relevé a déjà reçu une réponse ou n'est plus d'actualité. Renvoyez une photo si besoin."
+        if verb == "o":
+            self._confirm_km(tenant, driver, chat_id, state, None)
+            return None
+        if verb == "c":
+            return "Écrivez le kilométrage affiché au compteur, en chiffres (par exemple 121411)."
+        raise ValueError(f"Réponse inconnue : km:{verb}")
+
+    def _typed_km(self, tenant, driver, msg, text: str) -> bool:
+        """Réponse tapée au kilométrage proposé : « oui », ou le bon chiffre. True si elle est prise en charge."""
+        state = self._km_state(tenant, msg.chat_id)
+        if not state:
+            return False
+        folded = _fold(text).strip(" .!")
+        if folded in ("oui", "ok", "c'est juste", "juste"):
+            self._confirm_km(tenant, driver, msg.chat_id, state, None)
+            return True
+        if folded == "non":
+            self.reply(tenant, msg.chat_id, "Écrivez le kilométrage affiché au compteur, en chiffres "
+                                            "(par exemple 121411).", driver)
+            return True
+        m = re.fullmatch(r"(\d[\d .\u202f\u00a0]*)\s*(?:km)?", text.strip(), flags=re.IGNORECASE)
+        if not m:
+            return False   # autre message : la question reste ouverte jusqu'à son expiration
+        km = int(re.sub(r"\D", "", m[1]))
+        if not 0 < km < 3_000_000:
+            self.reply(tenant, msg.chat_id, "Ce kilométrage n'est pas valable. Écrivez les chiffres du compteur, "
+                                            "par exemple 121411.", driver)
+            return True
+        self._confirm_km(tenant, driver, msg.chat_id, state, float(km))
+        return True
+
+    def _confirm_km(self, tenant, driver, chat_id, state: dict, typed: float | None) -> None:
+        """Kilométrage confirmé (ou corrigé) par le chauffeur : le relevé suit le chemin d'une lecture sûre,
+        avec tous ses contrôles (recul du compteur, écart GPS, autre véhicule...)."""
+        self.store.set_chat_state(tenant.id, chat_id, None)
+        vehicle = self.store.get_vehicle(tenant.id, uuid.UUID(hex=state["vehicule"]))
+        km = typed if typed is not None else float(state["km"])
+        self.store.audit(tenant.id, "chauffeur", "releve_corrige" if typed is not None and typed != state["km"]
+                         else "releve_confirme", "vehicle", vehicle.id if vehicle else None,
+                         {"lu": state["km"], "retenu": km, "confidence": state.get("confiance")})
+        ex = Extraction(kind="tableau_de_bord", confidence=1.0, summary=state.get("resume") or "",
+                        odometer_km=km, fuel_level_pct=state.get("carburant"),
+                        display_time=_as_time(state.get("heure")), plate_seen=state.get("plaque"),
+                        warning_lights=list(state.get("voyants") or []), engine_running=state.get("moteur"))
+        msg = SimpleNamespace(chat_id=chat_id, sent_at=datetime.fromisoformat(state["envoye_le"]), text=None)
+        self._dashboard(tenant, driver, vehicle, msg, ex, True, state.get("piece"), state.get("sha256"))
+        if typed is not None and typed != state["km"]:
+            label = vehicle.label if vehicle else "sans véhicule"
+            self.store.audit(tenant.id, "agent", "releve_saisi", "vehicle", vehicle.id if vehicle else None,
+                             {"km": km})
+            self.notify_referents(tenant, f"{label} : kilométrage corrigé à la main par {driver.full_name} : "
+                                          f"{num(km)} km (photo lue {num(state['km'])} km).",
+                                  photo_key=state.get("piece"))
 
     def _wialon_km(self, vehicle) -> float | None:
         """Compteur Wialon du véhicule, None s'il n'est pas lisible."""
@@ -1480,6 +1573,13 @@ def _engine_off(ex: Extraction, rules) -> bool:
     if ex.engine_running is not None:
         return not ex.engine_running
     return len(ex.warning_lights) >= rules.bulb_check_min_lights
+
+
+def _as_time(value):
+    try:
+        return datetime.strptime(value, "%H:%M").time() if value else None
+    except ValueError:
+        return None
 
 
 def _fuel_text(pct, capacity) -> str:
