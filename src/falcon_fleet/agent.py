@@ -81,8 +81,9 @@ DRIVER_MENU = [["📅 Mes échéances", "💰 Mon solde"], ["❓ Aide"]]
 MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "recus a verifier": "a_verifier",
                 "declarer un accident": "accident",
                 "aide": "aide", "mes echeances": "echeances", "mon solde": "solde"}
-DRIVER_BUTTONS = ("vq", "aq", "sq", "km")   # réponses du chauffeur (changement de véhicule, avance, sinistre,
-                                            # kilométrage lu à confirmer)
+DRIVER_BUTTONS = ("vq", "aq", "sq", "km", "vy")   # réponses du chauffeur (changement de véhicule, avance,
+                                                  # sinistre, kilométrage à confirmer, voyants au contact)
+LIGHTS_QUESTION = "Démarrez le moteur : les voyants s'éteignent-ils tous ?"
 KM_STATE_MINUTES = 120   # kilométrage proposé au chauffeur : sa réponse (bouton ou chiffre tapé) doit suivre
 ADVANCE_STATE_MINUTES = 15   # « Autre montant » : le montant tapé doit suivre dans ce délai
 METHODS = {"especes": "especes", "espèces": "especes", "cash": "especes", "mobile": "mobile_money",
@@ -241,6 +242,8 @@ class Agent:
             return self._claim_answer(tenant, driver, chat_id, verb, ref)
         if kind == "km":
             return self._km_answer(tenant, driver, chat_id, verb, ref)
+        if kind == "vy":
+            return self._lights_answer(tenant, driver, verb, ref)
         yes = verb == "o"
         if kind == "vq":
             change = self.store.pending_vehicle_change(
@@ -574,7 +577,7 @@ class Agent:
             return self._deadlines(tenant, driver, msg.chat_id, today)
         if command == "/solde" or choice == "solde":
             return self._driver_balance(tenant, driver, msg.chat_id)
-        if text and self._typed_km(tenant, driver, msg, text):
+        if text and not (msg.photo_file_id or msg.document_file_id) and self._typed_km(tenant, driver, msg, text):
             return
         answer = re.fullmatch(r"(oui|non)\W*(\d[\d .]*)?\W*", text.lower())
         if answer:
@@ -1140,48 +1143,96 @@ class Agent:
                                           + "".join(f"\n• {a.text}" for a in notes))
         if recorded:
             self._sync_wialon(tenant, vehicle, driver, reading_id, ex.odometer_km, key)
+        lights_question = None
         if ex.warning_lights and _engine_off(ex, rules):
-            # Contact mis, moteur à l'arrêt : les voyants s'allument pour le test des ampoules, pas une panne.
-            text += (" Moteur à l'arrêt : les voyants allumés au contact ne sont pas signalés. Si un voyant "
-                     "reste allumé moteur démarré, renvoie une photo moteur en marche.")
+            # Contact mis, moteur à l'arrêt : les voyants s'allument pour le test des ampoules. Ils sont relevés,
+            # et le chauffeur dit d'un appui s'ils s'éteignent au démarrage.
+            text += (f" Voyants allumés au contact : {', '.join(ex.warning_lights)}. C'est normal moteur à l'arrêt.")
+            if self.has_buttons:
+                lights_question = (LIGHTS_QUESTION, [("✅ Tous éteints", f"vy:e:{reading_id.hex}"),
+                                                     ("⚠️ Un voyant reste allumé", f"vy:a:{reading_id.hex}")])
+            else:
+                text += " Si un voyant reste allumé moteur démarré, renvoyez une photo moteur en marche."
         elif ex.warning_lights:
-            lights = ", ".join(ex.warning_lights)
-            if change:
-                vehicle = change[0]
-            self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
-                                                         msg.sent_at, f"Voyants allumés : {lights}"))
-            text += f" Voyant(s) allumé(s) : {lights}. Le référent est prévenu."
-            self.notify_referents(tenant, f"{driver.full_name} ({vehicle.label if vehicle else 'sans véhicule'}) : "
-                                          f"voyant(s) allumé(s) — {lights}.")
+            text += self._report_lights(tenant, driver, change[0] if change else vehicle, msg.sent_at,
+                                        ex.warning_lights, key)
         question = [("Oui", f"vq:o:{reading_id.hex}"), ("Non", f"vq:n:{reading_id.hex}")] if change else None
+        if lights_question and not question:
+            self.reply(tenant, msg.chat_id, f"{text}\n\n{lights_question[0]}", driver, buttons=lights_question[1])
+            return
         self.reply(tenant, msg.chat_id, text, driver, buttons=question)
+        if lights_question:
+            self.reply(tenant, msg.chat_id, lights_question[0], driver, buttons=lights_question[1])
+
+    def _report_lights(self, tenant, driver, vehicle, when, lights: list[str], key=None) -> str:
+        """Voyants allumés moteur en marche : incident ouvert et référents prévenus."""
+        listed = ", ".join(lights)
+        self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
+                                                     when, f"Voyants allumés : {listed}"))
+        self.notify_referents(tenant, f"{driver.full_name} ({vehicle.label if vehicle else 'sans véhicule'}) : "
+                                      f"voyant(s) allumé(s) — {listed}.")
+        return f" Voyant(s) allumé(s) : {listed}. Le référent est prévenu."
+
+    def _lights_answer(self, tenant, driver, verb: str, ref: str) -> str | None:
+        """Réponse du chauffeur après le démarrage : les voyants vus au contact se sont-ils éteints ?"""
+        reading_id = uuid.UUID(hex=ref)
+        reading = self.store.reading_lights(tenant.id, reading_id)
+        if not reading or reading["driver_id"] != driver.id or verb not in ("e", "a"):
+            return "Cette question n'est plus d'actualité."
+        if self.store.alerts_sent(tenant.id, "voyants_contact", reading_id):
+            return "Vous avez déjà répondu pour ces voyants."
+        self.store.mark_alert_sent(tenant.id, "voyants_contact", reading_id, verb)
+        if verb == "e":
+            self.store.audit(tenant.id, "chauffeur", "voyants_eteints", "dashboard_reading", reading_id, None)
+            return "Merci, aucun voyant à signaler."
+        vehicle = self.store.get_vehicle(tenant.id, reading["vehicle_id"]) if reading["vehicle_id"] else None
+        lights = list(reading["warning_lights"] or [])
+        listed = ", ".join(lights) or "voyant non précisé"
+        self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
+                                                     datetime.now(timezone.utc),
+                                                     f"Voyant resté allumé moteur démarré (au contact : {listed})"))
+        self.notify_referents(tenant, f"⚠️ {driver.full_name} ({vehicle.label if vehicle else 'sans véhicule'}) : "
+                                      f"un voyant reste allumé moteur démarré. Voyants vus au contact : {listed}.",
+                              photo_key=reading["file_key"])
+        return ("Le référent est prévenu. Envoyez une photo du tableau de bord moteur en marche, "
+                "pour montrer le voyant resté allumé.")
 
     # -- kilométrage lu avec un doute : confirmation du chauffeur --------------------------------------------
 
     def _propose_km(self, tenant, driver, vehicle, msg, ex: Extraction, key, sha256) -> None:
         ref = uuid.uuid4().hex
-        self.store.set_chat_state(tenant.id, msg.chat_id, {
-            "etape": "km_confirmer", "ref": ref, "vehicule": vehicle.id.hex, "km": ex.odometer_km,
-            "carburant": ex.fuel_level_pct, "voyants": ex.warning_lights, "moteur": ex.engine_running,
-            "heure": ex.display_time.isoformat(timespec="minutes") if ex.display_time else None,
-            "plaque": ex.plate_seen, "resume": ex.summary, "confiance": ex.confidence,
-            "piece": key, "sha256": sha256, "envoye_le": msg.sent_at.isoformat()})
+        lights = list(ex.warning_lights)
+        lights_text = ""
+        if lights and not _engine_off(ex, tenant.rules):
+            # Voyant allumé moteur en marche : signalé tout de suite, même si le kilométrage n'est jamais confirmé.
+            lights_text = self._report_lights(tenant, driver, vehicle, msg.sent_at, lights, key)
+            lights = []
         self.store.audit(tenant.id, "agent", "releve_a_confirmer", "vehicle", vehicle.id,
                          {"km": ex.odometer_km, "confidence": ex.confidence, "key": key})
         fuel = f" et un niveau de carburant d'environ {ex.fuel_level_pct:.0f} %" if ex.fuel_level_pct is not None else ""
         text = f"J'ai lu {num(ex.odometer_km)} km au compteur{fuel}. Est-ce bien le kilométrage affiché ?"
         if self.has_buttons:
-            return self.reply(tenant, msg.chat_id, text, driver,
-                              buttons=[("✅ Oui, c'est juste", f"km:o:{ref}"), ("✏️ Non, je corrige", f"km:c:{ref}")])
-        self.reply(tenant, msg.chat_id, text + " Répondez OUI, ou écrivez le bon kilométrage en chiffres.", driver)
+            self.reply(tenant, msg.chat_id, text + lights_text, driver,
+                       buttons=[("✅ Oui, c'est juste", f"km:o:{ref}"), ("✏️ Non, je corrige", f"km:c:{ref}")])
+        else:
+            self.reply(tenant, msg.chat_id, text + " Répondez OUI, ou écrivez le bon kilométrage en chiffres."
+                       + lights_text, driver)
+        # Question posée : la réponse est attendue (une question non reçue ne doit pas pouvoir être confirmée).
+        self.store.set_chat_state(tenant.id, msg.chat_id, {
+            "etape": "km_confirmer", "ref": ref, "chauffeur": driver.id.hex, "vehicule": vehicle.id.hex,
+            "km": ex.odometer_km, "carburant": ex.fuel_level_pct, "voyants": lights, "moteur": ex.engine_running,
+            "heure": ex.display_time.isoformat(timespec="minutes") if ex.display_time else None,
+            "plaque": ex.plate_seen, "resume": ex.summary, "confiance": ex.confidence,
+            "piece": key, "sha256": sha256, "envoye_le": msg.sent_at.isoformat()})
 
-    def _km_state(self, tenant, chat_id) -> dict | None:
+    def _km_state(self, tenant, chat_id, driver) -> dict | None:
         state = self.store.chat_state(tenant.id, chat_id,
                                       datetime.now(timezone.utc) - timedelta(minutes=KM_STATE_MINUTES))
-        return state if state and state.get("etape") == "km_confirmer" else None
+        ok = state and state.get("etape") == "km_confirmer" and state.get("chauffeur") == driver.id.hex
+        return state if ok else None
 
     def _km_answer(self, tenant, driver, chat_id, verb: str, ref: str) -> str | None:
-        state = self._km_state(tenant, chat_id)
+        state = self._km_state(tenant, chat_id, driver)
         if not state or state.get("ref") != ref:
             return "Ce relevé a déjà reçu une réponse ou n'est plus d'actualité. Renvoyez une photo si besoin."
         if verb == "o":
@@ -1193,7 +1244,7 @@ class Agent:
 
     def _typed_km(self, tenant, driver, msg, text: str) -> bool:
         """Réponse tapée au kilométrage proposé : « oui », ou le bon chiffre. True si elle est prise en charge."""
-        state = self._km_state(tenant, msg.chat_id)
+        state = self._km_state(tenant, msg.chat_id, driver)
         if not state:
             return False
         folded = _fold(text).strip(" .!")

@@ -39,6 +39,7 @@ class Store(Protocol):
     def set_reading_wialon(self, tenant_id: UUID, reading_id: UUID, status: str,
                            previous_km: float | None) -> None: ...
     def wialon_reading(self, tenant_id: UUID, reading_id: UUID) -> dict | None: ...
+    def reading_lights(self, tenant_id: UUID, reading_id: UUID) -> dict | None: ...
     def pending_vehicle_change(self, tenant_id: UUID, driver_id: UUID, since: datetime) -> dict | None: ...
     def recent_readings(self, tenant_id: UUID, vehicle_id: UUID, since: datetime) -> list[dict]: ...
     def set_vehicle_change(self, tenant_id: UUID, reading_id: UUID, status: str, expected: str) -> bool: ...
@@ -268,6 +269,12 @@ class PostgresStore:
         with self._tx(tenant_id) as c:
             return c.execute(f"""SELECT {WIALON_READING} FROM dashboard_readings r
                                  LEFT JOIN vehicles v ON v.id = r.vehicle_id WHERE r.id = %s""", (reading_id,)).fetchone()
+
+    def reading_lights(self, tenant_id, reading_id):
+        """Voyants relevés sur une photo du tableau de bord : véhicule, chauffeur, voyants, photo."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT vehicle_id, driver_id, warning_lights, file_key, read_at
+                                FROM dashboard_readings WHERE id = %s""", (reading_id,)).fetchone()
 
     def wialon_readings(self, tenant_id, since):
         """Compteurs Wialon à valider ou en erreur, et ceux recalés ou annulés depuis « since »."""
@@ -914,6 +921,10 @@ class MemoryStore:
         rid = uuid.uuid4()
         self.readings.append({"id": rid, "tenant_id": tenant_id, **reading})
         return rid
+
+    def reading_lights(self, tenant_id, reading_id):
+        r = next((r for r in self.readings if r["tenant_id"] == tenant_id and r["id"] == reading_id), None)
+        return {k: r.get(k) for k in ("vehicle_id", "driver_id", "warning_lights", "file_key", "read_at")} if r else None
 
     def dashboard_readings(self, tenant_id, vehicle_id, start, end):
         return sorted((r for r in self.readings if r["tenant_id"] == tenant_id and r["vehicle_id"] == vehicle_id

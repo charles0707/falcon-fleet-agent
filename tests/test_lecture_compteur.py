@@ -2,9 +2,13 @@
 quand la lecture reste incertaine (plutôt que « photo illisible »)."""
 
 import json
+from dataclasses import replace
+import os
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from PIL import Image
 
 from falcon_fleet.extraction import ZOOM_SCHEMA, Extractor, zoom_on
@@ -43,8 +47,14 @@ class Scripted:
 
 
 def test_agrandissement_de_lecran_du_compteur():
-    zoomed = Image.open(BytesIO(zoom_on(photo(), (0.39, 0.38, 0.56, 0.52))))
-    assert zoomed.width >= 1200 and zoomed.format == "PNG"
+    img = Image.new("RGB", (960, 1280), (40, 40, 40))
+    img.paste((255, 140, 0), (374, 486, 538, 666))   # écran orange
+    out = BytesIO()
+    img.save(out, "JPEG")
+    zoomed = Image.open(BytesIO(zoom_on(out.getvalue(), (0.39, 0.38, 0.56, 0.52)))).convert("RGB")
+    assert zoomed.width >= 1200 and zoomed.width / zoomed.height < 1.5   # l'écran, pas la photo entière
+    r, g, b = zoomed.getpixel((zoomed.width // 2, zoomed.height // 2))
+    assert r > 200 and b < 80   # le centre de l'agrandissement est bien l'écran
     assert zoom_on(b"pas une image", (0.1, 0.1, 0.2, 0.2)) is None
 
 
@@ -75,6 +85,19 @@ def test_zoom_moins_sur_garde_la_premiere_lecture():
                      "fuel_level_pct": None, "confidence": 0.5})
     ex = Extractor(client=fake).extract(photo(), "image/jpeg")
     assert (ex.odometer_km, ex.confidence, ex.zoomed) == (121411, 0.8, False)
+
+
+def test_barres_incoherentes_ne_remplacent_pas_la_jauge():
+    fake = Scripted({**DASHBOARD, "odometer_km": 121411, "fuel_level_pct": 30, "confidence": 0.8},
+                    {"odometer_km": 121411, "digits": "121411", "fuel_bars_lit": 9, "fuel_bars_total": 8,
+                     "fuel_level_pct": 90, "confidence": 0.95})
+    assert Extractor(client=fake).extract(photo(), "image/jpeg").fuel_level_pct == 30
+
+
+def test_zoom_en_panne_garde_la_premiere_lecture():
+    fake = Scripted({**DASHBOARD, "odometer_km": 121411, "confidence": 0.8})   # pas de réponse pour le zoom
+    ex = Extractor(client=fake).extract(photo(), "image/jpeg")
+    assert len(fake.calls) == 2 and ex.odometer_km == 121411 and not ex.zoomed
 
 
 def test_consigne_7_segments():
@@ -126,9 +149,78 @@ def test_sans_boutons_le_chauffeur_repond_oui(world):
     assert vehicle.odometer_km == 121_411
 
 
+def test_legende_dune_photo_nest_pas_une_reponse(world):
+    store, tenant, vehicle, _ = world
+    vehicle.odometer_km = 121_000
+    agent, tg = buttons_agent(world, uncertain())
+    agent.handle(tenant, msg(1, photo="d1"))
+    agent.handle(tenant, replace(msg(2, photo="d2"), text="121500"))   # nouvelle photo légendée : relue, pas prise pour la réponse
+    assert vehicle.odometer_km == 121_000 and len(tg.alerts) == 2
+
+
+def test_voyants_au_contact_question_par_boutons(world):
+    store, tenant, vehicle, _ = world
+    agent, tg = buttons_agent(world, FakeReader(kind="tableau_de_bord", odometer_km=214_796.0, engine_running=False,
+                                                warning_lights=["batterie", "huile", "moteur", "ABS", "frein"],
+                                                amount_fcfa=None, liters=None))
+    vehicle.odometer_km = 214_000
+    agent.handle(tenant, msg(photo="d1"))
+    [(chat, text, buttons, _)] = tg.alerts
+    assert "Voyants allumés au contact : batterie, huile, moteur, ABS, frein" in text
+    assert "s'éteignent-ils tous" in text and not store.incidents and not tg.texts(REFERENT)
+    assert [b[0] for b in buttons] == ["✅ Tous éteints", "⚠️ Un voyant reste allumé"]
+    agent.handle_callback(tenant, press(buttons[1][1], chat=DRIVER_CHAT))
+    assert len(store.incidents) == 1 and "Le référent est prévenu" in tg.answers[-1]
+    assert any("reste allumé moteur démarré" in t and "ABS" in t for t in tg.texts(REFERENT))
+    agent.handle_callback(tenant, press(buttons[1][1], chat=DRIVER_CHAT))   # second appui
+    assert len(store.incidents) == 1 and "déjà répondu" in tg.answers[-1]
+
+
+def test_voyants_eteints_au_demarrage(world):
+    store, tenant, vehicle, _ = world
+    agent, tg = buttons_agent(world, FakeReader(kind="tableau_de_bord", odometer_km=214_796.0, engine_running=False,
+                                                warning_lights=["batterie"], amount_fcfa=None, liters=None))
+    vehicle.odometer_km = 214_000
+    agent.handle(tenant, msg(photo="d1"))
+    agent.handle_callback(tenant, press(tg.alerts[0][2][0][1], chat=DRIVER_CHAT))
+    assert not store.incidents and tg.answers[-1] == "Merci, aucun voyant à signaler."
+
+
+def test_voyant_moteur_en_marche_signale_meme_sans_confirmation(world):
+    store, tenant, vehicle, _ = world
+    vehicle.odometer_km = 121_000
+    agent, tg = buttons_agent(world, uncertain(engine_running=True, warning_lights=["huile"]))
+    agent.handle(tenant, msg(photo="d1"))
+    assert len(store.incidents) == 1 and "121 411 km" in tg.alerts[0][1] and "huile" in tg.alerts[0][1]
+
+
 def test_kilometrage_non_lu_redemande_une_photo(world):
     store, tenant, vehicle, _ = world
     agent, tg = buttons_agent(world, FakeReader(kind="tableau_de_bord", odometer_km=None, confidence=0.3,
                                                 amount_fcfa=None, liters=None, unreadable_fields=["odometer_km"]))
     agent.handle(tenant, msg(photo="d1"))
     assert "le kilométrage" in tg.texts(DRIVER_CHAT)[0] and not tg.alerts
+
+
+# -- photos réelles envoyées par CHARLES (09/12/2026) -------------------------------------------------------
+
+PHOTOS = Path(__file__).parent / "photos"
+REAL = [  # photo, cadre de l'écran (gauche, haut, droite, bas), kilométrage, niveau de carburant attendu (%)
+    ("compteur-lcd-orange-121411.jpg", (0.394, 0.385, 0.557, 0.523), 121_411, (10, 40)),   # 2 barres, 0 à 1
+    ("compteur-lcd-rouge-123711.jpg", (0.748, 0.376, 0.994, 0.558), 123_711, (20, 50)),    # 4 barres, sous ½
+    ("compteur-lcd-orange-214796.jpg", (0.276, 0.348, 0.443, 0.488), 214_796, (10, 40)),   # 2 barres, voyants
+]
+
+
+@pytest.mark.parametrize("name,box,km,fuel", REAL)
+def test_agrandissement_des_photos_reelles(name, box, km, fuel):
+    zoomed = Image.open(BytesIO(zoom_on((PHOTOS / name).read_bytes(), box)))
+    assert zoomed.width >= 1200 and zoomed.height > 300
+
+
+@pytest.mark.skipif(not os.environ.get("ANTHROPIC_API_KEY"), reason="lecture réelle : clé ANTHROPIC_API_KEY requise")
+@pytest.mark.parametrize("name,box,km,fuel", REAL)
+def test_lecture_reelle_des_compteurs_lcd(name, box, km, fuel):
+    ex = Extractor().extract((PHOTOS / name).read_bytes(), "image/jpeg")
+    assert ex.kind == "tableau_de_bord" and ex.odometer_km == km
+    assert ex.fuel_level_pct is not None and fuel[0] <= ex.fuel_level_pct <= fuel[1]

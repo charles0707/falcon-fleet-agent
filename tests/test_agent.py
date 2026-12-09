@@ -170,7 +170,8 @@ def test_voyants_moteur_a_l_arret_ne_sont_pas_signales(world):
                                             warning_lights=["huile moteur", "batterie"], amount_fcfa=None, liters=None))
     agent.handle(tenant, msg(photo="f1"))
     assert vehicle.odometer_km == 170_264.0 and not store.incidents
-    assert "Moteur à l'arrêt" in tg.texts(DRIVER_CHAT)[0] and not tg.texts(REFERENT)
+    reply = tg.texts(DRIVER_CHAT)[0]
+    assert "Voyants allumés au contact : huile moteur, batterie" in reply and not tg.texts(REFERENT)
 
 
 def test_beaucoup_de_voyants_sans_compte_tours_lisible_est_le_test_des_ampoules(world):
