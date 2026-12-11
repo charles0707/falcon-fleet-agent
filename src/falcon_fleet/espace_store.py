@@ -260,6 +260,25 @@ class EspaceStore(PostgresStore):
         with self._tx(tenant_id) as c:
             return c.execute(query, [tenant_id, actor] + [values[k] for k in cols]).fetchone()["id"]
 
+    def delete_claim(self, tenant_id: UUID, claim_id: UUID) -> dict | None:
+        """Faux sinistre (essai, erreur) : efface le dossier, ses pièces et l'incident « accident » qui l'a
+        ouvert ; un séjour au garage lié est gardé, détaché du dossier. Renvoie ce qui a été effacé."""
+        with self._tx(tenant_id) as c:
+            cl = c.execute("""SELECT cl.id, cl.incident_id, cl.occurred_at, cl.status, v.label AS vehicle_label,
+                                     d.full_name AS driver_name
+                                FROM claims cl LEFT JOIN vehicles v ON v.id = cl.vehicle_id
+                                LEFT JOIN drivers d ON d.id = cl.driver_id
+                               WHERE cl.id = %s FOR UPDATE OF cl""", (claim_id,)).fetchone()
+            if cl is None:
+                return None
+            pieces = c.execute("DELETE FROM vehicle_pieces WHERE claim_id = %s RETURNING id", (claim_id,)).fetchall()
+            c.execute("UPDATE garage_stays SET claim_id = NULL WHERE claim_id = %s", (claim_id,))
+            c.execute("DELETE FROM claims WHERE id = %s", (claim_id,))
+            if cl["incident_id"]:
+                c.execute("UPDATE garage_stays SET incident_id = NULL WHERE incident_id = %s", (cl["incident_id"],))
+                c.execute("DELETE FROM incidents WHERE id = %s", (cl["incident_id"],))
+            return {**cl, "pieces": len(pieces)}
+
     def update_claim(self, tenant_id: UUID, claim_id: UUID, values: dict) -> bool:
         cols = [k for k in values if k in CLAIM_FIELDS]
         if not cols:

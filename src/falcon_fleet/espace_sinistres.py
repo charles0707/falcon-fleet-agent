@@ -23,6 +23,7 @@ from .files import compress_image
 MESSAGES = {
     "sinistre_cree": "Dossier sinistre ouvert.",
     "sinistre_maj": "Dossier sinistre enregistré.",
+    "sinistre_supprime": "Sinistre supprimé : le dossier, ses photos et le signalement ont été effacés.",
     "sinistre_piece": "Pièce rangée dans le dossier du sinistre (et dans le dossier administratif du véhicule).",
 }
 ERRORS = {
@@ -113,7 +114,9 @@ SINISTRE = """{% extends "base" %}{% from "sinistre_macros" import yesno %}{% bl
 <label>Franchise (FCFA)<input name="deductible_fcfa" inputmode="numeric" value="{{ amount(c.deductible_fcfa) }}" {{ 'disabled' if ro }}></label>
 <label>Indemnité reçue (FCFA)<input name="compensation_fcfa" inputmode="numeric" value="{{ amount(c.compensation_fcfa) }}" {{ 'disabled' if ro }}></label>
 {% if not ro %}<button class="btn primary">Enregistrer</button>{% endif %}</form>
-{% if c.created_by == 'chauffeur' %}<p class="note">Dossier ouvert par le signalement de {{ c.driver_name or 'chauffeur' }} sur Telegram{% if c.driver_step %} · questions en cours au chauffeur{% endif %}. Passer l'état à « Clos » clôt aussi l'incident.</p>{% endif %}</section>
+{% if c.created_by == 'chauffeur' %}<p class="note">Dossier ouvert par le signalement de {{ c.driver_name or 'chauffeur' }} sur Telegram{% if c.driver_step %} · questions en cours au chauffeur{% endif %}. Passer l'état à « Clos » clôt aussi l'incident.</p>{% endif %}
+{% if not ro %}<form method="post" action="{{ base }}/sinistres/{{ c.id }}/supprimer" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ csrf }}">
+<details class="confirm"><summary class="btn danger">Supprimer ce sinistre</summary><p class="note">Pour un faux sinistre (essai, erreur de déclaration) : le dossier, ses photos et le signalement du chauffeur sont effacés définitivement. Un vrai sinistre sans suite se clôt avec l'état « Clos ».</p><button class="btn danger">Confirmer la suppression</button></details></form>{% endif %}</section>
 
 <div style="display:grid;gap:20px;align-content:start">
 <section class="panel"><div class="panel-head"><h2>Pièces</h2><span>{{ pieces|length }} pièce{{ 's' if pieces|length > 1 }}</span></div>
@@ -362,6 +365,19 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         st.audit(t.id, user["actor"], "sinistre_maj", "claim", claim_id,
                  {"etat": status, "responsabilite": values["liability"]})
         return back(slug, f"/{claim_id}", "ok=sinistre_maj")
+
+    @r.post("/sinistres/{claim_id}/supprimer")
+    async def claim_delete(request: Request, slug: str, claim_id: UUID):
+        form = await request.form()
+        t, user = manager(request, slug, form)
+        gone = st.delete_claim(t.id, claim_id)
+        if gone is None:
+            raise HTTPException(status_code=404)
+        day = gone["occurred_at"].astimezone(t.tz)
+        st.audit(t.id, user["actor"], "sinistre_supprime", "claim", claim_id,
+                 {"date": f"{day:%d/%m/%Y %H:%M}", "vehicule": gone["vehicle_label"], "chauffeur": gone["driver_name"],
+                  "etat": gone["status"], "pieces": gone["pieces"], "incident": str(gone["incident_id"] or "")})
+        return RedirectResponse(f"/espace/{slug}/sinistres?annee={day.year}&ok=sinistre_supprime", status_code=303)
 
     @r.post("/sinistres/{claim_id}/pieces")
     async def claim_piece(request: Request, slug: str, claim_id: UUID):
