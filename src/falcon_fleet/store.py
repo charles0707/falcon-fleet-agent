@@ -577,13 +577,16 @@ class PostgresStore:
         le dernier affecté à ce véhicule, ou si une affectation plus récente que la prise fait foi.
         Renvoie les chauffeurs retirés du véhicule (liste vide si rien n'a changé), ou None sans changement."""
         with self._tx(tenant_id) as c:
+            # Le véhicule d'abord : deux prises simultanées du même véhicule passent l'une après l'autre.
+            if c.execute("SELECT 1 FROM vehicles WHERE id = %s FOR UPDATE", (vehicle_id,)).fetchone() is None:
+                return None
             d = c.execute("SELECT vehicle_id, active FROM drivers WHERE id = %s FOR UPDATE", (driver_id,)).fetchone()
             if d is None or not d["active"]:
                 return None
-            latest = c.execute("""SELECT driver_id FROM driver_assignments WHERE vehicle_id = %s AND ended_at IS NULL
-                                  ORDER BY started_at DESC LIMIT 1""", (vehicle_id,)).fetchone()
-            if d["vehicle_id"] == vehicle_id and latest and latest["driver_id"] == driver_id:
-                return None
+            holders = {r["driver_id"] for r in c.execute(
+                "SELECT driver_id FROM driver_assignments WHERE vehicle_id = %s AND ended_at IS NULL", (vehicle_id,))}
+            if d["vehicle_id"] == vehicle_id and holders == {driver_id}:
+                return None   # déjà seul affecté à ce véhicule : l'affectation continue
             if c.execute("""SELECT 1 FROM driver_assignments WHERE (driver_id = %s OR vehicle_id = %s)
                               AND started_at >= %s""", (driver_id, vehicle_id, at)).fetchone():
                 return None   # une affectation plus récente que la prise fait foi
@@ -1225,10 +1228,12 @@ class MemoryStore:
 
     def custody_assign(self, tenant_id, driver_id, vehicle_id, at, actor=None):
         d = self.drivers.get(driver_id)
-        if d is None or not d.active or d.vehicle_id == vehicle_id:
+        if d is None or not d.active:
             return None
         others = [o.id for o in self.drivers.values()
                   if o.tenant_id == tenant_id and o.id != driver_id and o.vehicle_id == vehicle_id]
+        if d.vehicle_id == vehicle_id and not others:
+            return None
         for o in others:
             self.drivers[o].vehicle_id = None
         d.vehicle_id = vehicle_id

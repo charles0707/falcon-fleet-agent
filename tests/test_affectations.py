@@ -168,6 +168,10 @@ def test_la_prise_du_vehicule_vaut_affectation(parc):
                             (t.id,)).fetchone()[0]
     assert abs((started - taken).total_seconds()) < 1                            # à l'heure de la prise
     assert store.driver_at(t.id, v1, datetime.now(UTC)) == maiga
+    # Un autre chauffeur resté ouvert sur le véhicule (saisie ancienne) est retiré à la prise suivante.
+    store.update_driver(t.id, bruno, vehicle_id=v1, active=True)
+    store.update_driver(t.id, maiga, vehicle_id=v1, active=True)
+    assert store.custody_assign(t.id, maiga, v1, datetime.now(UTC)) == [bruno]
     # Reprise du même véhicule le lendemain par le même chauffeur : l'affectation continue.
     assert store.custody_assign(t.id, maiga, v1, datetime.now(UTC)) is None
     # Le chauffeur passe sur un autre véhicule : sa période sur le premier se ferme.
