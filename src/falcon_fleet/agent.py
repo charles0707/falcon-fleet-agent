@@ -283,7 +283,7 @@ class Agent:
                 tenant.id, driver.id, sinistres.photo_window(datetime.now(timezone.utc))) if driver else None
             if not claim or claim["id"].hex != ref:
                 return "Ce signalement n'est plus en cours. Écrivez au référent si besoin."
-            vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
+            vehicle = self._current_vehicle(tenant, driver)
             claim_id, who, veh = claim["id"], driver.full_name, vehicle.label if vehicle else "sans véhicule"
             notify = lambda text: self.notify_referents(tenant, text)  # noqa: E731
         updated = self.store.claim_driver_answer(tenant.id, claim_id, sinistres.STEP_OF_FIELD[field], field,
@@ -673,7 +673,7 @@ class Agent:
         # L'agent lit la photo d'origine ; seule une version allégée est rangée.
         stored, media_type_out = compress_image(content, media_type)
         key = self.files.save(tenant.slug, stored, media_type_out)
-        vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
+        vehicle = self._current_vehicle(tenant, driver)
         custody = self._custody_state(tenant, driver, msg)
         if custody and custody.get("garde") == "remise":
             # Remise des clés : la photo est celle du véhicule sous la garde du chauffeur.
@@ -787,6 +787,16 @@ class Agent:
     def _to_manager(self, tenant) -> str:
         name = (tenant.settings.get("vehicle_manager") or "").strip()
         return f"à {name}" if name else "au gestionnaire des véhicules"
+
+    def _current_vehicle(self, tenant, driver):
+        """Véhicule que le chauffeur a en main : celui de sa garde en cours (« Je prends le véhicule »),
+        sinon celui qui lui est affecté. Une prise déclarée vaut affectation pour les reçus et signalements."""
+        held = self._held(tenant, driver)
+        if held:
+            vehicle = self.store.get_vehicle(tenant.id, held["vehicle_id"])
+            if vehicle:
+                return vehicle
+        return self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
 
     def _held(self, tenant, driver) -> dict | None:
         """Garde en cours du chauffeur (la plus récente)."""
@@ -917,10 +927,14 @@ class Agent:
         """Véhicule partagé ou remplacement : la plaque lue sur la pièce désigne le véhicule, quand elle
         correspond à un véhicule actif de la flotte ; sinon on garde le véhicule affecté au chauffeur."""
         seen = _norm(ex.plate_seen or "")
-        if len(seen) < 5 or (vehicle and vehicle.plate and _norm(vehicle.plate) == seen):
+        if len(seen) < 5 or (vehicle and vehicle.plate and _plate_close(vehicle.plate, seen)):
             return vehicle
-        matches = [v for v in self.store.list_vehicles(tenant.id)
+        fleet = self.store.list_vehicles(tenant.id)
+        matches = [v for v in fleet
                    if (v.plate and _norm(v.plate) == seen) or (not v.plate and _norm(v.label).startswith(seen))]
+        if not matches:
+            # Plaque manuscrite : une lettre mal lue (U lu J, O lu D…) ne doit pas faire perdre le véhicule.
+            matches = [v for v in fleet if v.plate and _plate_close(v.plate, seen)]
         if len(matches) != 1 or (vehicle and matches[0].id == vehicle.id):
             return vehicle
         found = matches[0]
@@ -1733,7 +1747,7 @@ class Agent:
     def _text(self, tenant: Tenant, driver: Driver, msg: IncomingMessage, text: str) -> None:
         lowered = f"{text.lower()} "
         kind = next((k for word, k in INCIDENT_WORDS.items() if word in lowered), None)
-        vehicle = self.store.get_vehicle(tenant.id, driver.vehicle_id) if driver.vehicle_id else None
+        vehicle = self._current_vehicle(tenant, driver)
         veh = vehicle.label if vehicle else "sans véhicule"
         claim = None if kind else self._claim_for_photo(tenant, driver)
         if claim and claim.get("driver_step") == "photos" and hasattr(self.store, "claim_location"):
@@ -1743,7 +1757,8 @@ class Agent:
             self.notify_referents(tenant, f"Lieu de l'accident de {driver.full_name} : {text[:300]}")
             return
         if kind:
-            incident_id = self.store.open_incident(tenant.id, Incident(kind, driver.vehicle_id, driver.id, msg.sent_at, text))
+            incident_id = self.store.open_incident(tenant.id, Incident(kind, vehicle.id if vehicle else driver.vehicle_id,
+                                                                       driver.id, msg.sent_at, text))
             self.store.audit(tenant.id, "agent", "incident_ouvert", "incident", incident_id, {"kind": kind})
             if kind == "accident" and self._open_claim(tenant, driver, msg, incident_id, text):
                 self.notify_referents(tenant, f"🚨 Accident signalé par {driver.full_name} ({veh}) : {text}\n"
@@ -1770,7 +1785,19 @@ def _alerts_link(tenant) -> str:
 
 
 def _plate_mismatch(vehicle, ex: Extraction) -> bool:
-    return bool(vehicle and vehicle.plate and ex.plate_seen and _norm(ex.plate_seen) != _norm(vehicle.plate))
+    return bool(vehicle and vehicle.plate and ex.plate_seen and not _plate_close(vehicle.plate, ex.plate_seen))
+
+
+def _plate_close(plate: str, seen: str) -> bool:
+    """Même plaque, à une lettre près : les chiffres doivent être identiques et à la même place,
+    une seule lettre peut différer (lecture d'une plaque manuscrite sur un reçu)."""
+    a, b = _norm(plate), _norm(seen)
+    if a == b:
+        return True
+    if len(a) != len(b) or len(a) < 5:
+        return False
+    diff = [(x, y) for x, y in zip(a, b) if x != y]
+    return len(diff) == 1 and diff[0][0].isalpha() and diff[0][1].isalpha()
 
 
 def _fold(text: str) -> str:
