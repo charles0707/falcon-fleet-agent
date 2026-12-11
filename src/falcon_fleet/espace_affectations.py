@@ -27,7 +27,8 @@ from .dashboard import Month
 log = logging.getLogger("falcon_fleet")
 
 SOURCES = {"reprise": "Reprise (début estimé)", "espace": "Espace client", "telegram": "Changement confirmé",
-           "periode": "Ajoutée après coup", "admin": "FALCON", "wialon": "Badge Wialon"}
+           "periode": "Ajoutée après coup", "admin": "FALCON", "wialon": "Badge Wialon",
+           "garde": "Prise du véhicule"}
 COLORS = 6
 
 MESSAGES = {

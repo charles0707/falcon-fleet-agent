@@ -102,3 +102,24 @@ def test_prise_avec_kilometrage_incertain_ne_perd_pas_la_garde(world):
     agent.handle(tenant, photo(2))
     [k] = store.open_custodies(tenant.id)
     assert k["driver_id"] == driver.id and not any("Est-ce bien le kilométrage" in t for t in tg.texts(DRIVER_CHAT))
+
+
+def test_la_prise_vaut_affectation(world):
+    """Le chauffeur qui prend le véhicule y devient affecté ; celui qui l'avait ne l'est plus."""
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.handle(tenant, say(1, "🔑 Je prends le véhicule", chat=OTHER_CHAT))
+    agent.handle(tenant, _photo_from(OTHER_CHAT, 2))
+    assert store.drivers[other.id].vehicle_id == vehicle.id
+    assert store.drivers[driver.id].vehicle_id is None
+    alert = tg.texts(REFERENT)[-1]
+    assert "YAO SERGE est désormais affecté au 4868 LL 01 · DOKKER" in alert and "KOUAKOU BRUNO n'y est plus" in alert
+    # Nouvelle prise du même véhicule par le même chauffeur : rien ne change, pas de nouvelle alerte.
+    count = len(tg.texts(REFERENT))
+    agent.handle(tenant, say(3, "🔑 Je prends le véhicule", chat=OTHER_CHAT))
+    agent.handle(tenant, _photo_from(OTHER_CHAT, 4))
+    assert len(tg.texts(REFERENT)) == count
+
+
+def _photo_from(chat, m):
+    from dataclasses import replace
+    return replace(photo(m), chat_id=chat, user_id=chat)
