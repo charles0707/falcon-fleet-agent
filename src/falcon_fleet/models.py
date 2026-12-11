@@ -86,6 +86,7 @@ class Expense:
     receipt_time: time | None = None
     file_sha256: str | None = None
     anomalies: list[dict] = field(default_factory=list)
+    full_tank: bool | None = None   # plein complet (True), appoint (False), non précisé (None)
 
 
 @dataclass

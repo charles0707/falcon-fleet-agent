@@ -27,7 +27,7 @@ def new_link_code() -> str:
 
 EXPENSE_COLUMNS = """e.id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.created_at, e.amount_fcfa,
                      e.liters, e.odometer_km, e.vendor, e.status, e.anomalies, e.receipt_file_key,
-                     e.receipt_number"""
+                     e.receipt_number, e.full_tank"""
 
 
 INVITE_DAYS = 7

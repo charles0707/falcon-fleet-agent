@@ -61,7 +61,7 @@ def test_recu_a_verifier_valide_par_bouton(world):
     store, tenant, *_ = world
     agent, tg = buttons_agent(world, FakeReader(confidence=0.6))
     agent.handle(tenant, msg(1, photo="r1"))
-    [(chat, text, buttons, photo)] = tg.alerts
+    [(chat, text, buttons, photo)] = [a for a in tg.alerts if a[0] == REFERENT]
     assert chat == REFERENT and photo == (b"jpeg", "image/jpeg")
     assert [label for label, _ in buttons] == ["✅ Valider", "❌ Rejeter"]
     agent.handle_callback(tenant, press(buttons[0][1]))

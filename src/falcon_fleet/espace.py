@@ -19,7 +19,7 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable
 from uuid import UUID
@@ -597,7 +597,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                            expenses=st.expenses_between(t.id, month.start, month.end),
                            pending=st.pending_expenses(t.id), incidents=st.open_incidents(t.id),
                            balances=st.balances(t.id), driver_names={d["id"]: d["full_name"] for d in drivers},
-                           history=st.expenses_between(t.id, _months_back(month, month.trend_len - 1).start, month.end),
+                           history=st.expenses_between(t.id, min(_months_back(month, month.trend_len - 1).start,
+                                                                  month.start - timedelta(days=62)), month.end),
                            wialon=[{**r, "read_at": r["read_at"].astimezone(t.tz)}
                                    for r in st.wialon_readings(t.id, compteur_wialon.since(now))],
                            vehicle_changes=[{**c, "read_at": c["read_at"].astimezone(t.tz)}

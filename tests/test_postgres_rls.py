@@ -232,6 +232,14 @@ def test_controles_des_releves_en_base(pg):
                                          receipt_time=time(8, 30), receipt_number="R-jauge"))
     [f] = store.fuel_expenses_between(tid, vid, t0, t0 + timedelta(hours=1))
     assert f["id"] == eid and f["liters"] == 40 and f["at"] == t0 + timedelta(minutes=30)   # Abidjan = UTC
+    assert f["odometer_km"] is None and f["full_tank"] is None
+    store.complete_fill(tid, eid, odometer_km=1010, full_tank=True)     # photo d'après le plein
+    store.complete_fill(tid, eid, odometer_km=1050)                     # relevé suivant : km déjà connu
+    [f] = store.fuel_expenses_between(tid, vid, t0, t0 + timedelta(hours=1))
+    assert f["odometer_km"] == 1010 and f["full_tank"] is True
+    store.complete_fill(tid, eid, full_tank=False)                      # le chauffeur dit « appoint »
+    [f] = store.fuel_fills(tid, date(2026, 12, 3), date(2026, 12, 3))
+    assert f["full_tank"] is False
     assert store.flag_expense(tid, eid, {"code": "jauge", "texte": "écart"}) == "a_verifier"
     with psycopg.connect(admin_dsn) as c:
         assert c.execute("SELECT anomalies FROM expenses WHERE id = %s", (eid,)).fetchone()[0][-1]["code"] == "jauge"

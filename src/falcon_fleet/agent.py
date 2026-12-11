@@ -86,10 +86,11 @@ MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "
                 "declarer un accident": "accident",
                 "aide": "aide", "mes echeances": "echeances", "mon solde": "solde",
                 "je prends le vehicule": "prise", "je remets le vehicule": "remise"}
-DRIVER_BUTTONS = ("vq", "aq", "sq", "gr", "km", "vy")   # réponses du chauffeur (changement de véhicule, avance,
-#                         sinistre, remise des clés, kilométrage à confirmer, voyants au contact)
+DRIVER_BUTTONS = ("vq", "aq", "sq", "gr", "km", "vy", "pl")   # réponses du chauffeur (changement de véhicule,
+#                         avance, sinistre, remise des clés, kilométrage à confirmer, voyants au contact, plein complet)
 CUSTODY_STATE_MINUTES = 30   # après « Je prends / Je remets », la photo du tableau de bord doit suivre
 LIGHTS_QUESTION = "Démarrez le moteur : les voyants s'éteignent-ils tous ?"
+FULL_TANK_QUESTION = "Avez-vous fait le plein complet du réservoir ?"
 KM_STATE_MINUTES = 120   # kilométrage proposé au chauffeur : sa réponse (bouton ou chiffre tapé) doit suivre
 ADVANCE_STATE_MINUTES = 15   # « Autre montant » : le montant tapé doit suivre dans ce délai
 METHODS = {"especes": "especes", "espèces": "especes", "cash": "especes", "mobile": "mobile_money",
@@ -252,6 +253,8 @@ class Agent:
             return self._km_answer(tenant, driver, chat_id, verb, ref)
         if kind == "vy":
             return self._lights_answer(tenant, driver, verb, ref)
+        if kind == "pl":
+            return self._full_tank_answer(tenant, driver, verb, ref)
         yes = verb == "o"
         if kind == "vq":
             change = self.store.pending_vehicle_change(
@@ -967,6 +970,103 @@ class Agent:
         return "La photo est difficile à lire. Pouvez-vous en renvoyer une plus nette, à plat et bien éclairée ?"
 
     def _expense(self, tenant, driver, vehicle, msg, ex: Extraction, key, sure, sha256: str | None = None) -> None:
+        """Reçu de dépense. Carburant : le plein devient un point du suivi plein à plein (kilométrage repris
+        de la photo du tableau de bord ou de Wialon si le reçu ne le porte pas ; plein complet ou appoint)."""
+        category = CATEGORY_BY_KIND[ex.kind]
+        fill = self._fill_facts(tenant, vehicle, ex, msg.sent_at) if category == "carburant" and vehicle \
+            else (None, None)
+        expense_id = self._record_expense(tenant, driver, vehicle, msg, ex, key, sure, sha256, fill)
+        if category != "carburant" or not vehicle or not expense_id:
+            return
+        km = ex.odometer_km if ex.odometer_km is not None else fill[0]
+        if fill[1] is True:
+            self.reply(tenant, msg.chat_id, _fill_text(vehicle, km, True), driver)
+        elif self.has_buttons:
+            self.reply(tenant, msg.chat_id, FULL_TANK_QUESTION, driver,
+                       buttons=[("⛽ Plein complet", f"pl:o:{expense_id}"), ("Appoint seulement", f"pl:n:{expense_id}")])
+
+    def _fill_facts(self, tenant, vehicle, ex: Extraction, sent_at) -> tuple[float | None, bool | None]:
+        """Kilométrage et plein complet d'un reçu de carburant, d'après les relevés autour du plein :
+        compteur de la photo du tableau de bord la plus proche (sinon compteur Wialon à l'heure du ticket),
+        plein complet si la jauge de la photo d'après le plein est au moins à full_tank_pct."""
+        rules = tenant.rules
+        at = datetime.combine(ex.date, ex.receipt_time, tenant.tz) if ex.date and ex.receipt_time else sent_at
+        window = timedelta(hours=rules.fill_photo_window_hours)
+        km = full = None
+        try:
+            near = self.store.dashboard_readings(tenant.id, vehicle.id, at - window, at + window)
+        except Exception:
+            log.exception("Relevés introuvables pour %s", vehicle.label)
+            near = []
+        with_km = [r for r in near if r["odometer_km"] is not None]
+        if with_km:
+            km = float(min(with_km, key=lambda r: abs((r["read_at"] - at).total_seconds()))["odometer_km"])
+        # Heure du ticket connue : la première photo qui suit ; sinon la dernière photo autour de l'envoi
+        # (la photo d'après le plein précède souvent l'envoi du reçu).
+        gauges = [r for r in near if r["fuel_level_pct"] is not None]
+        after = [r for r in gauges if r["read_at"] >= at] if ex.receipt_time else gauges[-1:]
+        if after and float(after[0]["fuel_level_pct"]) >= rules.full_tank_pct:
+            full = True
+        if km is None and self.telemetry and vehicle.wialon_unit_id:
+            span = timedelta(minutes=rules.receipt_window_minutes)
+            try:
+                miles = [s for s in self.telemetry.samples(vehicle.wialon_unit_id, at - span, at + span)
+                         if s.mileage_km is not None]
+                if miles:
+                    km = float(min(miles, key=lambda s: abs((s.at - at).total_seconds())).mileage_km)
+            except Exception:  # Wialon indisponible : le plein garde le kilométrage du reçu
+                log.exception("Lecture Wialon impossible pour %s", vehicle.label)
+        return km, full
+
+    def _complete_fills(self, tenant, vehicle, msg, ex: Extraction) -> bool:
+        """Relevé retenu juste après un plein : il donne le kilométrage du plein s'il manquait, et le plein
+        complet si la jauge est pleine. Renvoie True si un plein complet devient point de départ."""
+        window = timedelta(hours=tenant.rules.fill_photo_window_hours)
+        full = True if (ex.fuel_level_pct is not None and ex.fuel_level_pct >= tenant.rules.full_tank_pct) else None
+        anchored = False
+        for f in self.store.fuel_expenses_between(tenant.id, vehicle.id, msg.sent_at - window, msg.sent_at):
+            if f.get("odometer_km") is not None and (full is None or f.get("full_tank") is True):
+                continue
+            self.store.complete_fill(tenant.id, f["id"], odometer_km=ex.odometer_km, full_tank=full)
+            self.store.audit(tenant.id, "agent", "plein_complete", "expense", f["id"],
+                             {"km": ex.odometer_km, "plein_complet": full})
+            anchored = anchored or full is True or f.get("full_tank") is True
+        return anchored
+
+    def _receipt_expected(self, tenant, vehicle, msg, ex: Extraction) -> str:
+        """La jauge a nettement monté depuis la photo précédente sans aucun reçu de carburant : le plein
+        n'existe pas encore pour le suivi de consommation, on demande le reçu."""
+        rules, now = tenant.rules, msg.sent_at
+        prev = [r for r in self.store.dashboard_readings(tenant.id, vehicle.id,
+                                                         now - timedelta(days=rules.gps_check_max_days), now)
+                if r["fuel_level_pct"] is not None and r["read_at"] < now]
+        if not prev or ex.fuel_level_pct - float(prev[-1]["fuel_level_pct"]) < rules.fill_detect_pct:
+            return ""
+        window = timedelta(hours=rules.fill_photo_window_hours)
+        if self.store.fuel_expenses_between(tenant.id, vehicle.id, prev[-1]["read_at"] - window, now + window):
+            return ""
+        return (f" La jauge est passée de {float(prev[-1]['fuel_level_pct']):.0f} % à {ex.fuel_level_pct:.0f} % : "
+                "envoyez la photo du reçu de carburant pour que ce plein soit enregistré.")
+
+    def _full_tank_answer(self, tenant, driver, verb: str, ref: str) -> str:
+        """Réponse du chauffeur : plein complet (o) ou appoint (n) pour le reçu de carburant."""
+        found = self.store.find_expense(tenant.id, ref)
+        if not found or verb not in ("o", "n"):
+            return "Cette question n'est plus d'actualité."
+        expense_id, e = found
+        if e.driver_id != driver.id or e.category != "carburant":
+            return "Cette question ne vous est pas adressée."
+        full = verb == "o"
+        self.store.complete_fill(tenant.id, expense_id, full_tank=full)
+        self.store.audit(tenant.id, "chauffeur", "plein_complet" if full else "plein_appoint", "expense",
+                         expense_id, None)
+        vehicle = self.store.get_vehicle(tenant.id, e.vehicle_id) if e.vehicle_id else None
+        if not full:
+            return "Noté : appoint. Ces litres compteront dans le calcul de consommation au prochain plein complet."
+        return _fill_text(vehicle, e.odometer_km, True)
+
+    def _record_expense(self, tenant, driver, vehicle, msg, ex: Extraction, key, sure, sha256: str | None = None,
+                        fill: tuple = (None, None)):
         plate_mismatch = _plate_mismatch(vehicle, ex)
         category = CATEGORY_BY_KIND[ex.kind]
         anomalies = self._receipt_anomalies(tenant, vehicle, ex, category, sha256, msg.sent_at)
@@ -982,10 +1082,11 @@ class Agent:
             return status, self.store.add_expense(tenant.id, Expense(
                 category=category, vehicle_id=vehicle.id if vehicle else None,
                 driver_id=driver.id, spent_on=ex.date, amount_fcfa=ex.amount_fcfa, liters=ex.liters,
-                odometer_km=ex.odometer_km, vendor=ex.vendor, receipt_file_key=key,
+                odometer_km=ex.odometer_km if ex.odometer_km is not None else fill[0],
+                vendor=ex.vendor, receipt_file_key=key,
                 extraction_confidence=ex.confidence, status=status, receipt_number=ex.receipt_number,
                 receipt_time=ex.receipt_time, file_sha256=None if duplicate else sha256,
-                anomalies=flagged))
+                anomalies=flagged, full_tank=fill[1]))
         try:
             status, expense_id = save(anomalies)
         except DuplicateReceipt:  # même photo enregistrée à l'instant par un envoi simultané
@@ -1009,7 +1110,7 @@ class Agent:
                 if balance and balance.advanced:
                     text += f" Reste à justifier sur vos avances : {fcfa(balance.remaining)}."
             self.reply(tenant, msg.chat_id, text, driver)
-            return
+            return expense_id
 
         if plate_mismatch:
             self.reply(tenant, msg.chat_id,
@@ -1018,21 +1119,17 @@ class Agent:
             extra = "".join(f"\n• {ANOMALY_TITLES.get(a.code, a.code)} : {a.text}" for a in anomalies)
             self.notify_referents(tenant, f"Reçu de {driver.full_name} au nom de {ex.plate_seen} "
                                           f"(affecté à {vehicle.label}). À vérifier, pièce {key}.{extra}\n{review}", **buttons)
-            return
+            return expense_id
         if vehicle is None:
             self.reply(tenant, msg.chat_id, "Reçu bien reçu. Aucun véhicule ne vous étant affecté, "
                                             "le référent va le rattacher.", driver)
             self.notify_referents(tenant, f"Reçu de {driver.full_name}, sans véhicule affecté : {ex.summary} "
                                           f"(pièce {key}).\n{review}", **buttons)
-            return
+            return expense_id
         if waiting_after and [a.code for a in anomalies] == ["jauge_apres_attendue"]:
             self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Envoyez maintenant la photo du tableau de "
                                             "bord après le plein : le reçu sera comptabilisé dès sa réception.", driver)
-            return
-        if waiting_after and [a.code for a in anomalies] == ["jauge_apres_attendue"]:
-            self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Envoyez maintenant la photo du tableau de "
-                                            "bord après le plein : le reçu sera comptabilisé dès sa réception.", driver)
-            return
+            return expense_id
         if anomalies:
             # Le chauffeur n'est pas mis en cause : le référent tranche.
             missing_before = any(a.code == "jauge_avant_manquante" for a in anomalies)
@@ -1046,7 +1143,7 @@ class Agent:
             lines += [f"• {ANOMALY_TITLES.get(a.code, a.code)} : {a.text}" for a in anomalies]
             lines.append(f"Pièce {key}. {review}")
             self.notify_referents(tenant, "\n".join(lines), **buttons)
-            return
+            return expense_id
         # Lecture incertaine : le reçu est enregistré « à vérifier » ; le référent doit le savoir.
         doubt = f"lecture incertaine (confiance {round(ex.confidence * 100)} %)"
         if ex.missing_required():
@@ -1054,11 +1151,12 @@ class Agent:
             self.notify_referents(tenant, f"{KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : "
                                           f"{summary or ex.summary}, {doubt}. Le chauffeur doit renvoyer une "
                                           f"photo plus nette. Pièce {key}. {review}", **buttons)
-            return
+            return expense_id
         self.reply(tenant, msg.chat_id, f"Reçu bien reçu ({summary}). Il est transmis au référent "
                                         "pour vérification avant d'être comptabilisé.", driver)
         self.notify_referents(tenant, f"🔎 {KIND_LABELS[ex.kind]} de {driver.full_name} ({vehicle.label}) : "
                                       f"{summary}, {doubt}. À confirmer sur la photo, pièce {key}.\n{review}", **buttons)
+        return expense_id
 
     def _receipt_anomalies(self, tenant, vehicle, ex: Extraction, category: str, sha256: str | None,
                            sent_at: datetime | None = None) -> list[Anomaly]:
@@ -1314,7 +1412,10 @@ class Agent:
             text = self._ask_back(ex)
         else:
             text = "Photo du tableau de bord reçue."
+        if recorded and self._complete_fills(tenant, vehicle, msg, ex):
+            text += " Plein enregistré comme point de départ du suivi de consommation."
         if recorded and ex.fuel_level_pct is not None:
+            text += self._receipt_expected(tenant, vehicle, msg, ex)
             checks, counted = self._fuel_checks(tenant, vehicle, msg, ex)
             notes += checks
             if counted:
@@ -1799,6 +1900,18 @@ def _alerts_link(tenant) -> str:
 
 def _plate_mismatch(vehicle, ex: Extraction) -> bool:
     return bool(vehicle and vehicle.plate and ex.plate_seen and not _plate_close(vehicle.plate, ex.plate_seen))
+
+
+
+def _fill_text(vehicle, km, full: bool) -> str:
+    """Confirmation au chauffeur : le plein complet sert de point de départ du calcul plein à plein."""
+    at = f" à {num(float(km))} km" if km is not None else ""
+    label = f" du {vehicle.label}" if vehicle else ""
+    if km is None:
+        return (f"Plein complet{label} noté. Envoyez la photo du tableau de bord (compteur visible) pour qu'il "
+                "serve de départ au calcul de consommation.")
+    return (f"Plein complet{label} enregistré{at} : point de départ du calcul de consommation au prochain "
+            "plein complet.")
 
 
 def _plate_close(plate: str, seen: str) -> bool:

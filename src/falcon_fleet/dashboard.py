@@ -341,36 +341,84 @@ def _nice_max(x: float) -> float:
     return 10 * p
 
 
-def consumption_of(fills: list[dict]) -> tuple[float | None, float]:
-    """Kilomètres parcourus et litres consommés entre le premier et le dernier plein du mois
-    portant un compteur (le carburant du premier plein a été consommé avant la période)."""
-    with_km = sorted((f for f in fills if f["odometer_km"] is not None and f["liters"]),
-                     key=lambda f: (float(f["odometer_km"]), _expense_day(f)))
-    if len(with_km) < 2:
-        return None, 0.0
-    km = float(with_km[-1]["odometer_km"]) - float(with_km[0]["odometer_km"])
-    if km <= 0:
-        return None, 0.0
-    return km, sum(float(f["liters"]) for f in with_km[1:])
+def _km(f: dict) -> float | None:
+    return float(f["odometer_km"]) if f.get("odometer_km") is not None else None
 
 
-def consumption_by_driver(fills: list[dict], driver_names: dict) -> list[tuple[str, float, float, float | None]]:
+def _full(f: dict) -> bool:
+    """Plein complet, ou non précisé (les reçus enregistrés avant la question comptent comme des pleins)."""
+    return f.get("full_tank") is not False
+
+
+def _fill_key(f: dict):
+    return (_expense_day(f), _km(f) if _km(f) is not None else float("inf"))
+
+
+def fill_intervals(fills: list[dict], before: list[dict] | None = None) -> list[tuple[float, float, dict]]:
+    """Intervalles plein à plein : (km parcourus, litres versés, plein de clôture).
+
+    Un intervalle va d'un plein complet portant le compteur au plein complet suivant portant le compteur ;
+    ses litres sont ceux versés après le plein de départ, appoints compris, jusqu'au plein d'arrivée inclus.
+    Un reçu non précisé (enregistré avant la question « plein complet ? ») sans compteur est ignoré.
+    `before` : pleins antérieurs à la période ; le dernier plein complet avec compteur y sert de départ,
+    pour que le premier plein de la période ferme un intervalle au lieu d'être perdu."""
+    chain: list[dict] = []
+    prior = sorted((f for f in before or [] if f.get("liters")), key=_fill_key)
+    for i in range(len(prior) - 1, -1, -1):
+        if _full(prior[i]) and _km(prior[i]) is not None:
+            chain = prior[i:]
+            break
+    chain += sorted((f for f in fills if f.get("liters")), key=_fill_key)
+    out: list[tuple[float, float, dict]] = []
+    anchor, liters = None, 0.0
+    for f in chain:
+        if f.get("full_tank") is None and _km(f) is None:
+            continue                      # reçu ancien sans compteur ni précision : ignoré, comme avant
+        if anchor is None:
+            if _full(f) and _km(f) is not None:
+                anchor = f
+            continue
+        liters += float(f["liters"])
+        if not _full(f):
+            continue                      # appoint : ses litres vont à l'intervalle en cours
+        if _km(f) is None:
+            anchor, liters = None, 0.0    # plein complet sans compteur : la chaîne repart au suivant
+            continue
+        km = _km(f) - _km(anchor)
+        if km > 0:
+            out.append((km, liters, f))
+        anchor, liters = f, 0.0
+    return out
+
+
+def consumption_of(fills: list[dict], before: list[dict] | None = None) -> tuple[float | None, float]:
+    """Kilomètres parcourus et litres consommés sur les intervalles plein à plein qui se ferment dans la
+    période. Sans `before`, le premier plein de la période sert seulement de départ."""
+    intervals = fill_intervals(fills, before)
+    if not intervals:
+        return None, 0.0
+    return sum(k for k, _, _ in intervals), sum(lt for _, lt, _ in intervals)
+
+
+def consumption_by_driver(fills: list[dict], driver_names: dict,
+                          before: list[dict] | None = None) -> list[tuple[str, float, float, float | None]]:
     """Consommation par chauffeur sur un même véhicule : chaque intervalle plein à plein est compté
     au chauffeur qui a fait le plein de clôture (il a roulé avec le carburant de l'intervalle)."""
-    with_km = sorted((f for f in fills if f["odometer_km"] is not None and f["liters"]),
-                     key=lambda f: (float(f["odometer_km"]), _expense_day(f)))
     sums: dict = {}
-    for prev, cur in zip(with_km, with_km[1:]):
-        km = float(cur["odometer_km"]) - float(prev["odometer_km"])
-        if km <= 0:
-            continue
-        name = driver_names.get(cur.get("driver_id"), "Chauffeur inconnu")
+    for km, liters, closing in fill_intervals(fills, before):
+        name = driver_names.get(closing.get("driver_id"), "Chauffeur inconnu")
         k, l = sums.get(name, (0.0, 0.0))
-        sums[name] = (k + km, l + float(cur["liters"]))
+        sums[name] = (k + km, l + liters)
     if len({f.get("driver_id") for f in fills}) < 2:
         return []
     return sorted(((n, k, l, 100 * l / k if k else None) for n, (k, l) in sums.items()),
                   key=lambda r: -(r[3] or 0))
+
+
+def fills_before(history: list[dict] | None, vehicle_id, start: date) -> list[dict]:
+    """Pleins comptés d'un véhicule antérieurs à la période (départ du premier intervalle)."""
+    return [e for e in history or [] if e["status"] in COUNTED and e["category"] == "carburant"
+            and e["vehicle_id"] == vehicle_id and _expense_day(e) < start]
 
 
 def short_month(m: "Month") -> str:
@@ -394,8 +442,8 @@ def trend_of(history: list[dict], month: "Month", months: int, group_of: dict) -
         for e in counted:
             if e["category"] == "carburant":
                 by_vehicle.setdefault(e["vehicle_id"], []).append(e)
-        for fills in by_vehicle.values():
-            km, used = consumption_of(fills)
+        for vid, fills in by_vehicle.items():
+            km, used = consumption_of(fills, fills_before(history, vid, m.start))
             if km:
                 km_total += km
                 used_total += used
@@ -589,7 +637,8 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
         fills = [e for e in fuel if e["vehicle_id"] == v["id"]]
         if not fills:
             continue
-        km, used = consumption_of(fills)
+        before = fills_before(history, v["id"], month.start)
+        km, used = consumption_of(fills, before)
         km_month[v["id"]] = km
         used_month[v["id"]] = (km, used)
         if km:
@@ -600,7 +649,7 @@ def build_overview(*, today: date, month: Month, rules: Rules, vehicles: list[di
         gap = (l100 - ref) / ref if (l100 is not None and ref) else None
         o.consumption.append(Consumption(v["label"], sum(_f(e["liters"]) or 0 for e in fills), km, l100, ref, gap,
                                          gap is not None and gap > rules.fuel_gap_ratio,
-                                         consumption_by_driver(fills, driver_names)))
+                                         consumption_by_driver(fills, driver_names, before)))
         if gap is not None and gap > rules.fuel_gap_ratio:
             over_count += 1
             o.queue.append(Item("warning", "Écart", f"{v['label']} consomme {number(l100, 1)} L/100 km, soit "

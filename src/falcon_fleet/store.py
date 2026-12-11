@@ -49,6 +49,8 @@ class Store(Protocol):
     def fuel_expenses_between(self, tenant_id: UUID, vehicle_id: UUID, start: datetime, end: datetime) -> list[dict]: ...
     def flag_expense(self, tenant_id: UUID, expense_id: UUID, anomaly: dict) -> str | None: ...
     def clear_expense_anomaly(self, tenant_id: UUID, expense_id: UUID, code: str) -> str | None: ...
+    def complete_fill(self, tenant_id: UUID, expense_id: UUID, *, odometer_km: float | None = None,
+                      full_tank: bool | None = None) -> None: ...
     def fuel_fills(self, tenant_id: UUID, start: date, end: date) -> list[dict]: ...
     def current_documents(self, tenant_id: UUID, vehicle_id: UUID | None = None) -> list[VehicleDocument]: ...
     def maintenance_plans(self, tenant_id: UUID) -> list[MaintenancePlan]: ...
@@ -213,12 +215,12 @@ class PostgresStore:
                 """INSERT INTO expenses (tenant_id, vehicle_id, driver_id, category, spent_on,
                        amount_fcfa, liters, odometer_km, vendor, receipt_file_key,
                        extraction_confidence, status, source_message_id, receipt_number,
-                       receipt_time, file_sha256, anomalies)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                       receipt_time, file_sha256, anomalies, full_tank)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.amount_fcfa,
                  e.liters, e.odometer_km, e.vendor, e.receipt_file_key, e.extraction_confidence,
                  e.status, e.source_message_id, e.receipt_number, e.receipt_time, e.file_sha256,
-                 json.dumps(e.anomalies))).fetchone()["id"]
+                 json.dumps(e.anomalies), e.full_tank)).fetchone()["id"]
 
     def update_odometer(self, tenant_id, vehicle_id, km, source):
         with self._tx(tenant_id) as c:
@@ -357,8 +359,8 @@ class PostgresStore:
         with self._tx(tenant_id) as c:
             tz = c.execute("SELECT timezone FROM tenants WHERE id = %s", (tenant_id,)).fetchone()["timezone"]
             return c.execute(
-                """SELECT id, liters::float AS liters, status, at FROM (
-                       SELECT id, liters, status,
+                """SELECT id, liters::float AS liters, status, at, odometer_km, full_tank FROM (
+                       SELECT id, liters, status, odometer_km::float AS odometer_km, full_tank,
                               CASE WHEN spent_on IS NOT NULL AND receipt_time IS NOT NULL
                                    THEN (spent_on + receipt_time) AT TIME ZONE %s ELSE created_at END AS at
                        FROM expenses WHERE vehicle_id = %s AND category = 'carburant' AND status <> 'rejete') e
@@ -375,10 +377,19 @@ class PostgresStore:
     def fuel_fills(self, tenant_id, start, end):
         """Pleins de carburant comptés (enregistrés ou validés) de la période, tous véhicules."""
         with self._tx(tenant_id) as c:
-            return c.execute("""SELECT id, vehicle_id, driver_id, liters, odometer_km, spent_on, created_at
+            return c.execute("""SELECT id, vehicle_id, driver_id, liters, odometer_km, spent_on, created_at,
+                                       full_tank
                                 FROM expenses WHERE category = 'carburant' AND status IN ('enregistre', 'valide')
                                   AND coalesce(spent_on, created_at::date) BETWEEN %s AND %s""",
                              (start, end)).fetchall()
+
+    def complete_fill(self, tenant_id, expense_id, *, odometer_km=None, full_tank=None):
+        """Complète un plein : kilométrage repris d'un relevé s'il manque (le premier relevé l'emporte),
+        plein complet ou appoint (la dernière réponse l'emporte)."""
+        with self._tx(tenant_id) as c:
+            c.execute("""UPDATE expenses SET odometer_km = coalesce(odometer_km, %s),
+                                full_tank = coalesce(%s, full_tank) WHERE id = %s AND category = 'carburant'""",
+                      (odometer_km, full_tank, expense_id))
 
     def clear_expense_anomaly(self, tenant_id, expense_id, code):
         """Retire un contrôle levé (photo attendue reçue). Un reçu « à vérifier » pour ce seul motif est
@@ -1078,7 +1089,8 @@ class MemoryStore:
             at = (datetime.combine(e.spent_on, e.receipt_time, tz) if e.spent_on and e.receipt_time
                   else getattr(e, "created_at", None) or datetime.now(timezone.utc))
             if start <= at <= end:
-                out.append({"id": eid, "liters": e.liters, "status": e.status, "at": at})
+                out.append({"id": eid, "liters": e.liters, "status": e.status, "at": at,
+                            "odometer_km": e.odometer_km, "full_tank": e.full_tank})
         return sorted(out, key=lambda x: x["at"])
 
     def flag_expense(self, tenant_id, expense_id, anomaly):
@@ -1092,10 +1104,19 @@ class MemoryStore:
 
     def fuel_fills(self, tenant_id, start, end):
         return [{"id": eid, "vehicle_id": e.vehicle_id, "driver_id": e.driver_id, "liters": e.liters,
-                 "odometer_km": e.odometer_km, "spent_on": e.spent_on, "created_at": datetime.now(timezone.utc)}
+                 "odometer_km": e.odometer_km, "spent_on": e.spent_on, "created_at": datetime.now(timezone.utc),
+                 "full_tank": e.full_tank}
                 for t, eid, e in self.expenses
                 if t == tenant_id and e.category == "carburant" and e.status in ("enregistre", "valide")
                 and e.spent_on and start <= e.spent_on <= end]
+
+    def complete_fill(self, tenant_id, expense_id, *, odometer_km=None, full_tank=None):
+        for t, eid, e in self.expenses:
+            if t == tenant_id and eid == expense_id and e.category == "carburant":
+                if e.odometer_km is None:
+                    e.odometer_km = odometer_km
+                if full_tank is not None:
+                    e.full_tank = full_tank
 
     def clear_expense_anomaly(self, tenant_id, expense_id, code):
         for t, eid, e in self.expenses:

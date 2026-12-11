@@ -288,7 +288,9 @@ def _monthly_consumption(store: Store, sender: Sender, tenant: Tenant, today: da
     fills = store.fuel_fills(tenant.id, start, end)
     vehicles = [{"id": v.id, "label": v.label, "model": v.model, "fuel_reference_l_100km": v.fuel_reference_l_100km}
                 for v in store.list_vehicles(tenant.id)]
-    consumption = {v["id"]: consumption_of([f for f in fills if f["vehicle_id"] == v["id"]]) for v in vehicles}
+    before = store.fuel_fills(tenant.id, start - timedelta(days=62), start - timedelta(days=1))
+    consumption = {v["id"]: consumption_of([f for f in fills if f["vehicle_id"] == v["id"]],
+                                           [f for f in before if f["vehicle_id"] == v["id"]]) for v in vehicles}
     text = alert_text(f"{MONTH_NAMES[start.month - 1]} {start.year}", review(vehicles, consumption, rules))
     if text and not tenant.referent_chat_ids:
         return []   # non marqué : partira dès qu'un référent sera configuré

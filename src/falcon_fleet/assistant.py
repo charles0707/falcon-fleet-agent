@@ -225,15 +225,18 @@ class FleetTools:
 
     def t_consommation(self, debut: str, fin: str) -> dict:
         start, end = self._period(debut, fin)
-        fuel = [e for e in self.source.expenses_between(self.tenant.id, start, end)
+        fuel = [e for e in self.source.expenses_between(self.tenant.id, start - timedelta(days=62), end)
                 if e["category"] == "carburant" and e["status"] != "rejete"]
+        prior = [e for e in fuel if (e.get("spent_on") or e["created_at"].date()) < start]
+        fuel = [e for e in fuel if e not in prior]
         names = {d["id"]: d["full_name"] for d in self.source.driver_rows(self.tenant.id)}
         out = []
         for v in self._vehicles():
             fills = [e for e in fuel if e.get("vehicle_id") == v["id"]]
             if not fills:
                 continue
-            km, used = consumption_of(fills)
+            before = [e for e in prior if e.get("vehicle_id") == v["id"]]
+            km, used = consumption_of(fills, before)
             l100 = 100 * used / km if km else None
             ref = _n(v.get("fuel_reference_l_100km"))
             out.append({
@@ -242,7 +245,7 @@ class FleetTools:
                 "km_plein_a_plein": _r(km), "l_100km": _r(l100, 1), "reference_l_100km": _r(ref, 1),
                 "ecart_pct": round(100 * (l100 - ref) / ref) if (l100 is not None and ref) else None,
                 "par_chauffeur": [{"chauffeur": n, "km": _r(k), "litres": _r(lt, 1), "l_100km": _r(c, 1)}
-                                  for n, k, lt, c in consumption_by_driver(fills, names)],
+                                  for n, k, lt, c in consumption_by_driver(fills, names, before)],
             })
         return {"periode": f"{start:%d/%m/%Y} au {end:%d/%m/%Y}", "vehicules": out,
                 "note": "Il faut au moins deux pleins portant le compteur pour calculer une consommation."}
