@@ -1479,7 +1479,9 @@ class Agent:
         if verb == "e":
             self.store.audit(tenant.id, "chauffeur", "voyants_eteints", "dashboard_reading", reading_id, None)
             return "Merci, aucun voyant à signaler."
-        vehicle = self.store.get_vehicle(tenant.id, reading["vehicle_id"]) if reading["vehicle_id"] else None
+        # Photo d'un autre véhicule du parc (compteur) : le voyant est celui du véhicule proposé.
+        vehicle_id = reading.get("proposed_vehicle_id") or reading["vehicle_id"]
+        vehicle = self.store.get_vehicle(tenant.id, vehicle_id) if vehicle_id else None
         lights = list(reading["warning_lights"] or [])
         listed = ", ".join(lights) or "voyant non précisé"
         self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
@@ -1941,7 +1943,8 @@ def _norm(plate: str) -> str:
 BULB_CHECK_LIGHTS = ("moteur", "engine", "abs", "frein", "airbag", "batterie", "charge", "huile",
                      "pression", "prechauffage", "bougie", "esp", "direction")
 # Voyants normaux véhicule à l'arrêt : frein à main serré, rappel d'entretien (clé), ceinture, portière.
-AT_REST_LIGHTS = ("frein", "entretien", "cle", "service", "vidange", "ceinture", "porte", "portiere")
+# Le voyant « frein » seul n'en fait pas partie : il peut aussi dire niveau de liquide de frein bas.
+AT_REST_LIGHTS = ("entretien", "cle", "service", "vidange", "ceinture", "porte", "portiere")
 
 
 def _lights_to_confirm(ex: Extraction, rules, buttons: bool = True) -> bool:
@@ -1954,15 +1957,24 @@ def _lights_to_confirm(ex: Extraction, rules, buttons: bool = True) -> bool:
     erronée : le chauffeur confirme. S'il répond qu'un voyant reste allumé, le référent est prévenu.
     Sans boutons (le chauffeur devrait renvoyer une photo), un moteur non lu avec un ou deux voyants sérieux
     reste signalé tout de suite."""
-    if ex.engine_running is False or (ex.engine_running is None and buttons):
+    if ex.engine_running is False:
+        return True
+    if not buttons:   # pas de question possible : règle d'origine (moteur non lu et 6 voyants ou plus)
+        return ex.engine_running is None and len(ex.warning_lights) >= rules.bulb_check_min_lights
+    if ex.engine_running is None:
         return True
     words = [re.findall(r"[a-z]+", _fold(light)) for light in ex.warning_lights]
     def has(ws, keys):
         return any(w.startswith(k) for w in ws for k in keys)
-    in_check = sum(has(ws, BULB_CHECK_LIGHTS) for ws in words)
-    if in_check >= rules.bulb_check_core_lights or len(words) >= rules.bulb_check_min_lights:
+    if sum(has(ws, BULB_CHECK_LIGHTS) for ws in words) >= rules.bulb_check_core_lights:
         return True
-    return all(has(ws, AT_REST_LIGHTS) for ws in words)
+    return all(has(ws, AT_REST_LIGHTS) or _handbrake(ws) for ws in words)
+
+
+def _handbrake(words: list[str]) -> bool:
+    """Voyant du frein à main (ou de stationnement), pas un voyant de frein sans précision."""
+    return any(w.startswith("frein") for w in words) and any(w in ("main", "stationnement", "parking")
+                                                             for w in words)
 
 
 def _as_time(value):

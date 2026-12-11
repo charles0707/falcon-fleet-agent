@@ -170,6 +170,25 @@ def test_frein_a_main_seul_moteur_en_marche_demande_confirmation(world):
                           engine_running=True)
     agent.handle(tenant, photo(1))
     assert not store.incidents and not tg.texts(REFERENT)
+    [(text, buttons)] = [(a[1], a[2]) for a in tg.alerts if a[0] == DRIVER_CHAT and "s'éteignent-ils" in a[1]]
+    assert [b[0] for b in buttons] == ["✅ Tous éteints", "⚠️ Un voyant reste allumé"]
+
+
+def test_voyant_frein_seul_moteur_en_marche_reste_une_alerte_immediate(world):
+    # Le voyant de frein sans précision peut dire liquide de frein bas : pas confondu avec le frein à main.
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, warning_lights=["frein / alerte freinage"],
+                          engine_running=True)
+    agent.handle(tenant, photo(1))
+    assert len(store.incidents) == 1
+
+
+def test_voyants_hors_test_des_ampoules_moteur_en_marche_restent_signales(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    lights = ["pneu", "pression pneus", "boîte de vitesses", "filtre à particules", "antidémarrage", "4x4"]
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, warning_lights=lights, engine_running=True)
+    agent.handle(tenant, photo(1))
+    assert len(store.incidents) == 1
 
 
 def test_voyant_huile_moteur_en_marche_reste_une_alerte_immediate(world):
