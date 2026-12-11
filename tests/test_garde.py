@@ -123,3 +123,76 @@ def test_la_prise_vaut_affectation(world):
 def _photo_from(chat, m):
     from dataclasses import replace
     return replace(photo(m), chat_id=chat, user_id=chat)
+
+
+# -- voyants sur la photo de remise des clés (11/12/2026, MAIGA HAIDARA, 2196 HU 01) -----------------------
+
+REMISE_LIGHTS = ["moteur (check engine)", "frein / alerte freinage", "ABS", "entretien (clé)"]
+
+
+def remise_with_lights(world, engine_running):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.handle(tenant, say(1, "🔑 Je prends le véhicule", chat=DRIVER_CHAT))
+    agent.handle(tenant, photo(2))
+    agent.handle(tenant, say(3, "🔑 Je remets le véhicule", chat=DRIVER_CHAT))
+    agent.handle_callback(tenant, press(code(driver_buttons(tg), "Au gestionnaire (M. COULIBALY)"), chat=DRIVER_CHAT))
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, fuel_level_pct=50,
+                          warning_lights=REMISE_LIGHTS, engine_running=engine_running)
+    agent.handle(tenant, photo(4, 1))
+    return store, tenant, agent, tg
+
+
+def test_voyants_a_la_remise_moteur_non_lu_ne_previennent_pas_le_referent(world):
+    # Photo prise contact mis pour la remise : 4 voyants du test des ampoules, compte-tours non lu.
+    store, tenant, agent, tg = remise_with_lights(world, None)
+    assert not store.incidents and not any("voyant" in t for t in tg.texts(REFERENT))
+    assert [k["returned_to"] for k in store.custodies] == ["gestionnaire"]
+    assert any("s'éteignent-ils tous" in a[1] for a in tg.alerts if a[0] == DRIVER_CHAT)
+    # Le chauffeur démarre : un voyant reste allumé → le référent est prévenu, la vraie alerte n'est pas perdue.
+    lights = next(a[2] for a in tg.alerts if a[0] == DRIVER_CHAT and "s'éteignent-ils tous" in a[1])
+    agent.handle_callback(tenant, press(lights[1][1], chat=DRIVER_CHAT))
+    assert len(store.incidents) == 1
+    assert any("reste allumé moteur démarré" in t and "ABS" in t for t in tg.texts(REFERENT))
+
+
+def test_voyants_a_la_remise_lus_moteur_en_marche_demandent_confirmation(world):
+    # Le modèle croit le moteur en marche, mais moteur + frein + ABS ensemble : c'est le test des ampoules.
+    store, tenant, agent, tg = remise_with_lights(world, True)
+    assert not store.incidents and not any("voyant" in t for t in tg.texts(REFERENT))
+    lights = next(a[2] for a in tg.alerts if a[0] == DRIVER_CHAT and "s'éteignent-ils tous" in a[1])
+    agent.handle_callback(tenant, press(lights[0][1], chat=DRIVER_CHAT))
+    assert not store.incidents and tg.answers[-1] == "Merci, aucun voyant à signaler."
+
+
+def test_frein_a_main_seul_moteur_en_marche_demande_confirmation(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, warning_lights=["frein à main"],
+                          engine_running=True)
+    agent.handle(tenant, photo(1))
+    assert not store.incidents and not tg.texts(REFERENT)
+    [(text, buttons)] = [(a[1], a[2]) for a in tg.alerts if a[0] == DRIVER_CHAT and "s'éteignent-ils" in a[1]]
+    assert [b[0] for b in buttons] == ["✅ Tous éteints", "⚠️ Un voyant reste allumé"]
+
+
+def test_voyant_frein_seul_moteur_en_marche_reste_une_alerte_immediate(world):
+    # Le voyant de frein sans précision peut dire liquide de frein bas : pas confondu avec le frein à main.
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, warning_lights=["frein / alerte freinage"],
+                          engine_running=True)
+    agent.handle(tenant, photo(1))
+    assert len(store.incidents) == 1
+
+
+def test_voyants_hors_test_des_ampoules_moteur_en_marche_restent_signales(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    lights = ["pneu", "pression pneus", "boîte de vitesses", "filtre à particules", "antidémarrage", "4x4"]
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, warning_lights=lights, engine_running=True)
+    agent.handle(tenant, photo(1))
+    assert len(store.incidents) == 1
+
+
+def test_voyant_huile_moteur_en_marche_reste_une_alerte_immediate(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, warning_lights=["huile"], engine_running=True)
+    agent.handle(tenant, photo(1))
+    assert len(store.incidents) == 1 and any("huile" in t for t in tg.texts(REFERENT))
