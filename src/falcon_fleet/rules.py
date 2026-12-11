@@ -44,6 +44,8 @@ class Rules:
     gauge_consumption_gap_ratio: float = 0.40
     gauge_sensor_gap_pct: float = 20.0
     low_fuel_pct: float = 15.0
+    fill_detect_pct: float = 25.0           # hausse de la jauge entre deux photos = plein, reçu attendu
+    full_tank_pct: float = 90.0             # jauge après le plein à partir de laquelle le réservoir est plein
     # Options anti-fraude carburant, activées client par client (désactivées par défaut) :
     # - reçu de carburant compté seulement avec les photos de la jauge avant et après le plein ;
     # - bilan mensuel de la consommation de chaque véhicule, comparée à sa référence et à la moyenne
