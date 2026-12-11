@@ -437,6 +437,21 @@ def test_equipe_et_alertes_telegram(espace, pg):
     g.post(f"/espace/espace-a/gestion/equipe/{compta['id']}", data={"csrf": csrf, "role": "lecture"})
     assert 7003 not in store.get_tenant("espace-a").direction_chat_ids
 
+    # Nom corrigé dans le tableau, puis accès supprimé : rangé dans les désactivés avant, puis retiré.
+    page = g.get("/espace/espace-a/gestion/equipe").text
+    assert "1 accès désactivé" in page
+    g.post(f"/espace/espace-a/gestion/equipe/{compta['id']}", data={"csrf": csrf, "role": "lecture", "active": "1",
+                                                                  "full_name": "  Awa   KONÉ "})
+    assert next(u for u in EspaceStore(app_dsn).users(a) if u["id"] == compta["id"])["full_name"] == "Awa KONÉ"
+    r = g.post(f"/espace/espace-a/gestion/equipe/{me['id']}/supprimer", data={"csrf": csrf}, follow_redirects=False)
+    assert "err=soi_meme" in r.headers["location"]
+    r = g.post(f"/espace/espace-a/gestion/equipe/{compta['id']}/supprimer", data={"csrf": csrf},
+               follow_redirects=False)
+    assert "ok=acces_supprime" in r.headers["location"]
+    assert all(u["id"] != compta["id"] for u in EspaceStore(app_dsn).users(a))
+    assert compta_client.get("/espace/espace-a").status_code in (302, 303, 307, 401, 403) or \
+        "Connexion" in compta_client.get("/espace/espace-a").text
+
 
 # -- compte FALCON unique ------------------------------------------------------------------------------
 
@@ -870,3 +885,21 @@ def test_changement_de_vehicule_confirme_par_le_referent(espace, pg):
     with psycopg.connect(admin_dsn) as c:
         assert c.execute("SELECT change_status FROM dashboard_readings WHERE id = %s", (rid2,)).fetchone()[0] == "refuse"
     assert "n'a pas confirmé votre passage sur GREAT WALL" in sent[-1][2]
+
+
+def test_chauffeurs_nombreux_recherche_et_desactives_replies(espace, pg):
+    app, ids, _ = espace
+    g = connect(app, "espace-a", "referent@a.example")
+    _, csrf = gestion_csrf(g)
+    for i in range(9):
+        g.post("/espace/espace-a/gestion/chauffeurs", data={"csrf": csrf, "full_name": f"Essai Chauffeur {i}"})
+    g.post("/espace/espace-a/gestion/chauffeurs", data={"csrf": csrf, "full_name": "Koné Éric"})
+    page = g.get("/espace/espace-a/gestion/chauffeurs").text
+    assert 'name="q"' in page                                         # recherche dès que la liste s'allonge
+    found = _plain(g.get("/espace/espace-a/gestion/chauffeurs?q=kone eric").text)
+    assert "Koné Éric" in found and "Essai Chauffeur 3" not in found and "Tout afficher" in found
+    # Désactivé : replié sous la liste, toujours modifiable.
+    from falcon_fleet.espace_store import EspaceStore
+    row = next(d for d in EspaceStore(pg[1]).driver_rows(ids["espace-a"]) if d["full_name"] == "Essai Chauffeur 0")
+    g.post(f"/espace/espace-a/gestion/chauffeurs/{row['id']}", data={"csrf": csrf, "full_name": "Essai Chauffeur 0"})
+    assert "1 chauffeur désactivé" in _plain(g.get("/espace/espace-a/gestion/chauffeurs").text)

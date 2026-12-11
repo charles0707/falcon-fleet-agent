@@ -573,7 +573,13 @@ PLANNING_CSS = """
 .btn.danger{color:var(--critical);border-color:color-mix(in srgb,var(--critical) 35%,transparent)}
 details.confirm{display:inline-flex;gap:6px;align-items:center}details.confirm>summary{list-style:none;cursor:pointer}
 details.confirm>summary::-webkit-details-marker{display:none}details.confirm[open]>summary{display:none}
-#chauffeurs td input.name{min-width:180px}
+#chauffeurs td input.name,#equipe td input.name{min-width:180px}
+.tablewrap.long{max-height:62vh;overflow:auto}.tablewrap.long thead th{position:sticky;top:0;z-index:1}
+details.folded{margin-top:12px}details.folded>summary{cursor:pointer;color:var(--muted);font-size:13px;padding:6px 0}
+form.search{margin-bottom:10px}form.search label{flex:0 1 380px}
+#chauffeurs td,#equipe td{padding-top:6px;padding-bottom:6px}
+#chauffeurs td form.btns,#equipe td form.btns{flex-wrap:nowrap;justify-content:flex-end}
+#chauffeurs td .btn,#equipe td .btn{padding:5px 10px;font-size:13px;white-space:nowrap}
 .monthbars{display:grid;grid-template-columns:repeat(12,1fr);gap:10px;padding:8px 0 0}
 .monthbars .mb i{display:flex;align-items:flex-end;justify-content:center;width:100%;height:96px}
 .monthbars .mb{display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;min-width:0}

@@ -47,6 +47,7 @@ MESSAGES = {
     "invitation_en_cours": "Invitation en cours : renvoyez ce message à la personne.",
     "invitation": "Nouveau lien d'invitation créé : l'ancien ne marche plus. Envoyez-le à la personne.",
     "acces_modifie": "Accès mis à jour.",
+    "acces_supprime": "Accès supprimé.",
     "telegram": "Lien créé : ouvrez-le sur le téléphone qui doit recevoir les alertes.",
     "telegram_arret": "Vous ne recevez plus les alertes sur Telegram.",
 }
@@ -129,15 +130,22 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 <button class="btn primary">Ajouter</button></form></details></section>{% endif %}
 
 {% if section == 'chauffeurs' %}<section class="panel" id="chauffeurs"><div class="panel-head"><h2>Chauffeurs</h2><span>{{ drivers|selectattr('active')|list|length }} actifs</span></div>
-<div class="tablewrap"><table><thead><tr><th>Nom</th><th>Véhicule</th><th>Assistant Telegram</th><th>Actif</th><th></th></tr></thead><tbody>
-{% for d in drivers %}{% set f = 'd-' ~ d.id %}<tr><td><input form="{{ f }}" name="full_name" value="{{ d.full_name }}" maxlength="120" required aria-label="Nom du chauffeur" class="name"></td>
+{% macro driver_row(d) %}{% set f = 'd-' ~ d.id %}<tr><td><input form="{{ f }}" name="full_name" value="{{ d.full_name }}" maxlength="120" required aria-label="Nom du chauffeur" class="name"></td>
 <td><select form="{{ f }}" name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}" {{ 'selected' if v.id == d.vehicle_id }}>{{ v.label }}</option>{% endfor %}</select></td>
 <td class="wrap-text">{% if d.telegram_user_id %}<span class="chip good">activé</span>{% elif d.link_code and bot %}<span class="chip warning">à activer</span><br><code>https://t.me/{{ bot }}?start={{ d.link_code }}</code>{% elif d.link_code %}<span class="chip muted">bot non configuré</span>{% endif %}</td>
 <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if d.active }} aria-label="Actif"></td>
 <td><form id="{{ f }}" method="post" action="{{ base }}/gestion/chauffeurs/{{ d.id }}" class="btns"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
 {% if d.active %}<button class="btn" formaction="{{ base }}/gestion/chauffeurs/{{ d.id }}/lien">Nouveau lien</button>{% endif %}
-{% if d.id in deletable %}<details class="confirm"><summary class="btn danger">Supprimer</summary><button class="btn danger" formaction="{{ base }}/gestion/chauffeurs/{{ d.id }}/supprimer" formnovalidate>Confirmer la suppression</button></details>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
-<p class="note">Corrigez le nom directement dans le tableau, puis « Enregistrer ». « Supprimer » n'apparaît que pour un chauffeur créé par erreur, sans aucune donnée ; sinon, décochez « Actif » : son historique est conservé.</p>
+{% if d.id in deletable %}<details class="confirm"><summary class="btn danger">Supprimer</summary><button class="btn danger" formaction="{{ base }}/gestion/chauffeurs/{{ d.id }}/supprimer" formnovalidate>Confirmer la suppression</button></details>{% endif %}</form></td></tr>{% endmacro %}
+{% set shown = drivers|selectattr('active')|list %}{% set off = drivers|rejectattr('active')|list %}
+{% if q %}{% set shown = shown|selectattr('full_name', 'search_name', q)|list %}{% set off = off|selectattr('full_name', 'search_name', q)|list %}{% endif %}
+{% if drivers|length > 8 or q %}<form method="get" action="{{ base }}/gestion/chauffeurs" class="formrow search"><label>Rechercher<input name="q" value="{{ q }}" placeholder="Nom du chauffeur"></label><button class="btn">Rechercher</button>{% if q %}<a class="btn" href="{{ base }}/gestion/chauffeurs">Tout afficher</a>{% endif %}</form>{% endif %}
+{% if shown %}<div class="tablewrap {{ 'long' if shown|length > 10 }}"><table><thead><tr><th>Nom</th><th>Véhicule</th><th>Assistant Telegram</th><th>Actif</th><th></th></tr></thead><tbody>
+{% for d in shown %}{{ driver_row(d) }}{% endfor %}</tbody></table></div>{% else %}<p class="empty">{{ 'Aucun chauffeur actif ne correspond à « ' ~ q ~ ' ».' if q else 'Aucun chauffeur actif.' }}</p>{% endif %}
+{% if off %}<details class="folded"><summary>{{ off|length }} chauffeur{{ 's' if off|length > 1 }} désactivé{{ 's' if off|length > 1 }}</summary>
+<div class="tablewrap {{ 'long' if off|length > 10 }}"><table><thead><tr><th>Nom</th><th>Véhicule</th><th>Assistant Telegram</th><th>Actif</th><th></th></tr></thead><tbody>
+{% for d in off %}{{ driver_row(d) }}{% endfor %}</tbody></table></div></details>{% endif %}
+<p class="note">Corrigez le nom directement dans le tableau, puis « Enregistrer ». « Supprimer » n'apparaît que pour un chauffeur sans aucune donnée (reçus, relevés, avances…) ; sinon, décochez « Actif » : il passe dans les chauffeurs désactivés, repliés en bas de liste, et son historique est conservé.</p>
 <form method="post" action="{{ base }}/gestion/chauffeurs" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nouveau chauffeur<input name="full_name" required placeholder="Nom et prénom"></label>
 <label>Véhicule<select name="vehicle_id"><option value="">Aucun</option>{% for v in vehicles if v.active %}<option value="{{ v.id }}">{{ v.label }}</option>{% endfor %}</select></label>
@@ -182,20 +190,26 @@ GESTION = """{% extends "base" %}{% block title %}Gestion{% endblock %}{% block 
 {% if invite.expired %}<p>Ce lien a expiré : créez-en un nouveau.</p>{% else %}<p>Envoyez ce message à la personne. Elle choisira son mot de passe et activera ses alertes Telegram au même endroit.</p>
 <pre class="note" style="white-space:pre-wrap">{{ invite.text }}</pre>
 <p><a class="btn primary" href="{{ invite.whatsapp }}" target="_blank" rel="noopener">Envoyer par WhatsApp</a></p>{% endif %}</div>{% endif %}
-<div class="tablewrap"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Alertes Telegram</th><th>Dernière connexion</th><th>Actif</th><th></th></tr></thead><tbody>
-{% for u in users %}{% set f = 'u-' ~ u.id %}<tr><td>{{ u.full_name }}</td><td>{{ u.email }}</td>
+{% macro user_row(u) %}{% set f = 'u-' ~ u.id %}<tr><td><input form="{{ f }}" name="full_name" value="{{ u.full_name }}" maxlength="120" required aria-label="Nom" class="name"></td><td>{{ u.email }}</td>
 <td><select form="{{ f }}" name="role" aria-label="Rôle">{% for k, l in roles.items() %}<option value="{{ k }}" {{ 'selected' if u.role == k }}>{{ l }}</option>{% endfor %}</select></td>
 <td>{% if u.telegram_chat_id %}<span class="chip good">oui</span>{% elif u.telegram_link_code and bot %}<span class="chip warning">lien envoyé</span><br><code>https://t.me/{{ bot }}?start={{ u.telegram_link_code }}</code>{% else %}<span class="chip muted">non</span>{% endif %}</td>
 <td>{% if u.invite_code %}<span class="chip warning">invitation envoyée</span>{% else %}{{ u.last_login_at.strftime('%d/%m/%Y') if u.last_login_at else 'jamais' }}{% endif %}</td>
 <td><input form="{{ f }}" type="checkbox" name="active" value="1" {{ 'checked' if u.active }} aria-label="Actif"></td>
 <td><form id="{{ f }}" method="post" action="{{ base }}/gestion/equipe/{{ u.id }}" class="btns"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">Enregistrer</button>
 {% if u.active and not u.telegram_chat_id and u.id != user.id %}<button class="btn" formaction="{{ base }}/gestion/equipe/{{ u.id }}/telegram">Lien d'alertes</button>{% endif %}
-{% if u.active and u.id != user.id %}<button class="btn" formaction="{{ base }}/gestion/equipe/{{ u.id }}/invitation" title="Première connexion ou mot de passe oublié">{{ "Voir l’invitation" if u.invite_code else "Nouveau lien d’accès" }}</button>{% endif %}</form></td></tr>{% endfor %}</tbody></table></div>
+{% if u.active and u.id != user.id %}<button class="btn" formaction="{{ base }}/gestion/equipe/{{ u.id }}/invitation" title="Première connexion ou mot de passe oublié">{{ "Voir l’invitation" if u.invite_code else "Nouveau lien d’accès" }}</button>{% endif %}
+{% if u.id != user.id %}<details class="confirm"><summary class="btn danger">Supprimer</summary><button class="btn danger" formaction="{{ base }}/gestion/equipe/{{ u.id }}/supprimer" formnovalidate>Confirmer la suppression</button></details>{% endif %}</form></td></tr>{% endmacro %}
+{% set on = users|selectattr('active')|list %}{% set gone = users|rejectattr('active')|list %}
+<div class="tablewrap {{ 'long' if on|length > 10 }}"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Alertes Telegram</th><th>Dernière connexion</th><th>Actif</th><th></th></tr></thead><tbody>
+{% for u in on %}{{ user_row(u) }}{% endfor %}</tbody></table></div>
+{% if gone %}<details class="folded"><summary>{{ gone|length }} accès désactivé{{ 's' if gone|length > 1 }}</summary>
+<div class="tablewrap {{ 'long' if gone|length > 10 }}"><table><thead><tr><th>Nom</th><th>E-mail</th><th>Rôle</th><th>Alertes Telegram</th><th>Dernière connexion</th><th>Actif</th><th></th></tr></thead><tbody>
+{% for u in gone %}{{ user_row(u) }}{% endfor %}</tbody></table></div></details>{% endif %}
 <form method="post" action="{{ base }}/gestion/equipe" class="formrow"><input type="hidden" name="csrf" value="{{ csrf }}">
 <label>Nom<input name="full_name" required></label><label>E-mail<input name="email" type="email" required></label>
 <label>Rôle<select name="role">{% for k, l in roles.items() %}<option value="{{ k }}">{{ l }}</option>{% endfor %}</select></label>
 <button class="btn primary">Inviter</button></form>
-<p class="note">La personne reçoit un lien (valable 7 jours) pour choisir elle-même son mot de passe. Mot de passe oublié : « Nouveau lien d’accès ».</p>
+<p class="note">La personne reçoit un lien (valable 7 jours) pour choisir elle-même son mot de passe. Mot de passe oublié : « Nouveau lien d’accès ». Corrigez un nom directement dans le tableau, puis « Enregistrer » ; « Supprimer » retire l'accès définitivement (ses actions passées restent dans le journal).</p>
 <p class="note">Consultation : voit le tableau de bord ; sur Telegram, reçoit les alertes importantes (documents à moins de 7 jours ou expirés). Gestion : tient la flotte ici et reçoit toutes les alertes et les reçus à vérifier.</p></section>{% endif %}
 {% endblock %}"""
 
@@ -268,7 +282,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
 
     @r.get("/gestion/{section}")
     def gestion(request: Request, slug: str, section: str, vehicule: str = "", type: str = "", chauffeur: str = "",
-                lien: str = "", invite: str = ""):
+                lien: str = "", invite: str = "", q: str = ""):
         if section not in SECTIONS:
             raise HTTPException(status_code=404)
         t, user = manager(request, slug)
@@ -304,7 +318,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
                       deletable=st.deletable_driver_ids(t.id) if section == "chauffeurs" else set(),
                       incidents=st.open_incidents(t.id), vehicle_labels={v["id"]: v["label"] for v in vehicles},
                       incident_labels=INCIDENT_LABELS, doc_types=DOC_TYPES, methods=METHODS, num=_fmt,
-                      pre_vehicle=vehicule, pre_type=type, pre_driver=chauffeur, my_link=my_link)
+                      pre_vehicle=vehicule, pre_type=type, pre_driver=chauffeur, my_link=my_link, q=q.strip()[:60])
 
     # -- documents, entretiens --------------------------------------------------------------------------
 
@@ -538,9 +552,23 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
             return back(slug, "equipe", err="acces")
         if user_id == user["id"] and (role != "gestion" or not active):
             return back(slug, "equipe", err="soi_meme")
-        st.update_user(t.id, user_id, role=role, active=active)
+        name = " ".join(f.get("full_name", "").split())[:120] or None
+        st.update_user(t.id, user_id, role=role, active=active, full_name=name)
         if password:
             st.set_user_password(t.id, user_id, hash_password(password), provisional=True)
         st.audit(t.id, user["actor"], "acces_modifie", "client_user", user_id,
-                 {"role": role, "actif": active, "mot_de_passe": bool(password)})
+                 {"role": role, "actif": active, "mot_de_passe": bool(password), "nom": name})
         return back(slug, "equipe", ok="acces_modifie")
+
+    @r.post("/gestion/equipe/{user_id}/supprimer")
+    async def delete_user(request: Request, slug: str, user_id: UUID):
+        f = await form_of(request)
+        t, user = manager(request, slug, f.get("csrf", ""))
+        if user_id == user["id"]:
+            return back(slug, "equipe", err="soi_meme")
+        gone = st.delete_user(t.id, user_id)
+        if gone is None:
+            raise HTTPException(status_code=404)
+        st.audit(t.id, user["actor"], "acces_supprime", "client_user", user_id,
+                 {"nom": gone["full_name"], "email": gone["email"], "role": gone["role"]})
+        return back(slug, "equipe", ok="acces_supprime")

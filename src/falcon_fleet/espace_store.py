@@ -137,16 +137,28 @@ class EspaceStore(PostgresStore):
                    WHERE invite_code = %s AND active AND invite_expires_at > now() RETURNING *""",
                 (password_hash, code)).fetchone()
 
-    def update_user(self, tenant_id: UUID, user_id: UUID, *, role: str, active: bool) -> None:
-        """Rôle et activation d'un accès. Les alertes Telegram suivent : un accès désactivé ne les reçoit
+    def update_user(self, tenant_id: UUID, user_id: UUID, *, role: str, active: bool,
+                    full_name: str | None = None) -> None:
+        """Rôle, nom et activation d'un accès. Les alertes Telegram suivent : un accès désactivé ne les reçoit
         plus, un changement de rôle le fait passer de la liste des référents à celle de la direction."""
         with self._tx(tenant_id) as c:
+            if full_name:
+                c.execute("UPDATE client_users SET full_name = %s WHERE id = %s", (full_name, user_id))
             row = c.execute("UPDATE client_users SET role = %s, active = %s WHERE id = %s RETURNING telegram_chat_id",
                             (role, active, user_id)).fetchone()
             if row and row["telegram_chat_id"]:
                 _set_contact(c, tenant_id, row["telegram_chat_id"], role if active else None)
                 if not active:
                     c.execute("UPDATE client_users SET telegram_chat_id = NULL WHERE id = %s", (user_id,))
+
+    def delete_user(self, tenant_id: UUID, user_id: UUID) -> dict | None:
+        """Retire définitivement un accès (créé par erreur, personne partie) ; il ne reçoit plus d'alertes."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("DELETE FROM client_users WHERE id = %s RETURNING full_name, email, role, telegram_chat_id",
+                            (user_id,)).fetchone()
+            if row and row["telegram_chat_id"]:
+                _set_contact(c, tenant_id, row["telegram_chat_id"], None)
+            return row
 
     # -- alertes Telegram des utilisateurs (référents, direction) -----------------------------------
 
