@@ -150,6 +150,35 @@ def test_kilometres_et_depenses_pendant_l_affectation(parc):
     assert float(row["amount"]) == 30000 and float(row["liters"]) == 40   # à vérifier et hors période exclus
 
 
+def test_la_prise_du_vehicule_vaut_affectation(parc):
+    """« Je prends le véhicule » : affectation à l'heure de la prise, le chauffeur précédent est retiré."""
+    store, t, v1, v2, admin_dsn = parc
+    store.add_driver(t.id, "KOUAKOU BRUNO", v1)
+    store.add_driver(t.id, "MAIGA HAIDARA", None)
+    ids = {r["full_name"]: r["id"] for r in store.driver_rows(t.id)}
+    bruno, maiga = ids["KOUAKOU BRUNO"], ids["MAIGA HAIDARA"]
+    taken = datetime.now(UTC)
+    assert store.custody_assign(t.id, maiga, v1, taken, actor="telegram:MAIGA HAIDARA") == [bruno]
+    rows = {r["full_name"]: r["vehicle_id"] for r in store.driver_rows(t.id)}
+    assert rows == {"KOUAKOU BRUNO": None, "MAIGA HAIDARA": v1}
+    assert _history(admin_dsn, t.id) == [("DOKKER", False, "espace", None),
+                                         ("DOKKER", True, "garde", "telegram:MAIGA HAIDARA")]
+    with psycopg.connect(admin_dsn) as c:
+        started = c.execute("SELECT started_at FROM driver_assignments WHERE source = 'garde' AND tenant_id = %s",
+                            (t.id,)).fetchone()[0]
+    assert abs((started - taken).total_seconds()) < 1                            # à l'heure de la prise
+    assert store.driver_at(t.id, v1, datetime.now(UTC)) == maiga
+    # Un autre chauffeur resté ouvert sur le véhicule (saisie ancienne) est retiré à la prise suivante.
+    store.update_driver(t.id, bruno, vehicle_id=v1, active=True)
+    store.update_driver(t.id, maiga, vehicle_id=v1, active=True)
+    assert store.custody_assign(t.id, maiga, v1, datetime.now(UTC)) == [bruno]
+    # Reprise du même véhicule le lendemain par le même chauffeur : l'affectation continue.
+    assert store.custody_assign(t.id, maiga, v1, datetime.now(UTC)) is None
+    # Le chauffeur passe sur un autre véhicule : sa période sur le premier se ferme.
+    assert store.custody_assign(t.id, maiga, v2, datetime.now(UTC)) == []
+    assert [h[:3] for h in _history(admin_dsn, t.id)][-2:] == [("DOKKER", False, "garde"), ("SUZUKI", True, "garde")]
+
+
 class FakeBadges:
     def __init__(self, bindings, bound=None):
         self.bindings, self.bound = bindings, bound

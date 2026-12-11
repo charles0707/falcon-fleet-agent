@@ -16,6 +16,7 @@ import logging
 import mimetypes
 import secrets
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from datetime import datetime
@@ -381,6 +382,16 @@ ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "acco
                                              "sinistre": espace_sinistres.SINISTRE,
                                              "sinistre_macros": espace_sinistres.YESNO}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
+
+
+def _search_name(name, query) -> bool:
+    """Recherche tolérante (accents, majuscules) dans un nom."""
+    fold = lambda x: "".join(c for c in unicodedata.normalize("NFD", str(x or "").lower())  # noqa: E731
+                             if unicodedata.category(c) != "Mn")
+    return fold(query).strip() in fold(name)
+
+
+ENVIRONMENT.tests["search_name"] = _search_name
 HEADERS = {"Cache-Control": "no-store", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
            "X-Content-Type-Options": "nosniff",
            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; "

@@ -253,3 +253,40 @@ def test_pages_sinistres(espace, pg):
     g.post(fiche, data={**form, "status": "clos"})
     with psycopg.connect(admin_dsn) as c:
         assert c.execute("SELECT status, closed_on FROM claims WHERE id = %s", (claim_id,)).fetchone() == ("clos", TODAY)
+
+
+def test_supprimer_un_faux_sinistre(espace, pg):
+    """Sinistre déclaré pendant les essais : Gestion le supprime (dossier, photos, signalement) ; tracé."""
+    app, ids, _ = espace
+    admin_dsn, app_dsn = pg
+    from falcon_fleet.espace_store import EspaceStore
+    st = EspaceStore(app_dsn)
+    a = ids["espace-a"]
+    with psycopg.connect(admin_dsn) as c:
+        d1, v1 = c.execute("SELECT id, vehicle_id FROM drivers WHERE tenant_id = %s", (a,)).fetchone()
+    now = datetime.now(UTC)
+    incident = st.open_incident(a, Incident("accident", v1, d1, now, "test accident"))
+    claim_id = st.open_claim(a, incident, Incident("accident", v1, d1, now, "test accident"))
+    st.add_claim_piece(a, claim_id, v1, kind="photo_sinistre", title="Photo", file_key="espace-a/t.jpg",
+                       media_type="image/jpeg", added_by="chauffeur")
+    fiche = f"/espace/espace-a/sinistres/{claim_id}"
+
+    lecture = connect(app, "espace-a", "direction@a.example")
+    assert "Supprimer ce sinistre" not in lecture.get(fiche).text
+    assert lecture.post(f"{fiche}/supprimer", data={"csrf": csrf_of(lecture, "espace-a")}).status_code == 403
+    b = connect(app, "espace-b", "direction@b.example")
+    assert b.post(f"/espace/espace-b/sinistres/{claim_id}/supprimer",
+                  data={"csrf": csrf_of(b, "espace-b")}, follow_redirects=False).status_code in (403, 404)
+
+    g = connect(app, "espace-a", "referent@a.example")
+    assert "Supprimer ce sinistre" in g.get(fiche).text
+    r = g.post(f"{fiche}/supprimer", data={"csrf": csrf_of(g, "espace-a")}, follow_redirects=False)
+    assert r.status_code == 303 and "ok=sinistre_supprime" in r.headers["location"]
+    assert g.get(fiche).status_code == 404
+    with psycopg.connect(admin_dsn) as c:
+        assert c.execute("SELECT count(*) FROM claims WHERE id = %s", (claim_id,)).fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM incidents WHERE id = %s", (incident,)).fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM vehicle_pieces WHERE claim_id = %s", (claim_id,)).fetchone()[0] == 0
+        details = c.execute("""SELECT details FROM audit_log WHERE action = 'sinistre_supprime'
+                               AND entity_id = %s""", (str(claim_id),)).fetchone()[0]
+    assert details["pieces"] == 1 and details["etat"] == "ouvert"

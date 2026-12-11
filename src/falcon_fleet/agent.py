@@ -897,6 +897,7 @@ class Agent:
         # Prise du véhicule
         self.store.set_chat_state(tenant.id, msg.chat_id, None)
         if any(k["vehicle_id"] == vehicle.id and k["driver_id"] == driver.id for k in opens):
+            self._assign_on_take(tenant, driver, vehicle, at, when)
             return self.reply(tenant, msg.chat_id, f"Le {vehicle.label} est déjà sous votre garde : photo "
                                                    "enregistrée.", driver, menu=DRIVER_MENU)
         for k in opens:
@@ -919,9 +920,21 @@ class Agent:
                                            **point})
         self.store.audit(tenant.id, "chauffeur", "prise_vehicule", "vehicle", vehicle.id,
                          {"chauffeur": driver.full_name, "km": km})
+        self._assign_on_take(tenant, driver, vehicle, at, when)
         self.reply(tenant, msg.chat_id, f"Prise du {vehicle.label} enregistrée le {when:%d/%m/%Y} à {when:%H:%M}"
                                         f"{km_text}. Le véhicule est sous votre responsabilité jusqu'à ce que vous "
                                         "appuyiez sur « Je remets le véhicule ».", driver, menu=DRIVER_MENU)
+
+    def _assign_on_take(self, tenant, driver, vehicle, at, when) -> None:
+        """La prise vaut affectation : durée, kilomètres et carburant de la période vont à ce chauffeur."""
+        removed = self.store.custody_assign(tenant.id, driver.id, vehicle.id, at, actor=f"telegram:{driver.full_name}")
+        if removed is None:
+            return
+        driver.vehicle_id = vehicle.id
+        names = [d.full_name for d in self.store.list_drivers(tenant.id, with_inactive=True) if d.id in removed]
+        self.notify_referents(tenant, f"🚗 {driver.full_name} est désormais affecté au {vehicle.label} "
+                                      f"(prise du {when:%d/%m à %H:%M})"
+                                      + (f" ; {', '.join(names)} n'y est plus affecté." if names else "."))
 
     def _vehicle_by_plate(self, tenant: Tenant, driver: Driver, vehicle, ex: Extraction):
         """Véhicule partagé ou remplacement : la plaque lue sur la pièce désigne le véhicule, quand elle

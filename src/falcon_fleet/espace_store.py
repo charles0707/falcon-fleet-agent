@@ -137,16 +137,28 @@ class EspaceStore(PostgresStore):
                    WHERE invite_code = %s AND active AND invite_expires_at > now() RETURNING *""",
                 (password_hash, code)).fetchone()
 
-    def update_user(self, tenant_id: UUID, user_id: UUID, *, role: str, active: bool) -> None:
-        """Rôle et activation d'un accès. Les alertes Telegram suivent : un accès désactivé ne les reçoit
+    def update_user(self, tenant_id: UUID, user_id: UUID, *, role: str, active: bool,
+                    full_name: str | None = None) -> None:
+        """Rôle, nom et activation d'un accès. Les alertes Telegram suivent : un accès désactivé ne les reçoit
         plus, un changement de rôle le fait passer de la liste des référents à celle de la direction."""
         with self._tx(tenant_id) as c:
+            if full_name:
+                c.execute("UPDATE client_users SET full_name = %s WHERE id = %s", (full_name, user_id))
             row = c.execute("UPDATE client_users SET role = %s, active = %s WHERE id = %s RETURNING telegram_chat_id",
                             (role, active, user_id)).fetchone()
             if row and row["telegram_chat_id"]:
                 _set_contact(c, tenant_id, row["telegram_chat_id"], role if active else None)
                 if not active:
                     c.execute("UPDATE client_users SET telegram_chat_id = NULL WHERE id = %s", (user_id,))
+
+    def delete_user(self, tenant_id: UUID, user_id: UUID) -> dict | None:
+        """Retire définitivement un accès (créé par erreur, personne partie) ; il ne reçoit plus d'alertes."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("DELETE FROM client_users WHERE id = %s RETURNING full_name, email, role, telegram_chat_id",
+                            (user_id,)).fetchone()
+            if row and row["telegram_chat_id"]:
+                _set_contact(c, tenant_id, row["telegram_chat_id"], None)
+            return row
 
     # -- alertes Telegram des utilisateurs (référents, direction) -----------------------------------
 
@@ -259,6 +271,25 @@ class EspaceStore(PostgresStore):
             sql.SQL(", ").join(sql.Identifier(k) for k in cols), sql.SQL(", ").join(sql.Placeholder() * len(cols)))
         with self._tx(tenant_id) as c:
             return c.execute(query, [tenant_id, actor] + [values[k] for k in cols]).fetchone()["id"]
+
+    def delete_claim(self, tenant_id: UUID, claim_id: UUID) -> dict | None:
+        """Faux sinistre (essai, erreur) : efface le dossier, ses pièces et l'incident « accident » qui l'a
+        ouvert ; un séjour au garage lié est gardé, détaché du dossier. Renvoie ce qui a été effacé."""
+        with self._tx(tenant_id) as c:
+            cl = c.execute("""SELECT cl.id, cl.incident_id, cl.occurred_at, cl.status, v.label AS vehicle_label,
+                                     d.full_name AS driver_name
+                                FROM claims cl LEFT JOIN vehicles v ON v.id = cl.vehicle_id
+                                LEFT JOIN drivers d ON d.id = cl.driver_id
+                               WHERE cl.id = %s FOR UPDATE OF cl""", (claim_id,)).fetchone()
+            if cl is None:
+                return None
+            pieces = c.execute("DELETE FROM vehicle_pieces WHERE claim_id = %s RETURNING id", (claim_id,)).fetchall()
+            c.execute("UPDATE garage_stays SET claim_id = NULL WHERE claim_id = %s", (claim_id,))
+            c.execute("DELETE FROM claims WHERE id = %s", (claim_id,))
+            if cl["incident_id"]:
+                c.execute("UPDATE garage_stays SET incident_id = NULL WHERE incident_id = %s", (cl["incident_id"],))
+                c.execute("DELETE FROM incidents WHERE id = %s", (cl["incident_id"],))
+            return {**cl, "pieces": len(pieces)}
 
     def update_claim(self, tenant_id: UUID, claim_id: UUID, values: dict) -> bool:
         cols = [k for k in values if k in CLAIM_FIELDS]
