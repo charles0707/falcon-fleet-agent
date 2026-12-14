@@ -31,8 +31,8 @@ from jinja2 import DictLoader, Environment, select_autoescape
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, KINDS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
 from . import (badges_wialon, changement_vehicule, charts, compteur_wialon, espace_affectations, espace_carte,
-               espace_dossier, espace_gestion, espace_sinistres, espace_stations, espace_utilisation, ui,
-               utilisation)
+               espace_dossier, espace_gestion, espace_sinistres, espace_stations, espace_utilisation, geocode,
+               stations, ui, utilisation)
 from .espace_store import EspaceStore
 from .extraction import quota_of, quota_state
 from .store import PostgresStore
@@ -83,6 +83,7 @@ class EspaceDeps:
     map_cache: dict = field(default_factory=dict)
     badge_sync: dict = field(default_factory=dict)   # dernière synchronisation des badges Wialon, par client
     utilisation_collect: dict = field(default_factory=dict)   # dernier relevé d'utilisation lancé depuis l'espace
+    stations_locate: dict = field(default_factory=dict)       # dernière recherche du lieu des pleins, par client
     # Adresse publique du service : liens d'invitation.
     public_url: str | None = None
 
@@ -796,8 +797,10 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                                                       telemetry=deps.telemetry))
     compteur_wialon.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                   check_csrf=check_csrf, telemetry=deps.telemetry, serve=serve))
-    espace_stations.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
-                                                  check_csrf=check_csrf, page=page, headers=HEADERS))
+    espace_stations.add_routes(r, SimpleNamespace(
+        store=st, tenant_or_404=tenant_or_404, require=require, check_csrf=check_csrf, page=page, headers=HEADERS,
+        locate=lambda t: stations.page_locate(st, deps.telemetry(t) if deps.telemetry else None,
+                                              geocode.default(), t, deps.stations_locate)))
     espace_carte.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require, page=page,
                                                telemetry=deps.telemetry, cache=deps.map_cache))
 

@@ -121,3 +121,81 @@ def test_csv_neutralise_les_formules():
     assert _cell("=cmd") == "'=cmd"
     assert _cell("Afriq'Oil") == "Afriq'Oil"
     assert _cell(None) == ""
+
+
+def test_adresse_openstreetmap():
+    import httpx
+
+    from falcon_fleet import geocode
+    station = {"category": "amenity", "type": "fuel", "name": "Afriq'Oil Koumassi",
+               "address": {"amenity": "Afriq'Oil Koumassi", "suburb": "Koumassi Remblais", "city_district": "Koumassi",
+                           "city": "Abidjan"}}
+    assert geocode.place_from(station) == "Afriq'Oil Koumassi · Koumassi Remblais, Koumassi"
+    assert geocode.place_from({"category": "highway", "address": {"road": "Boulevard VGE", "city": "Abidjan"}}) \
+        == "Abidjan"
+    assert geocode.place_from({"error": "Unable to geocode"}) is None
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=station)
+
+    g = geocode.Nominatim("https://osm.test/reverse", httpx.Client(transport=httpx.MockTransport(handler)))
+    g.http.headers["User-Agent"] = geocode.USER_AGENT
+    assert g.place(5.2963, -3.9551) == "Afriq'Oil Koumassi · Koumassi Remblais, Koumassi"
+    q = seen[0].url.params
+    assert q["lat"] == "5.296300" and q["lon"] == "-3.955100" and q["format"] == "jsonv2"
+    assert "FalconFleetAgent" in seen[0].headers["User-Agent"]
+
+
+def test_lieu_des_pleins_depuis_le_gps(espace, pg):
+    """Pleins sans position (historique Wialon) ou sans lieu (OpenStreetMap, ou plein voisin déjà connu)."""
+    import psycopg
+
+    from falcon_fleet.espace_store import EspaceStore
+    from falcon_fleet.models import Tenant
+    from test_espace import _plain, connect
+    app, ids, _ = espace
+    admin_dsn, app_dsn = pg
+    a = ids["espace-a"]
+    today = datetime.now(UTC).date()
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        v1 = c.execute("SELECT id FROM vehicles WHERE tenant_id = %s ORDER BY label LIMIT 1", (a,)).fetchone()[0]
+        c.execute("UPDATE vehicles SET wialon_unit_id = 777 WHERE id = %s", (v1,))
+        ins = """INSERT INTO expenses (tenant_id, vehicle_id, category, spent_on, receipt_time, amount_fcfa, liters,
+                                       vendor, station_lat, station_lon, station_place, status)
+                 VALUES (%s, %s, 'carburant', %s, %s, 20000, 25, %s, %s, %s, %s, 'enregistre') RETURNING id"""
+        # Les autres reçus de la base d'essai ne sont pas concernés par ce test.
+        c.execute("UPDATE expenses SET station_lookup_at = now() WHERE station_lookup_at IS NULL")
+        old = c.execute(ins, (a, v1, today, time(9, 0), "TICKET 1", None, None, None)).fetchone()[0]   # avant migr.
+        near = c.execute(ins, (a, v1, today, None, "TICKET 2", 5.29631, -3.95512, None)).fetchone()[0]
+
+    class Samples:
+        def samples(self, unit, start, end):
+            assert unit == 777
+            mid = start + (end - start) / 2
+            return [Sample(mid, 5.2963, -3.9551, 0)]
+
+    class Geo:
+        calls = 0
+
+        def place(self, lat, lon):
+            Geo.calls += 1
+            return "Afriq'Oil Koumassi · Koumassi"
+
+    store = EspaceStore(app_dsn)
+    tenant = Tenant(a, "espace-a", "A", {})
+    assert stations.locate_pending(store, Samples(), Geo(), tenant) == 2
+    assert Geo.calls == 1                       # le 2e plein, à 2 m du 1er, reprend son lieu
+    assert store.fuel_to_locate(a, 10) == []    # rien à refaire
+    with psycopg.connect(admin_dsn) as c:
+        rows = {r[0]: r[1:] for r in c.execute(
+            "SELECT id, station_place, station_place_source, station_located, station_lat FROM expenses "
+            "WHERE id IN (%s, %s)", (old, near))}
+    assert rows[old] == ("Afriq'Oil Koumassi · Koumassi", "osm", "recu", 5.2963)
+    assert rows[near][:2] == ("Afriq'Oil Koumassi · Koumassi", "osm")
+    page = _plain(connect(app, "espace-a", "direction@a.example").get("/espace/espace-a/stations").text)
+    assert "Afriq'Oil Koumassi · Koumassi (GPS)" in page.replace("&#39;", "'")
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        c.execute("DELETE FROM expenses WHERE id IN (%s, %s)", (old, near))
+        c.execute("UPDATE vehicles SET wialon_unit_id = NULL WHERE id = %s", (v1,))

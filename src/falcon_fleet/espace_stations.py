@@ -28,6 +28,7 @@ STATIONS = """{% extends "base" %}{% from "period" import bar %}{% block title %
 {% block head %}<link rel="stylesheet" href="{{ base }}/assets/leaflet.css">{% endblock %}{% block body %}
 <div class="pagehead"><div><h1>Stations carburant</h1><p>Où les véhicules prennent leur carburant : station lue sur le reçu, position du véhicule au moment du plein (balise)</p></div>
 {{ bar(month, today, kinds, base ~ '/stations') }}</div>
+{% if locating %}<div class="flash ok" role="status">Recherche du lieu des pleins en cours (position Wialon, adresse OpenStreetMap) : actualisez la page dans une minute.</div>{% endif %}
 <div class="kpis compact">
 <div class="kpi"><span class="label">Pleins</span><span class="value">{{ fills|length }}</span><span class="sub">{{ number(liters) }} L · {{ fcfa(amount) }}</span></div>
 <div class="kpi"><span class="label">Stations</span><span class="value">{{ groups|length }}</span><span class="sub">lieux de prise différents {{ month.noun }}</span></div>
@@ -50,7 +51,7 @@ STATIONS = """{% extends "base" %}{% from "period" import bar %}{% block title %
 
 <section class="panel"><div class="panel-head"><h2>Par station</h2><a href="{{ base }}/stations.csv?mois={{ month.key }}">Télécharger les pleins (CSV)</a></div>
 {% if groups %}<div class="tablewrap {{ 'long' if groups|length > 10 }}"><table><thead><tr><th>Station</th><th>Lieu</th>{% if nets %}<th>Réseau</th>{% endif %}<th class="num">Pleins</th><th class="num">Litres</th><th class="num">Montant</th><th>Véhicules</th><th>Dernier plein</th></tr></thead><tbody>
-{% for g in groups %}<tr><td>{{ g.name }}</td><td class="wrap-text">{{ g.place or '—' }}</td>
+{% for g in groups %}<tr><td>{{ g.name }}</td><td class="wrap-text">{{ g.place or '—' }}{% if g.place and g.auto %}<br><small class="muted">d'après la position GPS</small>{% endif %}</td>
 {% if nets %}<td>{% if g.network %}<span class="chip good">{{ g.network }}</span>{% else %}<span class="chip critical">hors réseau</span>{% endif %}</td>{% endif %}
 <td class="num">{{ g.count }}</td><td class="num">{{ number(g.liters, 1) }}</td><td class="num">{{ fcfa(g.amount) }}</td>
 <td class="wrap-text">{{ g.vehicles|join(', ') }}</td><td>{{ g.last.strftime('%d/%m/%Y') }}</td></tr>{% endfor %}</tbody></table></div>
@@ -60,7 +61,7 @@ STATIONS = """{% extends "base" %}{% from "period" import bar %}{% block title %
 <div class="tablewrap {{ 'long' if fills|length > 12 }}"><table><thead><tr><th>Date</th><th>Véhicule</th><th>Station</th><th class="num">Litres</th><th class="num">Montant</th><th>Position</th><th></th></tr></thead><tbody>
 {% for f in fills %}<tr><td>{{ f.day.strftime('%d/%m/%Y') }}{% if f.receipt_time %}<br><small class="muted">{{ f.receipt_time.strftime('%H:%M') }}</small>{% endif %}</td>
 <td class="two">{{ f.vehicle_label or '—' }}<small>{{ f.driver_name or 'sans chauffeur' }}</small></td>
-<td class="two">{{ f.name }}<small>{{ f.station_place or '' }}</small></td>
+<td class="two">{{ f.name }}<small>{{ f.station_place or '' }}{% if f.station_place and f.station_place_source == 'osm' %} (GPS){% endif %}</small></td>
 <td class="num">{{ number(f.liters, 1) if f.liters else '—' }}</td><td class="num">{{ fcfa(f.amount) if f.amount else '—' }}</td>
 <td>{% if f.station_lat is not none %}<a href="https://www.openstreetmap.org/?mlat={{ f.station_lat }}&amp;mlon={{ f.station_lon }}#map=17/{{ f.station_lat }}/{{ f.station_lon }}" target="_blank" rel="noopener">Voir</a>{% if f.station_located == 'envoi' %} <small class="muted">approx.</small>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
 <td>{% if f.off %}<span class="chip critical">{{ 'station non lue' if f.off == 'station_inconnue' else 'hors réseau' }}</span>{% elif f.status == 'a_verifier' %}<span class="chip warning">à vérifier</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div></section>{% endif %}
@@ -83,7 +84,8 @@ def build(rows: list[dict], nets: list[str]) -> tuple[list[dict], list[dict]]:
         fills.append(fill)
         key = (stations.fold(name), stations.fold(r["station_place"]))
         g = groups.setdefault(key, {"name": name, "place": r["station_place"], "network": network, "count": 0,
-                                    "liters": 0.0, "amount": 0.0, "vehicles": [], "last": r["day"]})
+                                    "liters": 0.0, "amount": 0.0, "vehicles": [], "last": r["day"],
+                                    "auto": r.get("station_place_source") == "osm"})
         g["count"] += 1
         g["liters"] += r["liters"] or 0
         g["amount"] += r["amount"] or 0
@@ -125,10 +127,11 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
     def stations_page(request: Request, slug: str, mois: str | None = None):
         t = h.tenant_or_404(slug)
         user = h.require(request, t)
+        locating = h.locate(t) if getattr(h, "locate", None) else False
         today, month, nets, fills, groups = data(t, mois)
         off = [f for f in fills if f["off"] == "station_hors_reseau"]
         return h.page("stations", request, t, user, page="stations", mois=month.key, month=month, today=today,
-                      nets=nets, fills=fills, groups=groups, points=points(fills),
+                      nets=nets, fills=fills, groups=groups, points=points(fills), locating=locating,
                       liters=sum(f["liters"] or 0 for f in fills), amount=sum(f["amount"] or 0 for f in fills),
                       off_count=len(off), off_liters=sum(f["liters"] or 0 for f in off),
                       unlocated=sum(1 for f in fills if f["station_lat"] is None),
