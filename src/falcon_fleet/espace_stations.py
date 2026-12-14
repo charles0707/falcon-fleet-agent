@@ -87,6 +87,7 @@ def build(rows: list[dict], nets: list[str]) -> tuple[list[dict], list[dict]]:
                                     "liters": 0.0, "amount": 0.0, "vehicles": [], "last": r["day"],
                                     "auto": r.get("station_place_source") == "osm"})
         g["count"] += 1
+        g["auto"] = g["auto"] or r.get("station_place_source") == "osm"
         g["liters"] += r["liters"] or 0
         g["amount"] += r["amount"] or 0
         g["last"] = max(g["last"], r["day"])

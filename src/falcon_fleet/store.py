@@ -228,25 +228,25 @@ class PostgresStore:
     # -- lieu des pleins (stations.locate_pending) --------------------------------------------------
 
     def fuel_to_locate(self, tenant_id, limit: int) -> list[dict]:
-        """Pleins des 120 derniers jours sans position (véhicule balisé) ou sans lieu, pas essayés depuis
-        un jour."""
+        """Pleins sans position (véhicule balisé, 120 derniers jours : historique Wialon) ou sans lieu, pas
+        essayés depuis un jour ; jamais essayés d'abord, puis les essais les plus anciens."""
         with self._tx(tenant_id) as c:
             return c.execute(
                 """SELECT e.id, e.spent_on, e.receipt_time, e.created_at, e.station_lat, e.station_lon,
                           e.station_located, e.station_place, v.wialon_unit_id
                      FROM expenses e LEFT JOIN vehicles v ON v.id = e.vehicle_id
                     WHERE e.category = 'carburant' AND e.status <> 'rejete'
-                      AND e.created_at > now() - interval '120 days'
                       AND (e.station_lookup_at IS NULL OR e.station_lookup_at < now() - interval '1 day')
-                      AND ((e.station_lat IS NULL AND v.wialon_unit_id IS NOT NULL)
+                      AND ((e.station_lat IS NULL AND v.wialon_unit_id IS NOT NULL
+                            AND e.created_at > now() - interval '120 days')
                            OR (e.station_lat IS NOT NULL AND e.station_place IS NULL))
-                    ORDER BY e.created_at DESC LIMIT %s""", (limit,)).fetchall()
+                    ORDER BY e.station_lookup_at NULLS FIRST, e.created_at DESC LIMIT %s""", (limit,)).fetchall()
 
     def fuel_places(self, tenant_id) -> list[dict]:
         """Positions de pleins dont le lieu est connu (pour nommer un plein pris au même endroit)."""
         with self._tx(tenant_id) as c:
             return c.execute("""SELECT station_lat, station_lon, station_place FROM expenses
-                                 WHERE category = 'carburant' AND station_lat IS NOT NULL
+                                 WHERE category = 'carburant' AND status <> 'rejete' AND station_lat IS NOT NULL
                                    AND station_place IS NOT NULL
                                  ORDER BY created_at DESC LIMIT 500""").fetchall()
 
