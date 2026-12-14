@@ -65,3 +65,9 @@ def pg():
         shutil.rmtree(data, ignore_errors=True)
 
 
+
+
+@pytest.fixture(autouse=True)
+def _sans_geocodage(monkeypatch):
+    """Aucun appel à OpenStreetMap pendant les tests : chaque test fournit son géocodeur."""
+    monkeypatch.setenv("GEOCODE_URL", "off")

@@ -1206,19 +1206,12 @@ class Agent:
         avant l'envoi de la photo. ((lat, lon), « recu » | « envoi ») ou (None, None)."""
         if not (self.telemetry and vehicle and vehicle.wialon_unit_id):
             return None, None
-        timed = bool(ex.date and ex.receipt_time)
-        at = datetime.combine(ex.date, ex.receipt_time, tenant.tz) if timed else sent_at
-        if at is None:
-            return None, None
-        window = timedelta(minutes=tenant.rules.receipt_window_minutes)
-        start, end = (at - window, at + window) if timed else (at - stations.SENT_LOOKBACK, at)
         try:
-            point = stations.stop_position(self.telemetry.samples(vehicle.wialon_unit_id, start, end), at,
-                                           before_only=not timed)
+            return stations.position_for(self.telemetry, vehicle.wialon_unit_id, tenant.tz, ex.date,
+                                         ex.receipt_time, sent_at, tenant.rules.receipt_window_minutes)
         except Exception:  # Wialon indisponible : le reçu est enregistré sans position
             log.exception("Position du plein impossible pour %s", vehicle.label)
             return None, None
-        return (point, "recu" if timed else "envoi") if point else (None, None)
 
     def _gauge_photos(self, tenant, vehicle, ex: Extraction, sent_at) -> list[Anomaly]:
         """Option du client : un plein n'est compté qu'avec la photo de la jauge avant et après."""

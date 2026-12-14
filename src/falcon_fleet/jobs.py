@@ -10,7 +10,7 @@ from .controls import advance_balance, advance_reminder_stage, check_consumption
 from .deadlines import document_alert_text, next_document_alert
 from .maintenance import MaintenanceStatus, maintenance_due
 from .models import Tenant
-from . import badges_wialon, utilisation
+from . import badges_wialon, geocode, stations, utilisation
 from .store import Store
 
 
@@ -72,6 +72,12 @@ def _tour(store: Store, senders: dict[str, Sender], tenant: Tenant, today: date,
                 badges_wialon.sync(store, source, tenant)
             except Exception:
                 log.exception("Badges Wialon non synchronisés pour le client %s", tenant.slug)
+    if hasattr(store, "fuel_to_locate"):
+        # Lieu des pleins : position Wialon des pleins qui n'en ont pas, adresse OpenStreetMap (aussi sans Wialon).
+        try:
+            stations.locate_pending(store, source, geocode.default(), tenant)
+        except Exception:
+            log.exception("Lieu des pleins non complété pour le client %s", tenant.slug)
     sender = senders.get(tenant.slug)
     if sender is None:
         return report

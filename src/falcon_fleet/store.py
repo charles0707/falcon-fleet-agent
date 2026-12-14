@@ -216,13 +216,52 @@ class PostgresStore:
                        amount_fcfa, liters, odometer_km, vendor, receipt_file_key,
                        extraction_confidence, status, source_message_id, receipt_number,
                        receipt_time, file_sha256, anomalies, full_tank, station_brand, station_place,
-                       station_lat, station_lon, station_located)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                       station_lat, station_lon, station_located, station_place_source)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.amount_fcfa,
                  e.liters, e.odometer_km, e.vendor, e.receipt_file_key, e.extraction_confidence,
                  e.status, e.source_message_id, e.receipt_number, e.receipt_time, e.file_sha256,
                  json.dumps(e.anomalies), e.full_tank, e.station_brand, e.station_place,
-                 e.station_lat, e.station_lon, e.station_located)).fetchone()["id"]
+                 e.station_lat, e.station_lon, e.station_located,
+                 "recu" if e.station_place else None)).fetchone()["id"]
+
+    # -- lieu des pleins (stations.locate_pending) --------------------------------------------------
+
+    def fuel_to_locate(self, tenant_id, limit: int) -> list[dict]:
+        """Pleins sans position (véhicule balisé, 120 derniers jours : historique Wialon) ou sans lieu, pas
+        essayés depuis un jour ; jamais essayés d'abord, puis les essais les plus anciens."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """SELECT e.id, e.spent_on, e.receipt_time, e.created_at, e.station_lat, e.station_lon,
+                          e.station_located, e.station_place, v.wialon_unit_id
+                     FROM expenses e LEFT JOIN vehicles v ON v.id = e.vehicle_id
+                    WHERE e.category = 'carburant' AND e.status <> 'rejete'
+                      AND (e.station_lookup_at IS NULL OR e.station_lookup_at < now() - interval '1 day')
+                      AND ((e.station_lat IS NULL AND v.wialon_unit_id IS NOT NULL
+                            AND e.created_at > now() - interval '120 days')
+                           OR (e.station_lat IS NOT NULL AND e.station_place IS NULL))
+                    ORDER BY e.station_lookup_at NULLS FIRST, e.created_at DESC LIMIT %s""", (limit,)).fetchall()
+
+    def fuel_places(self, tenant_id) -> list[dict]:
+        """Positions de pleins dont le lieu est connu (pour nommer un plein pris au même endroit)."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""SELECT station_lat, station_lon, station_place FROM expenses
+                                 WHERE category = 'carburant' AND status <> 'rejete' AND station_lat IS NOT NULL
+                                   AND station_place IS NOT NULL
+                                 ORDER BY created_at DESC LIMIT 500""").fetchall()
+
+    def set_station_location(self, tenant_id, expense_id, point, located, place, source) -> None:
+        """Note l'essai et ce qu'il a trouvé ; ne remplace jamais un lieu ou une position déjà connus."""
+        with self._tx(tenant_id) as c:
+            c.execute("""UPDATE expenses SET station_lookup_at = now(),
+                             station_lat = coalesce(station_lat, %s), station_lon = coalesce(station_lon, %s),
+                             station_located = coalesce(station_located, %s),
+                             station_place_source = CASE WHEN station_place IS NULL THEN %s
+                                                         ELSE station_place_source END,
+                             station_place = coalesce(station_place, %s)
+                           WHERE id = %s""",
+                      (point[0] if point else None, point[1] if point else None, located if point else None,
+                       source if place else None, place, expense_id))
 
     def update_odometer(self, tenant_id, vehicle_id, km, source):
         with self._tx(tenant_id) as c:

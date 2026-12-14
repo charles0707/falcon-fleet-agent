@@ -507,7 +507,8 @@ class EspaceStore(PostgresStore):
             return c.execute(
                 """SELECT e.id, coalesce(e.spent_on, (e.created_at AT TIME ZONE %(tz)s)::date) AS day,
                           e.receipt_time, e.liters::float AS liters, e.amount_fcfa::float AS amount, e.vendor,
-                          e.station_brand, e.station_place, e.station_lat, e.station_lon, e.station_located,
+                          e.station_brand, e.station_place, e.station_place_source, e.station_lat, e.station_lon,
+                          e.station_located,
                           e.status, e.anomalies, e.vehicle_id, v.label AS vehicle_label, d.full_name AS driver_name
                      FROM expenses e LEFT JOIN vehicles v ON v.id = e.vehicle_id
                      LEFT JOIN drivers d ON d.id = e.driver_id
