@@ -67,3 +67,28 @@ def test_secret_webhook_compatible_telegram(monkeypatch):
     monkeypatch.setenv("TELEGRAM_WEBHOOK_SECRET__FALCON", "a+b/c=")
     s = config.telegram_webhook_secret("falcon")
     assert len(s) == 64 and s.isalnum()
+
+
+def test_rattrapage_lance_seulement_par_une_requete_reconnue(monkeypatch):
+    """Une requête anonyme ne lance pas la tournée du jour ; un message Telegram authentifié, oui."""
+    import time
+
+    from falcon_fleet import app as app_mod
+    started = []
+    monkeypatch.setattr(app_mod, "_safe_daily", lambda *a: started.append(a[-1]))
+    store = MemoryStore()
+    store.add_tenant("falcon", "FALCON")
+    client = TestClient(create_app(store, agent_for=lambda t: None, senders=lambda: {},
+                                   webhook_secret=lambda t: "wh"))
+    assert client.get("/health").status_code == 200
+    assert client.post("/telegram/falcon/webhook", json={}).status_code == 403
+    time.sleep(0.1)
+    assert started == []
+    r = client.post("/telegram/falcon/webhook", json={"update_id": 1},
+                    headers={"X-Telegram-Bot-Api-Secret-Token": "wh"})
+    assert r.status_code == 200
+    for _ in range(40):
+        if started:
+            break
+        time.sleep(0.05)
+    assert started == ["visite"]

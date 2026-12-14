@@ -91,7 +91,7 @@ def parc(pg):
     tenant = Tenant(tid, "affect", "Affect", {"referent_telegram_chat_ids": [42]})
     yield store, tenant, v1, v2, admin_dsn
     with psycopg.connect(admin_dsn, autocommit=True) as c:
-        for table in ("driver_badge_sessions", "driver_assignments", "garage_checks", "garage_stays", "vehicle_days",
+        for table in ("daily_runs", "driver_badge_sessions", "driver_assignments", "garage_checks", "garage_stays", "vehicle_days",
                       "audit_log", "expenses", "dashboard_readings", "messages", "drivers", "vehicles"):
             c.execute(f"DELETE FROM {table} WHERE tenant_id = %s", (tid,))
         c.execute("DELETE FROM tenants WHERE id = %s", (tid,))
@@ -397,3 +397,43 @@ def test_releve_de_secours_depuis_l_espace(parc):
     assert len(store.vehicle_days_between(t.id, date(2026, 11, 3), date(2026, 12, 3))) == 62   # 31 jours × 2
     assert utilisation.page_collect(store, client, t, today, memo) is False                    # rien ne manque
     assert utilisation.page_collect(store, None, t, today, {}) is False                        # pas de Wialon
+
+
+def test_une_seule_tournee_par_jour(parc, monkeypatch):
+    """Tâche planifiée et rattrapage à la première visite : une seule tournée par client et par jour."""
+    from falcon_fleet import app as app_mod, jobs
+    store, t, v1, v2, admin_dsn = parc
+    today = date(2026, 12, 14)
+    assert not store.daily_run_done(t.id, today)
+    assert store.claim_daily_run(t.id, today, "visite") is True
+    assert store.claim_daily_run(t.id, today, "planifiee") is False
+    assert store.daily_run_done(t.id, today)
+    calls = []
+    monkeypatch.setattr(jobs.utilisation, "collect", lambda *a, **k: calls.append(a) or 0)
+    jobs.run_daily_alerts(store, {}, date(2026, 12, 15), {t.slug: FakeSamples(t.tz)}, once="visite")
+    jobs.run_daily_alerts(store, {}, date(2026, 12, 15), {t.slug: FakeSamples(t.tz)}, once="planifiee")
+    assert len([c for c in calls if c[2].id == t.id]) == 1
+    assert store.claim_daily_run(t.id, date(2026, 12, 15), "commande") is False   # finie : pas de reprise
+    # Tournée commencée il y a plus d'une heure sans être finie (service arrêté) : elle peut être reprise.
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        c.execute("UPDATE daily_runs SET finished_at = NULL, started_at = now() - interval '2 hours' "
+                  "WHERE tenant_id = %s AND day = %s", (t.id, today))
+    assert not store.daily_run_done(t.id, today)
+    assert store.claim_daily_run(t.id, today, "visite") is True
+    # Rattrapage sans rien à faire : aucune connexion Telegram ni Wialon ouverte.
+    opened = []
+    monkeypatch.setattr(app_mod, "_daily_due", lambda s: (False, 600.0))
+    assert app_mod._safe_daily(store, lambda: opened.append(1) or {}, None, None, "visite") == 600.0
+    assert opened == []
+
+
+def test_plage_de_la_tournee():
+    from uuid import uuid4
+
+    from falcon_fleet import jobs
+    from falcon_fleet.models import Tenant
+    t = Tenant(uuid4(), "plage", "Plage", {"rules": {"driver_contact_start": "09:30"}})
+    tz = t.tz
+    assert not jobs.in_daily_window(t, datetime(2026, 12, 14, 8, 15, tzinfo=tz))    # avant l'heure chauffeurs
+    assert jobs.in_daily_window(t, datetime(2026, 12, 14, 9, 30, tzinfo=tz))
+    assert not jobs.in_daily_window(t, datetime(2026, 12, 14, 19, 5, tzinfo=tz))    # pas de relance la nuit
