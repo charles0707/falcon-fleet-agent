@@ -45,17 +45,29 @@ def workdays_between(start: date, end: date) -> int:
     return n
 
 
+DAILY_HOUR = 8   # heure locale du client à partir de laquelle la tournée du jour peut partir
+
+
 def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date | None = None,
-                     telemetry: dict | None = None) -> list[SentAlert]:
+                     telemetry: dict | None = None, once: str | None = None) -> list[SentAlert]:
     """Envoie les alertes du jour pour chaque client disposant d'un canal configuré.
 
     Sans date imposée, chaque client est traité à sa date locale (son fuseau horaire).
     Une alerte ou un client en échec est journalisé et n'empêche pas les suivants.
+    Avec `once` (origine du déclenchement), chaque client n'a qu'une tournée par jour, à partir de
+    DAILY_HOUR heure locale : la tâche planifiée et le rattrapage à la première visite ne se doublent pas.
     """
     report: list[SentAlert] = []
     forced = today
     for tenant in store.list_tenants():
-        today = forced or datetime.now(tenant.tz).date()
+        now = datetime.now(tenant.tz)
+        today = forced or now.date()
+        if once is not None and hasattr(store, "claim_daily_run"):
+            if forced is None and now.hour < DAILY_HOUR:
+                continue
+            if not store.claim_daily_run(tenant.id, today, once):
+                continue
+            log.info("Tournée du jour lancée pour %s (%s)", tenant.slug, once)
         source = (telemetry or {}).get(tenant.slug)
         if source is not None and hasattr(store, "vehicle_days_known"):
             # Taux d'utilisation : kilométrage des jours écoulés, même sans canal d'alerte configuré.

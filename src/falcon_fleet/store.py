@@ -720,6 +720,16 @@ class PostgresStore:
 
     # -- utilisation des véhicules (relevé quotidien Wialon) ---------------------------------------
 
+    def daily_run_done(self, tenant_id, day) -> bool:
+        with self._tx(tenant_id) as c:
+            return c.execute("SELECT 1 FROM daily_runs WHERE day = %s", (day,)).fetchone() is not None
+
+    def claim_daily_run(self, tenant_id, day, trigger: str) -> bool:
+        """Réserve la tournée du jour pour ce client ; faux si elle a déjà été lancée."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""INSERT INTO daily_runs (tenant_id, day, trigger) VALUES (%s, %s, %s)
+                                ON CONFLICT DO NOTHING RETURNING day""", (tenant_id, day, trigger)).fetchone() is not None
+
     def vehicle_days_known(self, tenant_id, since):
         with self._tx(tenant_id) as c:
             return {(r["vehicle_id"], r["day"]) for r in c.execute(
