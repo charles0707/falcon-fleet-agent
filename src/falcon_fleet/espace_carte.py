@@ -21,7 +21,8 @@ from fastapi.responses import JSONResponse, Response
 log = logging.getLogger("falcon_fleet")
 
 STATIC = Path(__file__).parent / "static"
-ASSETS = {"leaflet.js": "text/javascript", "leaflet.css": "text/css", "carte.js": "text/javascript"}
+ASSETS = {"leaflet.js": "text/javascript", "leaflet.css": "text/css", "carte.js": "text/javascript",
+          "stations.js": "text/javascript"}
 REFRESH_S = 30
 CACHE_S = 20            # plusieurs onglets ouverts : un seul appel Wialon toutes les 20 s par client
 MOVING_KMH = 3

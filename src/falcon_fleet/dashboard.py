@@ -302,7 +302,9 @@ class Overview:
 
 
 ANOMALY_TITLES = {"doublon": "Doublon", "capacite": "Capacité du réservoir", "prix": "Prix au litre",
-                  "position": "Position GPS", "sonde": "Sonde carburant", "jauge": "Jauge avant / après le plein",
+                  "position": "Position GPS", "sonde": "Sonde carburant",
+                  "station_hors_reseau": "Station hors réseau", "station_inconnue": "Station non lue",
+                  "jauge": "Jauge avant / après le plein",
                   "compteur_bloque": "Compteur en panne",
                   "jauge_avant_manquante": "Photo de la jauge avant le plein",
                   "jauge_apres_attendue": "Photo de la jauge après le plein"}

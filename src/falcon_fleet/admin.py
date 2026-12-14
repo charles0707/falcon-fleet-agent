@@ -25,7 +25,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import DictLoader, Environment, select_autoescape
 
-from . import admin_conso, ui
+from . import admin_conso, stations, ui
 from .admin_store import VEHICLE_FIELDS, AdminStore
 from .invitations import CLIENT_MIN_PASSWORD, invite_view, unusable_password_hash
 from .espace import admin_session, client_summary
@@ -184,6 +184,7 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <label>Référents (identifiants Telegram)<input name="referents" value="{{ referents }}" placeholder="123456789, 987654321"></label>
 <label>Direction (identifiants Telegram)<input name="direction" value="{{ direction }}"></label>
 <label>Gestionnaire des véhicules (remise des clés)<input name="vehicle_manager" value="{{ t.settings.get('vehicle_manager', '') }}" maxlength="60" placeholder="M. COULIBALY"></label>
+<label>Réseaux de stations autorisés<input name="fuel_networks" value="{{ (t.settings.get('fuel_networks') or [])|join(', ') }}" maxlength="300" placeholder="Afriq'Oil, Petroci (vide = tous)"></label>
 <label>Prix du super, {{ month }} (FCFA/L)<input name="price_super" inputmode="numeric" value="{{ price_super }}"></label>
 <label>Prix du gasoil, {{ month }} (FCFA/L)<input name="price_gasoil" inputmode="numeric" value="{{ price_gasoil }}"></label>
 <label>Alertes documents (jours avant échéance)<input name="document_alert_days" value="{{ doc_days }}"></label>
@@ -553,7 +554,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
                       document_alert_days: str = Form(""), fuel_gap: str = Form(""),
                       price_tolerance: str = Form(""), advance_days: str = Form(""), ai_quota: str = Form(""),
                       opt_gauge_photos: str = Form(""), opt_monthly_review: str = Form(""), model_gap: str = Form(""),
-                      vehicle_manager: str = Form("")):
+                      vehicle_manager: str = Form(""), fuel_networks: str = Form("")):
         s = require(request)
         check_csrf(s, csrf)
         t, _ = tenant_or_404(slug)
@@ -566,6 +567,11 @@ def build_router(deps: AdminDeps) -> APIRouter:
             settings["vehicle_manager"] = vehicle_manager.strip()[:60]
         else:
             settings.pop("vehicle_manager", None)
+        nets = stations.networks({"fuel_networks": fuel_networks[:300]})
+        if nets:
+            settings["fuel_networks"] = nets
+        else:
+            settings.pop("fuel_networks", None)
         try:
             month = f"{datetime.now(t.tz):%Y-%m}"
             prices = settings.get("fuel_prices") if isinstance(settings.get("fuel_prices"), dict) else {}

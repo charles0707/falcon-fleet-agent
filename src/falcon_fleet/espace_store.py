@@ -6,6 +6,7 @@ connecté : la base elle-même empêche un utilisateur de voir les données d'un
 
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import date, datetime
 from uuid import UUID
@@ -497,6 +498,34 @@ class EspaceStore(PostgresStore):
                                WHERE id = %s AND active RETURNING id""", (code, driver_id)).fetchone()
         return code if row else None
 
+
+    # -- lieux de prise de carburant ----------------------------------------------------------------
+
+    def station_fills(self, tenant_id: UUID, start: date, end: date, tz: str) -> list[dict]:
+        """Reçus de carburant de la période (hors rejetés), avec la station, le lieu et la position."""
+        with self._tx(tenant_id) as c:
+            return c.execute(
+                """SELECT e.id, coalesce(e.spent_on, (e.created_at AT TIME ZONE %(tz)s)::date) AS day,
+                          e.receipt_time, e.liters::float AS liters, e.amount_fcfa::float AS amount, e.vendor,
+                          e.station_brand, e.station_place, e.station_lat, e.station_lon, e.station_located,
+                          e.status, e.anomalies, e.vehicle_id, v.label AS vehicle_label, d.full_name AS driver_name
+                     FROM expenses e LEFT JOIN vehicles v ON v.id = e.vehicle_id
+                     LEFT JOIN drivers d ON d.id = e.driver_id
+                    WHERE e.category = 'carburant' AND e.status <> 'rejete'
+                      AND coalesce(e.spent_on, (e.created_at AT TIME ZONE %(tz)s)::date) BETWEEN %(start)s AND %(end)s
+                    ORDER BY day DESC, e.receipt_time DESC NULLS LAST, e.created_at DESC""",
+                {"tz": tz, "start": start, "end": end}).fetchall()
+
+    def set_fuel_networks(self, tenant_id: UUID, names: list[str]) -> None:
+        """Réseaux de stations autorisés du client (liste vide : tous les réseaux sont acceptés)."""
+        with self._tx(tenant_id) as c:
+            row = c.execute("SELECT settings FROM tenants WHERE id = %s FOR UPDATE", (tenant_id,)).fetchone()
+            settings = dict(row["settings"] or {})
+            if names:
+                settings["fuel_networks"] = names
+            else:
+                settings.pop("fuel_networks", None)
+            c.execute("UPDATE tenants SET settings = %s WHERE id = %s", (json.dumps(settings), tenant_id))
 
     # -- historique des affectations ----------------------------------------------------------------
 

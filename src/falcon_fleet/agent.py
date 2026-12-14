@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Protocol
 
-from . import changement_vehicule, compteur_wialon, config, releves, sinistres, utilisation
+from . import changement_vehicule, compteur_wialon, config, releves, sinistres, stations, utilisation
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry, usage
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
@@ -98,7 +98,9 @@ METHODS = {"especes": "especes", "espèces": "especes", "cash": "especes", "mobi
            "mtn": "mobile_money", "moov": "mobile_money"}
 METHOD_LABELS = {"especes": "en espèces", "mobile_money": "par Mobile Money", "autre": ""}
 ANOMALY_TITLES = {"doublon": "Doublon", "capacite": "Capacité du réservoir", "prix": "Prix au litre",
-                  "position": "Position GPS", "sonde": "Sonde carburant", "jauge": "Jauge avant / après le plein",
+                  "position": "Position GPS", "sonde": "Sonde carburant",
+                  "station_hors_reseau": "Station hors réseau", "station_inconnue": "Station non lue",
+                  "jauge": "Jauge avant / après le plein",
                   "jauge_avant_manquante": "Photo de la jauge avant le plein",
                   "jauge_apres_attendue": "Photo de la jauge après le plein"}
 
@@ -1073,6 +1075,8 @@ class Agent:
         # Seule la photo d'après le plein manque : le reçu sera compté à sa réception.
         waiting_after = [a.code for a in anomalies] == ["jauge_apres_attendue"] and sure and vehicle \
             and not plate_mismatch
+        point, located = self._station_position(tenant, vehicle, ex, msg.sent_at) if category == "carburant" \
+            else (None, None)
         def save(anomalies):
             status = "enregistre" if (sure and vehicle and not plate_mismatch and not anomalies) else "a_verifier"
             duplicate = any(a.code == "doublon" for a in anomalies)
@@ -1086,7 +1090,9 @@ class Agent:
                 vendor=ex.vendor, receipt_file_key=key,
                 extraction_confidence=ex.confidence, status=status, receipt_number=ex.receipt_number,
                 receipt_time=ex.receipt_time, file_sha256=None if duplicate else sha256,
-                anomalies=flagged, full_tank=fill[1]))
+                anomalies=flagged, full_tank=fill[1], station_brand=ex.station_brand,
+                station_place=ex.station_place, station_lat=point[0] if point else None,
+                station_lon=point[1] if point else None, station_located=located))
         try:
             status, expense_id = save(anomalies)
         except DuplicateReceipt:  # même photo enregistrée à l'instant par un envoi simultané
@@ -1170,6 +1176,7 @@ class Agent:
                                   tank_capacity_l=vehicle.tank_capacity_l if vehicle else None,
                                   fuel_type=vehicle.fuel_type if vehicle else None,
                                   settings=tenant.settings, rules=rules, duplicate_of=duplicate_of)
+        anomalies += stations.check_network(tenant.settings, ex.station_brand, ex.vendor)
         if self.telemetry and vehicle and vehicle.wialon_unit_id and ex.date and ex.receipt_time:
             at = datetime.combine(ex.date, ex.receipt_time, tenant.tz)
             window = timedelta(minutes=rules.receipt_window_minutes)
@@ -1193,6 +1200,25 @@ class Agent:
         if rules.fuel_gauge_photos_required and vehicle and sent_at:
             anomalies += self._gauge_photos(tenant, vehicle, ex, sent_at)
         return anomalies
+
+    def _station_position(self, tenant, vehicle, ex: Extraction, sent_at):
+        """Où le véhicule était au moment du plein (Wialon) : à l'heure du reçu, sinon au dernier arrêt
+        avant l'envoi de la photo. ((lat, lon), « recu » | « envoi ») ou (None, None)."""
+        if not (self.telemetry and vehicle and vehicle.wialon_unit_id):
+            return None, None
+        timed = bool(ex.date and ex.receipt_time)
+        at = datetime.combine(ex.date, ex.receipt_time, tenant.tz) if timed else sent_at
+        if at is None:
+            return None, None
+        window = timedelta(minutes=tenant.rules.receipt_window_minutes)
+        start, end = (at - window, at + window) if timed else (at - stations.SENT_LOOKBACK, at)
+        try:
+            point = stations.stop_position(self.telemetry.samples(vehicle.wialon_unit_id, start, end), at,
+                                           before_only=not timed)
+        except Exception:  # Wialon indisponible : le reçu est enregistré sans position
+            log.exception("Position du plein impossible pour %s", vehicle.label)
+            return None, None
+        return (point, "recu" if timed else "envoi") if point else (None, None)
 
     def _gauge_photos(self, tenant, vehicle, ex: Extraction, sent_at) -> list[Anomaly]:
         """Option du client : un plein n'est compté qu'avec la photo de la jauge avant et après."""

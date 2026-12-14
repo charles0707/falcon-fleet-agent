@@ -87,6 +87,11 @@ class Expense:
     file_sha256: str | None = None
     anomalies: list[dict] = field(default_factory=list)
     full_tank: bool | None = None   # plein complet (True), appoint (False), non précisé (None)
+    station_brand: str | None = None     # réseau de la station (TotalEnergies, Afriq'Oil…)
+    station_place: str | None = None     # lieu écrit sur le reçu
+    station_lat: float | None = None     # position du véhicule au moment du plein (Wialon)
+    station_lon: float | None = None
+    station_located: str | None = None   # recu (heure du reçu) | envoi (dernier arrêt avant l'envoi)
 
 
 @dataclass
