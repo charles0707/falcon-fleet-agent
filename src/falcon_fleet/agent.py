@@ -89,7 +89,7 @@ MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "
 DRIVER_BUTTONS = ("vq", "aq", "sq", "gr", "km", "vy", "pl")   # réponses du chauffeur (changement de véhicule,
 #                         avance, sinistre, remise des clés, kilométrage à confirmer, voyants au contact, plein complet)
 CUSTODY_STATE_MINUTES = 30   # après « Je prends / Je remets », la photo du tableau de bord doit suivre
-LIGHTS_QUESTION = "Démarrez le moteur : les voyants s'éteignent-ils tous ?"
+LIGHTS_QUESTION = ("Démarrez le moteur et desserrez le frein à main : les voyants s'éteignent-ils tous ?")
 FULL_TANK_QUESTION = "Avez-vous fait le plein complet du réservoir ?"
 KM_STATE_MINUTES = 120   # kilométrage proposé au chauffeur : sa réponse (bouton ou chiffre tapé) doit suivre
 ADVANCE_STATE_MINUTES = 15   # « Autre montant » : le montant tapé doit suivre dans ce délai
@@ -1435,10 +1435,12 @@ class Agent:
         if recorded:
             self._sync_wialon(tenant, vehicle, driver, reading_id, ex.odometer_km, key)
         lights_question = None
-        if ex.warning_lights and _engine_off(ex, rules):
-            # Contact mis, moteur à l'arrêt : les voyants s'allument pour le test des ampoules. Ils sont relevés,
-            # et le chauffeur dit d'un appui s'ils s'éteignent au démarrage.
-            text += (f" Voyants allumés au contact : {', '.join(ex.warning_lights)}. C'est normal moteur à l'arrêt.")
+        if ex.warning_lights and _lights_to_confirm(ex, rules, self.has_buttons):
+            # Contact mis, moteur à l'arrêt (ou moteur non lu) : les voyants s'allument pour le test des ampoules.
+            # Ils sont relevés, et le chauffeur dit d'un appui s'ils s'éteignent au démarrage ; le référent n'est
+            # prévenu que si un voyant reste allumé.
+            text += (f" Voyants allumés au contact : {', '.join(ex.warning_lights)}. C'est normal moteur à l'arrêt "
+                     "(test des voyants).")
             if self.has_buttons:
                 lights_question = (LIGHTS_QUESTION, [("✅ Tous éteints", f"vy:e:{reading_id.hex}"),
                                                      ("⚠️ Un voyant reste allumé", f"vy:a:{reading_id.hex}")])
@@ -1477,7 +1479,9 @@ class Agent:
         if verb == "e":
             self.store.audit(tenant.id, "chauffeur", "voyants_eteints", "dashboard_reading", reading_id, None)
             return "Merci, aucun voyant à signaler."
-        vehicle = self.store.get_vehicle(tenant.id, reading["vehicle_id"]) if reading["vehicle_id"] else None
+        # Photo d'un autre véhicule du parc (compteur) : le voyant est celui du véhicule proposé.
+        vehicle_id = reading.get("proposed_vehicle_id") or reading["vehicle_id"]
+        vehicle = self.store.get_vehicle(tenant.id, vehicle_id) if vehicle_id else None
         lights = list(reading["warning_lights"] or [])
         listed = ", ".join(lights) or "voyant non précisé"
         self.store.open_incident(tenant.id, Incident("panne", vehicle.id if vehicle else None, driver.id,
@@ -1495,7 +1499,7 @@ class Agent:
         ref = uuid.uuid4().hex
         lights = list(ex.warning_lights)
         lights_text = ""
-        if lights and not _engine_off(ex, tenant.rules):
+        if lights and not _lights_to_confirm(ex, tenant.rules, self.has_buttons):
             # Voyant allumé moteur en marche : signalé tout de suite, même si le kilométrage n'est jamais confirmé.
             lights_text = self._report_lights(tenant, driver, vehicle, msg.sent_at, lights, key)
             lights = []
@@ -1935,12 +1939,42 @@ def _norm(plate: str) -> str:
     return re.sub(r"[^A-Z0-9]", "", plate.upper())
 
 
-def _engine_off(ex: Extraction, rules) -> bool:
-    """Photo prise contact mis, moteur à l'arrêt : compte-tours à 0, ou, sans compte-tours lisible,
-    tant de voyants allumés à la fois que c'est le test des ampoules."""
-    if ex.engine_running is not None:
-        return not ex.engine_running
-    return len(ex.warning_lights) >= rules.bulb_check_min_lights
+# Voyants du test des ampoules : contact mis, moteur à l'arrêt, ils s'allument ensemble quelques secondes.
+BULB_CHECK_LIGHTS = ("moteur", "engine", "abs", "frein", "airbag", "batterie", "charge", "huile",
+                     "pression", "prechauffage", "bougie", "esp", "direction")
+# Voyants normaux véhicule à l'arrêt : frein à main serré, rappel d'entretien (clé), ceinture, portière.
+# Le voyant « frein » seul n'en fait pas partie : il peut aussi dire niveau de liquide de frein bas.
+AT_REST_LIGHTS = ("entretien", "cle", "service", "vidange", "ceinture", "porte", "portiere")
+
+
+def _lights_to_confirm(ex: Extraction, rules, buttons: bool = True) -> bool:
+    """Voyants à faire confirmer par le chauffeur (boutons) plutôt qu'à signaler tout de suite au référent.
+
+    Seul un moteur vu en marche sur la photo (compte-tours au-dessus de 0 ou vitesse affichée) donne une alerte
+    immédiate. Moteur à l'arrêt ou non lu, c'est le test des ampoules : photo de prise ou de remise des clés
+    prise contact mis. Même moteur « en marche », plusieurs voyants du test allumés ensemble, ou seulement des
+    voyants normaux à l'arrêt (frein à main, rappel d'entretien), font plutôt penser à une lecture du moteur
+    erronée : le chauffeur confirme. S'il répond qu'un voyant reste allumé, le référent est prévenu.
+    Sans boutons (le chauffeur devrait renvoyer une photo), un moteur non lu avec un ou deux voyants sérieux
+    reste signalé tout de suite."""
+    if ex.engine_running is False:
+        return True
+    if not buttons:   # pas de question possible : règle d'origine (moteur non lu et 6 voyants ou plus)
+        return ex.engine_running is None and len(ex.warning_lights) >= rules.bulb_check_min_lights
+    if ex.engine_running is None:
+        return True
+    words = [re.findall(r"[a-z]+", _fold(light)) for light in ex.warning_lights]
+    def has(ws, keys):
+        return any(w.startswith(k) for w in ws for k in keys)
+    if sum(has(ws, BULB_CHECK_LIGHTS) for ws in words) >= rules.bulb_check_core_lights:
+        return True
+    return all(has(ws, AT_REST_LIGHTS) or _handbrake(ws) for ws in words)
+
+
+def _handbrake(words: list[str]) -> bool:
+    """Voyant du frein à main (ou de stationnement), pas un voyant de frein sans précision."""
+    return any(w.startswith("frein") for w in words) and any(w in ("main", "stationnement", "parking")
+                                                             for w in words)
 
 
 def _as_time(value):

@@ -120,7 +120,8 @@ Règles :
   visibles. Voyant de réserve allumé sans jauge lisible = 10. Jauge réellement absente ou cachée : null.
   Dis dans engine_running si le moteur tourne : true si l'aiguille du compte-tours est au-dessus de 0
   (vers 700 à 900 tr/min au ralenti) ou si le compteur de vitesse indique une vitesse ; false si le
-  compte-tours est à 0 (contact mis, moteur à l'arrêt) ; null sans compte-tours lisible. Contact mis
+  compte-tours est à 0 (contact mis, moteur à l'arrêt) ; null sans compte-tours lisible. Ne mets true que
+  si l'aiguille est nettement décollée de 0 : dans le doute, null. Contact mis
   moteur à l'arrêt, presque tous les voyants s'allument pour le test des ampoules : relève-les quand même
   dans warning_lights, engine_running = false suffit à dire qu'ils ne signalent pas une panne.
   Si le tableau de bord affiche une horloge, relève l'heure dans display_time (sinon null).

@@ -280,8 +280,8 @@ class PostgresStore:
     def reading_lights(self, tenant_id, reading_id):
         """Voyants relevés sur une photo du tableau de bord : véhicule, chauffeur, voyants, photo."""
         with self._tx(tenant_id) as c:
-            return c.execute("""SELECT vehicle_id, driver_id, warning_lights, file_key, read_at
-                                FROM dashboard_readings WHERE id = %s""", (reading_id,)).fetchone()
+            return c.execute("""SELECT vehicle_id, driver_id, warning_lights, file_key, read_at,
+                                       proposed_vehicle_id FROM dashboard_readings WHERE id = %s""", (reading_id,)).fetchone()
 
     def wialon_readings(self, tenant_id, since):
         """Compteurs Wialon à valider ou en erreur, et ceux recalés ou annulés depuis « since »."""
@@ -1001,7 +1001,8 @@ class MemoryStore:
 
     def reading_lights(self, tenant_id, reading_id):
         r = next((r for r in self.readings if r["tenant_id"] == tenant_id and r["id"] == reading_id), None)
-        return {k: r.get(k) for k in ("vehicle_id", "driver_id", "warning_lights", "file_key", "read_at")} if r else None
+        return {k: r.get(k) for k in ("vehicle_id", "driver_id", "warning_lights", "file_key", "read_at",
+                                    "proposed_vehicle_id")} if r else None
 
     def dashboard_readings(self, tenant_id, vehicle_id, start, end):
         return sorted((r for r in self.readings if r["tenant_id"] == tenant_id and r["vehicle_id"] == vehicle_id
