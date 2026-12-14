@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from .controls import advance_balance, advance_reminder_stage, check_consumption, usage
 from .deadlines import document_alert_text, next_document_alert
@@ -48,64 +48,85 @@ def workdays_between(start: date, end: date) -> int:
 DAILY_HOUR = 8   # heure locale du client à partir de laquelle la tournée du jour peut partir
 
 
+def in_daily_window(tenant: Tenant, now: datetime) -> bool:
+    """La tournée part à partir de 8 h et dans les heures où l'on peut écrire aux chauffeurs
+    (rules.driver_contact_start / driver_contact_end) : jamais de relance chauffeur la nuit."""
+    rules = tenant.rules
+    start = max(time(DAILY_HOUR), rules.driver_contact_start)
+    return start <= now.time().replace(tzinfo=None) < rules.driver_contact_end
+
+
+def _tour(store: Store, senders: dict[str, Sender], tenant: Tenant, today: date,
+          telemetry: dict | None) -> list[SentAlert]:
+    """Tournée du jour d'un client : relevés Wialon, alertes, relances, bilans, question « au garage ? »."""
+    report: list[SentAlert] = []
+    source = (telemetry or {}).get(tenant.slug)
+    if source is not None and hasattr(store, "vehicle_days_known"):
+        # Taux d'utilisation : kilométrage des jours écoulés, même sans canal d'alerte configuré.
+        try:
+            utilisation.collect(store, source, tenant, today)
+        except Exception:
+            log.exception("Relevé d'utilisation en échec pour le client %s", tenant.slug)
+        if hasattr(source, "driver_bindings") and hasattr(store, "badge_links"):
+            try:
+                badges_wialon.sync(store, source, tenant)
+            except Exception:
+                log.exception("Badges Wialon non synchronisés pour le client %s", tenant.slug)
+    sender = senders.get(tenant.slug)
+    if sender is None:
+        return report
+    try:
+        report += _tenant_alerts(store, sender, tenant, today)
+    except Exception:
+        log.exception("Alertes du jour en échec pour le client %s", tenant.slug)
+    try:
+        report += _advance_reminders(store, sender, tenant, today)
+    except Exception:
+        log.exception("Relances des avances en échec pour le client %s", tenant.slug)
+    try:
+        report += _monthly_consumption(store, sender, tenant, today)
+    except Exception:
+        log.exception("Bilan mensuel de consommation en échec pour le client %s", tenant.slug)
+    if source is not None and hasattr(store, "garage_checks_pending"):
+        try:
+            for label in utilisation.detect_idle(store, tenant, today, sender):
+                report.append(SentAlert(tenant.slug, "garage", label, "question", len(tenant.referent_chat_ids)))
+        except Exception:
+            log.exception("Détection des véhicules à l'arrêt en échec pour le client %s", tenant.slug)
+    if source is not None:
+        try:
+            report += _consumption_review(store, sender, tenant, today, source)
+        except Exception:
+            log.exception("Bilan de consommation en échec pour le client %s", tenant.slug)
+    return report
+
+
 def run_daily_alerts(store: Store, senders: dict[str, Sender], today: date | None = None,
                      telemetry: dict | None = None, once: str | None = None) -> list[SentAlert]:
     """Envoie les alertes du jour pour chaque client disposant d'un canal configuré.
 
     Sans date imposée, chaque client est traité à sa date locale (son fuseau horaire).
     Une alerte ou un client en échec est journalisé et n'empêche pas les suivants.
-    Avec `once` (origine du déclenchement), chaque client n'a qu'une tournée par jour, à partir de
-    DAILY_HOUR heure locale : la tâche planifiée et le rattrapage à la première visite ne se doublent pas.
+    Avec `once` (origine du déclenchement), chaque client n'a qu'une tournée par jour, dans la plage
+    in_daily_window : tâche planifiée, commande `daily` et rattrapage à la première visite ne se doublent pas.
     """
     report: list[SentAlert] = []
     forced = today
     for tenant in store.list_tenants():
         now = datetime.now(tenant.tz)
         today = forced or now.date()
-        if once is not None and hasattr(store, "claim_daily_run"):
-            if forced is None and now.hour < DAILY_HOUR:
+        claimed = once is not None and hasattr(store, "claim_daily_run")
+        if claimed:
+            if forced is None and not in_daily_window(tenant, now):
                 continue
             if not store.claim_daily_run(tenant.id, today, once):
                 continue
             log.info("Tournée du jour lancée pour %s (%s)", tenant.slug, once)
-        source = (telemetry or {}).get(tenant.slug)
-        if source is not None and hasattr(store, "vehicle_days_known"):
-            # Taux d'utilisation : kilométrage des jours écoulés, même sans canal d'alerte configuré.
-            try:
-                utilisation.collect(store, source, tenant, today)
-            except Exception:
-                log.exception("Relevé d'utilisation en échec pour le client %s", tenant.slug)
-            if hasattr(source, "driver_bindings") and hasattr(store, "badge_links"):
-                try:
-                    badges_wialon.sync(store, source, tenant)
-                except Exception:
-                    log.exception("Badges Wialon non synchronisés pour le client %s", tenant.slug)
-        sender = senders.get(tenant.slug)
-        if sender is None:
-            continue
-        try:
-            report += _tenant_alerts(store, sender, tenant, today)
-        except Exception:
-            log.exception("Alertes du jour en échec pour le client %s", tenant.slug)
-        try:
-            report += _advance_reminders(store, sender, tenant, today)
-        except Exception:
-            log.exception("Relances des avances en échec pour le client %s", tenant.slug)
-        try:
-            report += _monthly_consumption(store, sender, tenant, today)
-        except Exception:
-            log.exception("Bilan mensuel de consommation en échec pour le client %s", tenant.slug)
-        if source is not None and hasattr(store, "garage_checks_pending"):
-            try:
-                for label in utilisation.detect_idle(store, tenant, today, sender):
-                    report.append(SentAlert(tenant.slug, "garage", label, "question", len(tenant.referent_chat_ids)))
-            except Exception:
-                log.exception("Détection des véhicules à l'arrêt en échec pour le client %s", tenant.slug)
-        if source is not None:
-            try:
-                report += _consumption_review(store, sender, tenant, today, source)
-            except Exception:
-                log.exception("Bilan de consommation en échec pour le client %s", tenant.slug)
+        report += _tour(store, senders, tenant, today, telemetry)
+        if claimed:
+            # Une tournée interrompue (service arrêté en cours de route) reste « commencée » : elle sera
+            # relancée au bout d'une heure ; chaque alerte est déjà marquée envoyée, rien n'est doublé.
+            store.finish_daily_run(tenant.id, today)
     return report
 
 

@@ -149,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     runtime = _runtime(store)
 
     if args.cmd == "daily":
-        for a in run_daily_alerts(store, runtime.senders(), None, runtime.telemetries()):
+        for a in run_daily_alerts(store, runtime.senders(), None, runtime.telemetries(), once="commande"):
             logging.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
         return
 

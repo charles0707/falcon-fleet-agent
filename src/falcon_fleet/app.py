@@ -6,7 +6,7 @@ import hmac
 import logging
 import threading
 import time as clock
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 from typing import Callable
 
@@ -14,7 +14,7 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Re
 
 from . import config
 from .agent import Agent
-from .jobs import DAILY_HOUR, Sender, run_daily_alerts
+from .jobs import DAILY_HOUR, Sender, in_daily_window, run_daily_alerts
 from .models import Tenant
 from .store import Store
 from .telegram import parse_callback, parse_update
@@ -41,22 +41,33 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
         from .espace import build_router as espace_router
         app.include_router(espace_router(espace))
 
-    last_check = [-CATCH_UP_S]
+    next_check = [0.0]
     check_lock = threading.Lock()
 
     @app.middleware("http")
     async def daily_catch_up(request: Request, call_next):
-        """Le service gratuit dort la nuit et la tâche planifiée peut manquer : la première visite après
-        8 h (message Telegram, espace client) lance la tournée du jour si elle n'a pas encore eu lieu."""
-        if senders is not None and request.url.path != "/jobs/daily":
+        """Le service gratuit dort la nuit et la tâche planifiée peut manquer : une requête reconnue après
+        8 h (message Telegram authentifié, page de l'espace client ou de l'administration ouverte avec une
+        session) lance la tournée du jour si elle n'a pas encore eu lieu. Les requêtes anonymes ne lancent rien."""
+        response = await call_next(request)
+        path = request.url.path
+        known = response.status_code < 400 and (
+            path.startswith("/telegram/") or (path.startswith(("/espace/", "/admin")) and request.cookies))
+        if senders is not None and known:
             with check_lock:
-                due = clock.monotonic() - last_check[0] >= CATCH_UP_S
+                due = clock.monotonic() >= next_check[0]
                 if due:
-                    last_check[0] = clock.monotonic()
+                    next_check[0] = clock.monotonic() + CATCH_UP_S
+
+            def run():
+                wait = _safe_daily(store, senders, None, telemetry, "visite")
+                if wait is not None:   # aucun client encore dans sa plage : revérifier dès qu'il y entre
+                    with check_lock:
+                        next_check[0] = min(next_check[0], clock.monotonic() + wait)
+
             if due:
-                threading.Thread(target=_safe_daily, args=(store, senders, None, telemetry, "visite"),
-                                 name="tournee-du-jour", daemon=True).start()
-        return await call_next(request)
+                threading.Thread(target=run, name="tournee-du-jour", daemon=True).start()
+        return response
 
     @app.get("/fonts/{name}")
     def font(name: str) -> Response:
@@ -117,26 +128,37 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
     return app
 
 
-def _daily_due(store: Store) -> bool:
-    """Vrai si un client a passé l'heure de la tournée du jour sans l'avoir eue."""
+def _daily_due(store: Store) -> tuple[bool, float | None]:
+    """(tournée due pour un client, secondes avant la prochaine plage d'un client qui ne l'a pas eue)."""
     if not hasattr(store, "daily_run_done"):
-        return False
+        return False, None
+    soonest = None
     for tenant in store.list_tenants():
         now = datetime.now(tenant.tz)
-        if now.hour >= DAILY_HOUR and not store.daily_run_done(tenant.id, now.date()):
-            return True
-    return False
+        if store.daily_run_done(tenant.id, now.date()):
+            continue
+        if in_daily_window(tenant, now):
+            return True, None
+        start = datetime.combine(now.date(), max(time(DAILY_HOUR), tenant.rules.driver_contact_start), now.tzinfo)
+        if start > now:
+            wait = (start - now).total_seconds()
+            soonest = wait if soonest is None else min(soonest, wait)
+    return False, soonest
 
 
 def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: date | None,
-                telemetry: Callable[[], dict] | None = None, once: str | None = None) -> None:
+                telemetry: Callable[[], dict] | None = None, once: str | None = None) -> float | None:
+    """Lance la tournée ; pour un rattrapage sans rien à faire, renvoie le délai avant la prochaine plage."""
     try:
-        if once == "visite" and not _daily_due(store):
-            return   # rien à faire : pas de connexion Telegram ni Wialon ouverte pour rien
+        if once == "visite":
+            due, wait = _daily_due(store)
+            if not due:
+                return wait   # rien à faire : pas de connexion Telegram ni Wialon ouverte pour rien
         for a in run_daily_alerts(store, senders(), today, telemetry() if telemetry else None, once):
             log.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
     except Exception:
         log.exception("Échec des alertes du jour")
+    return None
 
 
 def _safe_callback(agent: Agent, tenant: Tenant, cb) -> None:

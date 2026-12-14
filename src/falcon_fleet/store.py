@@ -721,14 +721,26 @@ class PostgresStore:
     # -- utilisation des véhicules (relevé quotidien Wialon) ---------------------------------------
 
     def daily_run_done(self, tenant_id, day) -> bool:
+        """Vrai si la tournée du jour est faite, ou commencée il y a moins d'une heure."""
         with self._tx(tenant_id) as c:
-            return c.execute("SELECT 1 FROM daily_runs WHERE day = %s", (day,)).fetchone() is not None
+            return c.execute("""SELECT 1 FROM daily_runs WHERE day = %s
+                                AND (finished_at IS NOT NULL OR started_at > now() - interval '1 hour')""",
+                             (day,)).fetchone() is not None
 
     def claim_daily_run(self, tenant_id, day, trigger: str) -> bool:
-        """Réserve la tournée du jour pour ce client ; faux si elle a déjà été lancée."""
+        """Réserve la tournée du jour pour ce client ; faux si elle est faite ou en cours. Une tournée
+        commencée il y a plus d'une heure sans être finie (service arrêté) peut être reprise."""
         with self._tx(tenant_id) as c:
             return c.execute("""INSERT INTO daily_runs (tenant_id, day, trigger) VALUES (%s, %s, %s)
-                                ON CONFLICT DO NOTHING RETURNING day""", (tenant_id, day, trigger)).fetchone() is not None
+                                ON CONFLICT (tenant_id, day) DO UPDATE
+                                    SET trigger = EXCLUDED.trigger, started_at = now()
+                                    WHERE daily_runs.finished_at IS NULL
+                                      AND daily_runs.started_at <= now() - interval '1 hour'
+                                RETURNING day""", (tenant_id, day, trigger)).fetchone() is not None
+
+    def finish_daily_run(self, tenant_id, day) -> None:
+        with self._tx(tenant_id) as c:
+            c.execute("UPDATE daily_runs SET finished_at = now() WHERE day = %s", (day,))
 
     def vehicle_days_known(self, tenant_id, since):
         with self._tx(tenant_id) as c:

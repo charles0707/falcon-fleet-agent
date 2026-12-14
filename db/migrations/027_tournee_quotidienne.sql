@@ -7,6 +7,8 @@ CREATE TABLE daily_runs (
     day         date NOT NULL,
     trigger     text NOT NULL,
     started_at  timestamptz NOT NULL DEFAULT now(),
+    -- Vide tant que la tournée n'est pas allée au bout : une tournée interrompue est relancée après 1 h.
+    finished_at timestamptz,
     PRIMARY KEY (tenant_id, day)
 );
 
@@ -15,4 +17,4 @@ ALTER TABLE daily_runs FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON daily_runs
     USING (tenant_id = current_setting('app.tenant_id', true)::uuid)
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true)::uuid);
-GRANT SELECT, INSERT ON daily_runs TO falcon_app;
+GRANT SELECT, INSERT, UPDATE ON daily_runs TO falcon_app;
