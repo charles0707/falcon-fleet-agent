@@ -12,6 +12,11 @@ CREATE TABLE daily_runs (
     PRIMARY KEY (tenant_id, day)
 );
 
+-- Mise en service le 14/12/2026 dans l'après-midi (choix de CHARLES) : la tournée de ce jour-là est
+-- notée faite, pour que les alertes en retard ne partent pas d'un bloc en fin de journée.
+INSERT INTO daily_runs (tenant_id, day, trigger, finished_at)
+SELECT id, DATE '2026-12-14', 'installation', now() FROM tenants;
+
 ALTER TABLE daily_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE daily_runs FORCE ROW LEVEL SECURITY;
 CREATE POLICY tenant_isolation ON daily_runs
