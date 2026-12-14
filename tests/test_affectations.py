@@ -1,5 +1,6 @@
 """Historique des affectations, badges Wialon, taux d'utilisation et véhicules au garage."""
 
+import time as time_mod
 import re
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -379,3 +380,20 @@ def test_garde_des_vehicules_dans_les_affectations(espace, pg):
     assert "M. COULIBALY" in page and "120" in page and "sous sa garde" in page
     assert "KOUAKOU" not in connect(app, "espace-b", "direction@b.example").get("/espace/espace-b/affectations").text
     assert b
+
+
+def test_releve_de_secours_depuis_l_espace(parc):
+    """Le relevé du matin n'a pas tourné : l'ouverture de l'espace client lance le relevé en arrière-plan."""
+    store, t, v1, v2, admin_dsn = parc
+    today = date(2026, 12, 4)
+    client, memo = FakeSamples(t.tz), {}
+    assert utilisation.missing_yesterday(store, t, today)
+    assert utilisation.page_collect(store, client, t, today, memo) is True
+    for _ in range(100):                       # attend la fin du fil d'arrière-plan
+        if t.id not in utilisation._running:
+            break
+        time_mod.sleep(0.05)
+    assert not utilisation.missing_yesterday(store, t, today)
+    assert len(store.vehicle_days_between(t.id, date(2026, 11, 3), date(2026, 12, 3))) == 62   # 31 jours × 2
+    assert utilisation.page_collect(store, client, t, today, memo) is False                    # rien ne manque
+    assert utilisation.page_collect(store, None, t, today, {}) is False                        # pas de Wialon

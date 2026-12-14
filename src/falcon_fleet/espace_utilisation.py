@@ -33,6 +33,7 @@ ERRORS = {
 UTILISATION = """{% extends "base" %}{% from "period" import bar %}{% block title %}Utilisation{% endblock %}{% block crumb %}Utilisation des véhicules{% endblock %}{% block body %}
 <div class="pagehead"><div><h1>Utilisation des véhicules</h1><p>Jours roulés sur les jours ouvrés ({{ workdays }}), d'après les balises Wialon · véhicules au garage</p></div>
 {{ bar(month, today, kinds, base ~ '/utilisation') }}</div>
+{% if collecting %}<div class="flash ok" role="status">Relevé des kilomètres en cours auprès de Wialon : actualisez la page dans une minute pour voir les derniers jours.</div>{% endif %}
 <div class="kpis compact">
 <div class="kpi {{ fleet_tone }}"><span class="label">Taux d'utilisation</span><span class="value">{{ pct(fleet) }}</span><span class="sub">{{ used }} jour{{ 's' if used > 1 }} roulé{{ 's' if used > 1 }} sur {{ measured }} jour{{ 's' if measured > 1 }} ouvré{{ 's' if measured > 1 }} mesuré{{ 's' if measured > 1 }}</span></div>
 <div class="kpi"><span class="label">Kilomètres</span><span class="value">{{ number(km) }}</span><span class="sub">parcourus selon Wialon {{ month.noun }}</span></div>
@@ -161,6 +162,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         now = datetime.now(t.tz)
         today = now.date()
         month = Month.parse(mois, today)
+        collecting = h.collect(t, today) if getattr(h, "collect", None) else False
         vehicles = st.vehicle_rows(t.id)
         stays = st.garage_stays(t.id, month.start, month.end)
         uses, last = utilisation.compute(vehicles, st.vehicle_days_between(t.id, month.start, month.end), stays,
@@ -174,7 +176,7 @@ def add_routes(r: APIRouter, h: SimpleNamespace) -> None:
         rate = utilisation.fleet_rate(uses)
         views = [stay_view(s, today) for s in stays]
         return h.page("utilisation", request, t, user, page="home", view="utilisation", mois=month.key, month=month,
-                      today=today, uses=uses, last=last, fleet=rate, pct=pct,
+                      today=today, uses=uses, last=last, fleet=rate, pct=pct, collecting=collecting,
                       fleet_tone="" if rate is None else ("good" if rate >= 0.75 else "warning"),
                       used=sum(u.used for u in uses), measured=sum(u.measured for u in uses),
                       km=sum(u.km for u in uses), idle=[u.label for u in uses if u.rate is not None and u.rate < 0.4],

@@ -10,6 +10,8 @@ garage sont comptés à part, pour distinguer un véhicule inutilisé d'un véhi
 from __future__ import annotations
 
 import logging
+import threading
+import time as clock
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -20,6 +22,8 @@ log = logging.getLogger("falcon_fleet")
 
 BACKFILL_DAYS = 14        # premier passage : les 14 derniers jours
 CHUNK_DAYS = 7            # messages Wialon lus par tranches de 7 jours au plus
+PAGE_BACKFILL_DAYS = 31   # relevé lancé depuis l'espace client : tout le mois écoulé
+PAGE_RETRY_S = 1800       # après un relevé depuis la page, pas de nouvel essai avant 30 min
 
 GARAGE_REASONS = {"panne": "Panne", "accident": "Accident", "entretien": "Entretien / vidange",
                   "carrosserie": "Carrosserie", "pneus": "Pneus", "autre": "Autre"}
@@ -158,6 +162,48 @@ def collect(store, client, tenant, today: date, backfill_days: int = BACKFILL_DA
         except Exception:
             log.exception("Utilisation Wialon non relevée (%s, %s)", tenant.slug, v.label)
     return saved
+
+
+def missing_yesterday(store, tenant, today: date) -> bool:
+    """Vrai si un véhicule équipé d'une balise n'a pas encore son kilométrage d'hier."""
+    yesterday = today - timedelta(days=1)
+    known = store.vehicle_days_known(tenant.id, yesterday)
+    return any((v.id, yesterday) not in known for v in store.list_vehicles(tenant.id) if v.wialon_unit_id)
+
+
+_running: set = set()
+_running_lock = threading.Lock()
+
+
+def page_collect(store, client, tenant, today: date, memo: dict) -> bool:
+    """Relevé de secours lancé à l'ouverture de l'espace client quand le relevé du matin n'a pas eu lieu.
+    Le relevé tourne en arrière-plan (Wialon peut prendre une minute) ; renvoie True tant qu'il est en cours
+    ou vient d'être lancé, pour que la page l'annonce."""
+    if client is None or not hasattr(store, "vehicle_days_known"):
+        return False
+    with _running_lock:
+        if tenant.id in _running:
+            return True
+    if not missing_yesterday(store, tenant, today):
+        return False
+    with _running_lock:
+        if tenant.id in _running or clock.monotonic() - memo.get(tenant.id, -PAGE_RETRY_S) < PAGE_RETRY_S:
+            return tenant.id in _running
+        _running.add(tenant.id)
+        memo[tenant.id] = clock.monotonic()
+
+    def run():
+        try:
+            n = collect(store, client, tenant, today, PAGE_BACKFILL_DAYS)
+            log.info("Utilisation : %d jours relevés depuis l'espace client (%s)", n, tenant.slug)
+        except Exception:
+            log.exception("Relevé d'utilisation depuis l'espace client en échec (%s)", tenant.slug)
+        finally:
+            with _running_lock:
+                _running.discard(tenant.id)
+
+    threading.Thread(target=run, name=f"utilisation-{tenant.slug}", daemon=True).start()
+    return True
 
 
 # -- véhicule stationné : au garage ? ----------------------------------------------------------------

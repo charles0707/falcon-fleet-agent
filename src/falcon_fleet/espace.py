@@ -31,7 +31,8 @@ from jinja2 import DictLoader, Environment, select_autoescape
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, KINDS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
 from . import (badges_wialon, changement_vehicule, charts, compteur_wialon, espace_affectations, espace_carte,
-               espace_dossier, espace_gestion, espace_sinistres, espace_stations, espace_utilisation, ui)
+               espace_dossier, espace_gestion, espace_sinistres, espace_stations, espace_utilisation, ui,
+               utilisation)
 from .espace_store import EspaceStore
 from .extraction import quota_of, quota_state
 from .store import PostgresStore
@@ -81,6 +82,7 @@ class EspaceDeps:
     telemetry: Callable[[object], object] | None = None
     map_cache: dict = field(default_factory=dict)
     badge_sync: dict = field(default_factory=dict)   # dernière synchronisation des badges Wialon, par client
+    utilisation_collect: dict = field(default_factory=dict)   # dernier relevé d'utilisation lancé depuis l'espace
     # Adresse publique du service : liens d'invitation.
     public_url: str | None = None
 
@@ -608,6 +610,9 @@ def build_router(deps: EspaceDeps) -> APIRouter:
         try:
             o.queue += espace_utilisation.garage_items(st, t)
             if view == "synthese":
+                # Relevé de secours si celui du matin n'a pas tourné : l'indicateur se remplit à la visite suivante.
+                utilisation.page_collect(st, deps.telemetry(t) if deps.telemetry else None, t, today,
+                                         deps.utilisation_collect)
                 o.kpis += espace_utilisation.overview_kpis(st, t, month, today)
         except Exception:
             log.exception("Indicateurs d'utilisation indisponibles (%s)", t.slug)
@@ -768,8 +773,12 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                 log.exception("Chauffeur non prévenu du rejet d'un reçu (%s)", slug)
         return RedirectResponse(back + f"ok={status}", status_code=303)
 
+    def collect_utilisation(t, today) -> bool:
+        return utilisation.page_collect(st, deps.telemetry(t) if deps.telemetry else None, t, today,
+                                        deps.utilisation_collect)
+
     espace_utilisation.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
-                                                     check_csrf=check_csrf, page=page))
+                                                     check_csrf=check_csrf, page=page, collect=collect_utilisation))
     espace_sinistres.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                    check_csrf=check_csrf, page=page, save=save_file, headers=HEADERS))
     espace_affectations.add_routes(r, SimpleNamespace(
