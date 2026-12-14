@@ -31,7 +31,7 @@ from jinja2 import DictLoader, Environment, select_autoescape
 from .dashboard import (ANOMALY_TITLES, CATEGORY_LABELS, GROUPS, KINDS, STATUS_LABELS, Month, anomaly_text,
                         build_overview, fcfa, number)
 from . import (badges_wialon, changement_vehicule, charts, compteur_wialon, espace_affectations, espace_carte,
-               espace_dossier, espace_gestion, espace_sinistres, espace_utilisation, ui)
+               espace_dossier, espace_gestion, espace_sinistres, espace_stations, espace_utilisation, ui)
 from .espace_store import EspaceStore
 from .extraction import quota_of, quota_state
 from .store import PostgresStore
@@ -63,7 +63,7 @@ ERRORS = {
 
 ALL_MESSAGES = {**MESSAGES, **espace_gestion.MESSAGES, **espace_dossier.MESSAGES, **compteur_wialon.MESSAGES,
                 **changement_vehicule.MESSAGES, **espace_affectations.MESSAGES, **espace_utilisation.MESSAGES,
-                **espace_sinistres.MESSAGES}
+                **espace_sinistres.MESSAGES, **espace_stations.MESSAGES}
 ALL_ERRORS = {**ERRORS, **espace_gestion.ERRORS, **espace_dossier.ERRORS, **espace_affectations.ERRORS,
               **espace_utilisation.ERRORS, **espace_sinistres.ERRORS}
 
@@ -105,6 +105,7 @@ BASE = """<!doctype html><html lang="fr"><head><meta charset="utf-8">
 <a href="{{ base }}/sinistres" class="{{ 'on' if page == 'sinistres' }}">{{ icon('alert') }}Sinistres</a>
 <a href="{{ base }}/depenses?mois={{ mois }}" class="{{ 'on' if page == 'depenses' and not filtre }}">{{ icon('receipt') }}Dépenses et reçus</a>
 {% if page == 'depenses' %}<div class="subitems">{% for key, label in expense_filters.items() if key %}<a href="{{ base }}/depenses?mois={{ mois }}&amp;filtre={{ key }}" class="sub {{ 'on' if filtre == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}
+<a href="{{ base }}/stations?mois={{ mois }}" class="{{ 'on' if page == 'stations' }}">{{ icon('fuel') }}Stations carburant</a>
 <a href="{{ base }}/administratif" class="{{ 'on' if page == 'administratif' }}">{{ icon('folder') }}Administratif</a>
 {% if user.role == 'gestion' %}<a href="{{ base }}/gestion" class="{{ 'on' if page == 'gestion' and section == 'synthese' }}">{{ icon('fleet') }}Gestion de la flotte</a>
 {% if page == 'gestion' %}<div class="subitems">{% for key, label in [('documents', 'Documents'), ('entretiens', 'Entretiens'), ('chauffeurs', 'Chauffeurs'), ('garage', 'Garage'), ('avances', 'Avances carburant'), ('incidents', 'Incidents'), ('vehicules', 'Véhicules'), ('equipe', 'Équipe et alertes')] %}<a href="{{ base }}/gestion/{{ key }}" class="sub {{ 'on' if section == key }}">{{ label }}</a>{% endfor %}</div>{% endif %}{% endif %}
@@ -377,6 +378,7 @@ ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "acco
                                              "carte": espace_carte.CARTE, "dossier": espace_dossier.DOSSIER,
                                              "affectations": espace_affectations.AFFECTATIONS,
                                              "utilisation": espace_utilisation.UTILISATION,
+                                             "stations": espace_stations.STATIONS,
                                              "garage": espace_utilisation.GARAGE,
                                              "sinistres": espace_sinistres.SINISTRES,
                                              "sinistre": espace_sinistres.SINISTRE,
@@ -785,6 +787,8 @@ def build_router(deps: EspaceDeps) -> APIRouter:
                                                       telemetry=deps.telemetry))
     compteur_wialon.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
                                                   check_csrf=check_csrf, telemetry=deps.telemetry, serve=serve))
+    espace_stations.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require,
+                                                  check_csrf=check_csrf, page=page, headers=HEADERS))
     espace_carte.add_routes(r, SimpleNamespace(store=st, tenant_or_404=tenant_or_404, require=require, page=page,
                                                telemetry=deps.telemetry, cache=deps.map_cache))
 

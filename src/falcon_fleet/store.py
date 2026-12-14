@@ -215,12 +215,14 @@ class PostgresStore:
                 """INSERT INTO expenses (tenant_id, vehicle_id, driver_id, category, spent_on,
                        amount_fcfa, liters, odometer_km, vendor, receipt_file_key,
                        extraction_confidence, status, source_message_id, receipt_number,
-                       receipt_time, file_sha256, anomalies, full_tank)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                       receipt_time, file_sha256, anomalies, full_tank, station_brand, station_place,
+                       station_lat, station_lon, station_located)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, e.vehicle_id, e.driver_id, e.category, e.spent_on, e.amount_fcfa,
                  e.liters, e.odometer_km, e.vendor, e.receipt_file_key, e.extraction_confidence,
                  e.status, e.source_message_id, e.receipt_number, e.receipt_time, e.file_sha256,
-                 json.dumps(e.anomalies), e.full_tank)).fetchone()["id"]
+                 json.dumps(e.anomalies), e.full_tank, e.station_brand, e.station_place,
+                 e.station_lat, e.station_lon, e.station_located)).fetchone()["id"]
 
     def update_odometer(self, tenant_id, vehicle_id, km, source):
         with self._tx(tenant_id) as c:

@@ -50,6 +50,10 @@ SCHEMA = {
         "fuel_level_pct": _nullable({"type": "number", "description": "Niveau de la jauge à carburant, 0 à 100"}),
         "display_time": _nullable({"type": "string", "description": "Heure affichée par le tableau de bord, HH:MM"}),
         "vendor": _nullable({"type": "string"}),
+        "station_brand": _nullable({"type": "string", "description": "Reçu de carburant : réseau ou marque de la "
+                                                                     "station (TotalEnergies, Petroci, Shell…)"}),
+        "station_place": _nullable({"type": "string", "description": "Reçu de carburant : lieu de la station "
+                                                                     "(quartier, route, ville) tel qu'écrit"}),
         "time": _nullable({"type": "string", "description": "Heure imprimée sur le reçu, HH:MM"}),
         "receipt_number": _nullable({"type": "string", "description": "Numéro du ticket ou de la facture"}),
         "plate_seen": _nullable({"type": "string"}),
@@ -71,7 +75,8 @@ SCHEMA = {
         "summary": {"type": "string", "description": "Une phrase en français"},
     },
     "required": [
-        "kind", "date", "time", "receipt_number", "amount_fcfa", "liters", "odometer_km", "fuel_level_pct", "display_time", "vendor", "plate_seen",
+        "kind", "date", "time", "receipt_number", "amount_fcfa", "liters", "odometer_km", "fuel_level_pct", "display_time", "vendor",
+        "station_brand", "station_place", "plate_seen",
         "warning_lights", "engine_running", "doc_type", "doc_number", "expires_on", "display_box", "confidence",
         "unreadable_fields", "summary",
     ],
@@ -98,6 +103,9 @@ Règles :
 - confidence reflète ta certitude sur les champs que tu as remplis ; baisse-la si la photo est
   floue, coupée, ou si un montant ne correspond pas au produit litres x prix unitaire.
 - Pour un reçu, relève l'heure et le numéro du ticket s'ils sont imprimés (sinon null).
+- Pour un reçu de carburant, relève dans station_brand le réseau de la station tel qu'il s'écrit
+  (logo ou en-tête : TotalEnergies, Petroci, Shell, Oryx, Afriq'Oil…) et dans station_place son lieu
+  (quartier, route, ville : « Biafra-Piste », « Yopougon Siporex »). Le nom complet reste dans vendor.
 - Pour un document du véhicule, expires_on est la date de fin de validité : « date d'expiration »,
   « valable jusqu'au », « prochaine visite », ou la date de fin d'une période « du ... au ... ».
   La carte grise n'a pas d'échéance (expires_on = null). Relève l'immatriculation dans plate_seen.
@@ -168,6 +176,8 @@ class Extraction:
     fuel_level_pct: float | None = None
     display_time: time | None = None
     vendor: str | None = None
+    station_brand: str | None = None
+    station_place: str | None = None
     receipt_time: time | None = None
     receipt_number: str | None = None
     plate_seen: str | None = None
@@ -214,6 +224,8 @@ class Extraction:
             fuel_level_pct=_pct(data.get("fuel_level_pct")),
             display_time=as_time(data.get("display_time")),
             vendor=data.get("vendor"),
+            station_brand=(data.get("station_brand") or "").strip()[:80] or None,
+            station_place=(data.get("station_place") or "").strip()[:120] or None,
             receipt_time=as_time(data.get("time")),
             receipt_number=data.get("receipt_number"),
             plate_seen=data.get("plate_seen"),

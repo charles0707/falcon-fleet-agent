@@ -14,6 +14,8 @@ _PATHS = {
     "overview": '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/>'
                 '<rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
     "receipt": '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+    "fuel": '<path d="M4 21V5a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v16M3 21h12M6 9h6"/>'
+            '<path d="M14 11h2a2 2 0 0 1 2 2v4a1.5 1.5 0 0 0 3 0V8l-3-3"/>',
     "fleet": '<path d="M3 16V9l2-4h9l3 4h3a1 1 0 0 1 1 1v6"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/>'
              '<path d="M9 17h6"/>',
     "user": '<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>',
@@ -345,7 +347,9 @@ html.map-full,html.map-full body{overflow:hidden}.mpop{display:flex;flex-directi
 .maplegend{display:flex;flex-wrap:wrap;gap:6px 18px;padding:10px 16px;border-top:1px solid var(--line);font-size:12.5px;color:var(--ink-2)}
 .maplegend span{display:inline-flex;align-items:center;gap:6px}.maplegend i{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:5px;font:700 11px/1 Inter,system-ui,sans-serif;font-style:normal;color:#fff}
 .maplegend i.arret{background:#05728f}.maplegend i.signal{background:#dc6803;border-radius:50%}.maplegend svg{width:18px;height:18px;padding:3px;border-radius:50%;background:#1f6fcf;fill:#fff;transform:rotate(45deg)}
-@media (max-width:560px){#carte{height:420px}.vlist li{padding:10px 16px}}
+#stations-map{height:460px;min-height:360px;background:#e8eef5}section.panel.mapbox>#stations-map{margin:0!important}
+.maplegend i.ok{background:#1d4f91;border-radius:50%}.maplegend i.off{background:#c0392b;border-radius:50%}
+@media (max-width:560px){#carte{height:420px}#stations-map{height:360px}.vlist li{padding:10px 16px}}
 .profile{display:grid;grid-template-columns:auto minmax(0,1fr);gap:16px;align-items:center;padding:20px}
 .profile .avatar{width:56px;height:56px;font-size:18px}.profile dl{display:grid;grid-template-columns:140px minmax(0,1fr);gap:6px 12px;margin:0}.profile dt{color:var(--muted)}.profile dd{margin:0;font-weight:500}
 @media (max-width:560px){.hub{padding:0 0 16px;grid-template-columns:1fr}.profile dl{grid-template-columns:1fr}}
