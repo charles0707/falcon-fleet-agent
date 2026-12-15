@@ -47,6 +47,29 @@ class AdminStore(EspaceStore):
 
     # -- réglages de la plateforme et consommation de Claude --------------------------------------
 
+    def recent_failures(self, limit: int = 30) -> list[dict]:
+        """Échecs notés dans le journal d'audit, tous clients, les plus récents d'abord."""
+        out = []
+        for t in self.list_tenants():
+            with self._tx(t.id) as c:
+                rows = c.execute("""SELECT at, action, details FROM audit_log
+                                    WHERE action IN ('traitement_echec', 'lecture_echec', 'releve_echec',
+                                                     'stockage_echec', 'alerte_referent_echec')
+                                    ORDER BY at DESC LIMIT %s""", (limit,)).fetchall()
+            out += [{**r, "client": t.name} for r in rows]
+        return sorted(out, key=lambda r: r["at"], reverse=True)[:limit]
+
+    def storage_usage(self) -> dict:
+        """Taille de la base et des pièces rangées (photos, PDF), par client."""
+        with self._tx() as c:
+            size = c.execute("SELECT pg_database_size(current_database()) AS b").fetchone()["b"]
+        files = []
+        for t in self.list_tenants():
+            with self._tx(t.id) as c:
+                r = c.execute("SELECT count(*) AS n, coalesce(sum(size_bytes), 0) AS b FROM stored_files").fetchone()
+            files.append({"client": t.name, "count": r["n"], "bytes": int(r["b"])})
+        return {"database_bytes": int(size), "files": files}
+
     def platform_settings(self) -> dict:
         with self._tx() as c:
             return {r["key"]: r["value"] for r in c.execute("SELECT key, value FROM platform_settings")}

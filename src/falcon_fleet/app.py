@@ -12,7 +12,7 @@ from typing import Callable
 
 from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request, Response
 
-from . import config
+from . import config, erreurs
 from .agent import Agent
 from .jobs import DAILY_HOUR, Sender, in_daily_window, run_daily_alerts
 from .models import Tenant
@@ -156,7 +156,8 @@ def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: d
                 return wait   # rien à faire : pas de connexion Telegram ni Wialon ouverte pour rien
         for a in run_daily_alerts(store, senders(), today, telemetry() if telemetry else None, once):
             log.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
-    except Exception:
+    except Exception as err:
+        erreurs.record("tournée du jour", err)
         log.exception("Échec des alertes du jour")
     return None
 
@@ -164,12 +165,14 @@ def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: d
 def _safe_callback(agent: Agent, tenant: Tenant, cb) -> None:
     try:
         agent.handle_callback(tenant, cb)
-    except Exception:
+    except Exception as err:
+        erreurs.record(f"bouton ({tenant.slug})", err)
         log.exception("Échec du traitement d'un bouton (client %s)", tenant.slug)
 
 
 def _safe_handle(agent: Agent, tenant: Tenant, msg) -> None:
     try:
         agent.handle(tenant, msg)
-    except Exception:  # un message en échec ne doit pas bloquer les suivants
+    except Exception as err:  # un message en échec ne doit pas bloquer les suivants
+        erreurs.record(f"message ({tenant.slug})", err)
         log.exception("Échec du traitement d'un message (client %s)", tenant.slug)
