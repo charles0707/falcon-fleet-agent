@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Protocol
 
-from . import changement_vehicule, compteur_wialon, config, releves, sinistres, stations, utilisation
+from . import changement_vehicule, compteur_wialon, config, erreurs, releves, sinistres, stations, utilisation
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry, usage
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
@@ -164,6 +164,7 @@ class Agent:
             try:
                 self._alert(tenant, chat_id, text, actions, photo_key)
             except Exception as err:
+                erreurs.record(f"alerte au référent ({tenant.slug})", err)
                 # Un référent injoignable (bot bloqué, conversation introuvable, Telegram indisponible) ne doit
                 # jamais bloquer le chauffeur qui a déclenché l'alerte : on journalise et on passe au suivant.
                 log.exception("Alerte non remise au référent %s (%s)", chat_id, tenant.slug)
@@ -174,7 +175,8 @@ class Agent:
         """Trace d'audit qui ne fait jamais échouer le traitement en cours."""
         try:
             self.store.audit(tenant.id, *args)
-        except Exception:
+        except Exception as err:
+            erreurs.record(f"journal d'audit ({tenant.slug})", err)
             log.exception("Trace d'audit non enregistrée (%s)", tenant.slug)
 
     def _alert(self, tenant: Tenant, chat_id: int, text: str, actions=None, photo_key: str | None = None) -> None:
@@ -776,6 +778,7 @@ class Agent:
         try:
             return self.files.save(tenant.slug, content, media_type)
         except Exception as err:
+            erreurs.record(f"rangement d'une pièce ({tenant.slug})", err)
             log.exception("Pièce non rangée (%s)", tenant.slug)
             self._audit_quiet(tenant, "agent", "stockage_echec", "file", None, {"erreur": _error_text(err)})
             return None
@@ -784,7 +787,8 @@ class Agent:
         """Question de la direction : réponse calculée sur les données du client, lecture seule."""
         try:
             answer = self.assistant.ask(tenant, chat_id, question, telemetry=self.telemetry)
-        except Exception:
+        except Exception as err:
+            erreurs.record(f"question de la direction ({tenant.slug})", err)
             log.exception("Assistant direction en échec (%s)", tenant.slug)
             return self.reply(tenant, chat_id, "Je n'arrive pas à répondre pour le moment. "
                                                "Réessayez dans quelques minutes.")

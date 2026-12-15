@@ -374,7 +374,7 @@ def test_consommation_claude_budget_quota_et_simulateur(admin_app):
 def test_page_erreurs_cause_exacte_et_place_dans_la_base(admin_app):
     """15/12 : « problème technique » sur les photos sans accès aux journaux de Render ; la cause exacte
     et la place occupée dans la base se lisent dans /admin/erreurs."""
-    from falcon_fleet import erreurs
+    from falcon_fleet import admin_erreurs, erreurs
     client, deps, admin_dsn = admin_app
     assert client.get("/admin/erreurs", follow_redirects=False).status_code in (302, 303, 401, 403)
     login(client)
@@ -388,4 +388,6 @@ def test_page_erreurs_cause_exacte_et_place_dans_la_base(admin_app):
     page = client.get("/admin/erreurs").text
     assert "credit balance is too low" in page and "Message non traité" in page
     assert "project size limit" in page and "message (falcon)" in page
-    assert "Base de données" in page and "Mo" in page
+    usage = deps.store.storage_usage()
+    assert usage["database_bytes"] > 1024 * 1024 and any(f["client"] == t.name for f in usage["files"])
+    assert f"Base de données : <strong>{admin_erreurs._mo(usage['database_bytes'])}</strong>" in page

@@ -10,7 +10,7 @@ from .controls import advance_balance, advance_reminder_stage, check_consumption
 from .deadlines import document_alert_text, next_document_alert
 from .maintenance import MaintenanceStatus, maintenance_due
 from .models import Tenant
-from . import badges_wialon, geocode, stations, utilisation
+from . import badges_wialon, erreurs, geocode, stations, utilisation
 from .store import Store
 
 
@@ -65,44 +65,52 @@ def _tour(store: Store, senders: dict[str, Sender], tenant: Tenant, today: date,
         # Taux d'utilisation : kilométrage des jours écoulés, même sans canal d'alerte configuré.
         try:
             utilisation.collect(store, source, tenant, today)
-        except Exception:
+        except Exception as err:
+            erreurs.record("tournée du jour", err)
             log.exception("Relevé d'utilisation en échec pour le client %s", tenant.slug)
         if hasattr(source, "driver_bindings") and hasattr(store, "badge_links"):
             try:
                 badges_wialon.sync(store, source, tenant)
-            except Exception:
+            except Exception as err:
+                erreurs.record("tournée du jour", err)
                 log.exception("Badges Wialon non synchronisés pour le client %s", tenant.slug)
     if hasattr(store, "fuel_to_locate"):
         # Lieu des pleins : position Wialon des pleins qui n'en ont pas, adresse OpenStreetMap (aussi sans Wialon).
         try:
             stations.locate_pending(store, source, geocode.default(), tenant)
-        except Exception:
+        except Exception as err:
+            erreurs.record("tournée du jour", err)
             log.exception("Lieu des pleins non complété pour le client %s", tenant.slug)
     sender = senders.get(tenant.slug)
     if sender is None:
         return report
     try:
         report += _tenant_alerts(store, sender, tenant, today)
-    except Exception:
+    except Exception as err:
+        erreurs.record("tournée du jour", err)
         log.exception("Alertes du jour en échec pour le client %s", tenant.slug)
     try:
         report += _advance_reminders(store, sender, tenant, today)
-    except Exception:
+    except Exception as err:
+        erreurs.record("tournée du jour", err)
         log.exception("Relances des avances en échec pour le client %s", tenant.slug)
     try:
         report += _monthly_consumption(store, sender, tenant, today)
-    except Exception:
+    except Exception as err:
+        erreurs.record("tournée du jour", err)
         log.exception("Bilan mensuel de consommation en échec pour le client %s", tenant.slug)
     if source is not None and hasattr(store, "garage_checks_pending"):
         try:
             for label in utilisation.detect_idle(store, tenant, today, sender):
                 report.append(SentAlert(tenant.slug, "garage", label, "question", len(tenant.referent_chat_ids)))
-        except Exception:
+        except Exception as err:
+            erreurs.record("tournée du jour", err)
             log.exception("Détection des véhicules à l'arrêt en échec pour le client %s", tenant.slug)
     if source is not None:
         try:
             report += _consumption_review(store, sender, tenant, today, source)
-        except Exception:
+        except Exception as err:
+            erreurs.record("tournée du jour", err)
             log.exception("Bilan de consommation en échec pour le client %s", tenant.slug)
     return report
 
@@ -164,7 +172,8 @@ def _tenant_alerts(store: Store, sender: Sender, tenant: Tenant, today: date) ->
             store.audit(tenant.id, "agent", "alerte_document", "vehicle_document", doc.id,
                         {"stage": decision.stage, "destinataires": len(recipients)})
             report.append(SentAlert(tenant.slug, "document", doc.vehicle_label, decision.stage, len(recipients)))
-        except Exception:
+        except Exception as err:
+            erreurs.record("tournée du jour", err)
             log.exception("Alerte document en échec (%s, %s)", tenant.slug, doc.vehicle_label)
 
     for plan in store.maintenance_plans(tenant.id):
@@ -181,7 +190,8 @@ def _tenant_alerts(store: Store, sender: Sender, tenant: Tenant, today: date) ->
             store.mark_alert_sent(tenant.id, "maintenance", plan.id, stage)
             store.audit(tenant.id, "agent", "alerte_maintenance", "maintenance_plan", plan.id, {"stage": stage})
             report.append(SentAlert(tenant.slug, "maintenance", plan.vehicle_label, stage, len(tenant.referent_chat_ids)))
-        except Exception:
+        except Exception as err:
+            erreurs.record("tournée du jour", err)
             log.exception("Alerte entretien en échec (%s, %s)", tenant.slug, plan.vehicle_label)
     return report
 
@@ -298,7 +308,8 @@ def _consumption_review(store: Store, sender: Sender, tenant: Tenant, today: dat
             store.mark_alert_sent(tenant.id, "carburant", v.id, stage)
             store.mark_alert_sent(tenant.id, "carburant", v.id, done)
             report.append(SentAlert(tenant.slug, "carburant", v.label, stage, len(tenant.referent_chat_ids)))
-        except Exception:
+        except Exception as err:
+            erreurs.record("tournée du jour", err)
             log.exception("Bilan de consommation en échec (%s, %s)", tenant.slug, v.label)
     return report
 

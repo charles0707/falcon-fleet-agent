@@ -156,7 +156,8 @@ def _safe_daily(store: Store, senders: Callable[[], dict[str, Sender]], today: d
                 return wait   # rien à faire : pas de connexion Telegram ni Wialon ouverte pour rien
         for a in run_daily_alerts(store, senders(), today, telemetry() if telemetry else None, once):
             log.info("Alerte %s %s %s %s (%d destinataires)", a.tenant, a.kind, a.ref, a.stage, a.recipients)
-    except Exception:
+    except Exception as err:
+        erreurs.record("tournée du jour", err)
         log.exception("Échec des alertes du jour")
     return None
 
