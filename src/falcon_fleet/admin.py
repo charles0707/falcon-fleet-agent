@@ -25,7 +25,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import DictLoader, Environment, select_autoescape
 
-from . import admin_conso, stations, ui
+from . import admin_conso, admin_erreurs, stations, ui
 from .admin_store import VEHICLE_FIELDS, AdminStore
 from .invitations import CLIENT_MIN_PASSWORD, invite_view, unusable_password_hash
 from .espace import admin_session, client_summary
@@ -114,6 +114,7 @@ input.s{width:72px}input.m{width:136px}td select{max-width:170px}.muted{color:va
 {% if t %}<a href="/admin/clients/{{ t.slug }}" class="on">{{ icon('settings') }}{{ t.name }}</a>
 <a href="/admin/clients/{{ t.slug }}/espace">{{ icon('overview') }}Son tableau de bord</a>{% endif %}
 <a href="/admin/consommation" class="{{ 'on' if nav == 'conso' }}">{{ icon('gauge') }}Consommation Agent Bot</a>
+<a href="/admin/erreurs" class="{{ 'on' if nav == 'erreurs' }}">{{ icon('alert') }}Erreurs</a>
 <a href="/admin/compte" class="{{ 'on' if nav == 'compte' }}">{{ icon('user') }}Mon compte</a></nav>
 <div class="me"><span class="avatar">{{ initials(admin) }}</span><div><strong>{{ admin }}</strong><small>Administrateur FALCON</small></div>
 <form method="post" action="/admin/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button title="Se déconnecter" aria-label="Se déconnecter">{{ icon('logout') }}</button></form></div>
@@ -278,7 +279,8 @@ ACCOUNT = """{% extends "base" %}{% block title %}Mon compte{% endblock %}{% blo
 <button class="big">Changer</button></form></section>{% endblock %}"""
 
 ENVIRONMENT = Environment(loader=DictLoader({"base": BASE, "login": LOGIN, "home": HOME, "client": CLIENT,
-                                             "account": ACCOUNT, "conso": admin_conso.CONSO}),
+                                             "account": ACCOUNT, "conso": admin_conso.CONSO,
+                                             "erreurs": admin_erreurs.ERREURS}),
                           autoescape=select_autoescape(default=True, default_for_string=True))
 ACCESS_ROLES = [("lecture", "Consultation"), ("gestion", "Gestion")]
 EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
@@ -866,4 +868,5 @@ def build_router(deps: AdminDeps) -> APIRouter:
         return back(slug, ok="acces_modifie", anchor="#acces")
 
     admin_conso.add_routes(r, SimpleNamespace(store=st, require=require, check_csrf=check_csrf, page=page))
+    admin_erreurs.add_routes(r, SimpleNamespace(store=st, require=require, page=page))
     return r

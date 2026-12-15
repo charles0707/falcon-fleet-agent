@@ -369,3 +369,23 @@ def test_consommation_claude_budget_quota_et_simulateur(admin_app):
     # Prix conseillé par véhicule : 16 x 0,06 $ x 2 x 610 F = 1 171 F.
     assert "1\u202f171 F" in page
     assert client.get("/admin/consommation?flotte=abc&cout=-3").status_code == 200   # valeurs farfelues ignorées
+
+
+def test_page_erreurs_cause_exacte_et_place_dans_la_base(admin_app):
+    """15/12 : « problème technique » sur les photos sans accès aux journaux de Render ; la cause exacte
+    et la place occupée dans la base se lisent dans /admin/erreurs."""
+    from falcon_fleet import erreurs
+    client, deps, admin_dsn = admin_app
+    assert client.get("/admin/erreurs", follow_redirects=False).status_code in (302, 303, 401, 403)
+    login(client)
+    t = deps.store.get_tenant("falcon")
+    deps.store.audit(t.id, "agent", "traitement_echec", "message", None,
+                     {"erreur": "BadRequestError: credit balance is too low", "photo": True})
+    try:
+        raise RuntimeError("could not extend file because project size limit (512 MB) has been exceeded")
+    except RuntimeError as err:
+        erreurs.record("message (falcon)", err)
+    page = client.get("/admin/erreurs").text
+    assert "credit balance is too low" in page and "Message non traité" in page
+    assert "project size limit" in page and "message (falcon)" in page
+    assert "Base de données" in page and "Mo" in page
