@@ -99,7 +99,7 @@ def test_compteur_wialon_valide_ou_ignore_par_bouton(world):
     agent.telemetry = wialon = WialonCounter(166_000)
     agent.handle(tenant, at(1, T0))
     [(_, text, buttons, photo)] = tg.alerts
-    assert "écart de 2 476 km" in text and photo is not None
+    assert "écart de 2 476 km" in text and photo is None   # photo du tableau de bord non gardée
     assert [label for label, _ in buttons] == ["✅ Mettre à jour Wialon", "Ignorer"]
     agent.handle_callback(tenant, press(buttons[0][1]))
     assert wialon.writes == [(1001, 168_476.0)] and store.readings[-1]["wialon_status"] == "fait"
@@ -121,7 +121,7 @@ def test_changement_de_vehicule_confirme_par_bouton(world):
     agent.handle(tenant, at(1, T0))
     agent.handle(tenant, answer(2, "Oui"))
     [(_, text, buttons, photo)] = [a for a in tg.alerts if a[0] == REFERENT]
-    assert "DOKKER → AA-193" in text and photo is not None
+    assert "DOKKER → AA-193" in text and photo is None   # photo du tableau de bord non gardée
     agent.handle_callback(tenant, press(buttons[0][1]))
     assert driver.vehicle_id == gwm.id and gwm.odometer_km == 23_476
     assert tg.answers[-1].startswith("Changement de véhicule confirmé")
