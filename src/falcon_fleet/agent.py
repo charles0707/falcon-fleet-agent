@@ -161,7 +161,21 @@ class Agent:
         l'alerte depuis Telegram ; « photo_key » : la photo du chauffeur est jointe. Sans bouton, le
         message rappelle le menu du référent."""
         for chat_id in tenant.referent_chat_ids:
-            self._alert(tenant, chat_id, text, actions, photo_key)
+            try:
+                self._alert(tenant, chat_id, text, actions, photo_key)
+            except Exception as err:
+                # Un référent injoignable (bot bloqué, conversation introuvable, Telegram indisponible) ne doit
+                # jamais bloquer le chauffeur qui a déclenché l'alerte : on journalise et on passe au suivant.
+                log.exception("Alerte non remise au référent %s (%s)", chat_id, tenant.slug)
+                self._audit_quiet(tenant, "agent", "alerte_referent_echec", "message", None,
+                                  {"chat_id": chat_id, "erreur": _error_text(err), "texte": text[:200]})
+
+    def _audit_quiet(self, tenant, *args) -> None:
+        """Trace d'audit qui ne fait jamais échouer le traitement en cours."""
+        try:
+            self.store.audit(tenant.id, *args)
+        except Exception:
+            log.exception("Trace d'audit non enregistrée (%s)", tenant.slug)
 
     def _alert(self, tenant: Tenant, chat_id: int, text: str, actions=None, photo_key: str | None = None) -> None:
         send_alert = getattr(self.messenger, "send_alert", None)
@@ -525,10 +539,12 @@ class Agent:
             return  # mise à jour déjà traitée (renvoi Telegram)
         try:
             self._dispatch(tenant, msg, driver, today)
-        except Exception:
+        except Exception as err:
             # Le message est déjà marqué comme reçu : on demande au chauffeur de le renvoyer
-            # plutôt que de le perdre en silence. L'erreur reste journalisée par l'appelant.
-            self.store.audit(tenant.id, "agent", "traitement_echec", "message", first_time, None)
+            # plutôt que de le perdre en silence. L'erreur reste journalisée par l'appelant, et sa cause
+            # est gardée dans le journal d'audit (lisible sans accès aux journaux de l'hébergeur).
+            self._audit_quiet(tenant, "agent", "traitement_echec", "message", first_time,
+                              {"erreur": _error_text(err), "photo": bool(msg.photo_file_id or msg.document_file_id)})
             try:
                 self.reply(tenant, msg.chat_id, "Je n'ai pas pu traiter ce message à cause d'un problème "
                                                 "technique. Merci de le renvoyer dans quelques minutes.", driver)
@@ -691,10 +707,16 @@ class Agent:
 
         try:
             ex = self.reader.extract(content, media_type, context)
-        except (ExtractionRefused, ValueError, KeyError) as err:
+        except Exception as err:   # lecture refusée, réponse illisible, ou service de lecture indisponible
+            if not (custody and vehicle) and not isinstance(err, (ExtractionRefused, ValueError, KeyError)):
+                raise   # service momentanément indisponible : le chauffeur est invité à renvoyer la photo
             self._record_usage(tenant, getattr(err, "usage", None), ok=False)
-            log.warning("Lecture de photo impossible (%s, pièce %s) : %s", tenant.slug, key, err)
-            self.store.audit(tenant.id, "agent", "lecture_echec", "file", None, {"key": key, "err": str(err)})
+            log.warning("Lecture de photo impossible (%s, pièce %s) : %s", tenant.slug, key, _error_text(err))
+            self._audit_quiet(tenant, "agent", "lecture_echec", "file", None, {"key": key, "err": _error_text(err)})
+            if custody and vehicle:
+                # Prise ou remise des clés : elle est enregistrée avec la photo, sans le kilométrage, plutôt
+                # que de faire renvoyer la photo au chauffeur.
+                return self._custody_unread(tenant, driver, msg, custody, vehicle, key, hashlib.sha256(content).hexdigest())
             self.reply(tenant, msg.chat_id, "Je n'ai pas réussi à lire cette photo. Je la transmets au référent.", driver)
             self.notify_referents(tenant, f"Photo illisible envoyée par {driver.full_name} (pièce {key}).")
             return
@@ -711,10 +733,20 @@ class Agent:
         if ex.kind in CATEGORY_BY_KIND:
             return self._expense(tenant, driver, vehicle, msg, ex, key, sure, hashlib.sha256(content).hexdigest())
         if ex.kind == "tableau_de_bord":
-            reading_id, shown = self._dashboard(tenant, driver, vehicle, msg, ex, sure, key,
-                                                hashlib.sha256(content).hexdigest(), propose=not custody)
-            if custody:
-                self._custody_photo(tenant, driver, msg, custody, reading_id, shown, ex, sure)
+            sha256 = hashlib.sha256(content).hexdigest()
+            if not custody:
+                self._dashboard(tenant, driver, vehicle, msg, ex, sure, key, sha256)
+                return
+            try:
+                reading_id, shown = self._dashboard(tenant, driver, vehicle, msg, ex, sure, key, sha256,
+                                                    propose=False)
+            except Exception as err:
+                # Les contrôles du relevé (carburant, Wialon, alertes) ne doivent jamais empêcher la prise ou
+                # la remise des clés : la garde est enregistrée sur le relevé brut.
+                log.exception("Relevé du tableau de bord en échec pendant une %s (%s)", custody["garde"], tenant.slug)
+                self._audit_quiet(tenant, "agent", "releve_echec", "file", None, {"key": key, "err": _error_text(err)})
+                reading_id, shown = self._raw_reading(tenant, driver, vehicle, msg, ex, key, sha256), vehicle
+            self._custody_photo(tenant, driver, msg, custody, reading_id, shown, ex, sure)
             return
         if custody:
             self.reply(tenant, msg.chat_id, "Pour la prise ou la remise du véhicule, j'attends la photo du tableau "
@@ -895,9 +927,12 @@ class Agent:
                                             f"{when:%H:%M}{km_text}. Le véhicule n'est plus sous votre garde.",
                        driver, menu=DRIVER_MENU)
             if receiver and receiver.telegram_chat_id:
-                self.reply(tenant, receiver.telegram_chat_id,
-                           f"{driver.full_name} vous remet les clés du {vehicle.label}. Appuyez sur « Je prends le "
-                           "véhicule » et envoyez la photo du tableau de bord.", receiver, menu=DRIVER_MENU)
+                try:
+                    self.reply(tenant, receiver.telegram_chat_id,
+                               f"{driver.full_name} vous remet les clés du {vehicle.label}. Appuyez sur « Je prends "
+                               "le véhicule » et envoyez la photo du tableau de bord.", receiver, menu=DRIVER_MENU)
+                except Exception:   # chauffeur qui reçoit injoignable : la remise reste enregistrée
+                    log.exception("Chauffeur %s non prévenu de la remise (%s)", receiver.full_name, tenant.slug)
             return
         # Prise du véhicule
         self.store.set_chat_state(tenant.id, msg.chat_id, None)
@@ -929,6 +964,28 @@ class Agent:
         self.reply(tenant, msg.chat_id, f"Prise du {vehicle.label} enregistrée le {when:%d/%m/%Y} à {when:%H:%M}"
                                         f"{km_text}. Le véhicule est sous votre responsabilité jusqu'à ce que vous "
                                         "appuyiez sur « Je remets le véhicule ».", driver, menu=DRIVER_MENU)
+
+    def _raw_reading(self, tenant, driver, vehicle, msg, ex: Extraction | None, key, sha256):
+        """Relevé gardé tel quel (non retenu pour le compteur) : la photo reste rattachée à la garde."""
+        return self.store.add_dashboard_reading(tenant.id, {
+            "vehicle_id": vehicle.id if vehicle else None, "driver_id": driver.id, "read_at": msg.sent_at,
+            "odometer_km": ex.odometer_km if ex else None, "fuel_level_pct": ex.fuel_level_pct if ex else None,
+            "warning_lights": list(ex.warning_lights) if ex else [], "file_key": key, "recorded": False,
+            "file_sha256": sha256, "anomalies": [], "proposed_vehicle_id": None, "change_status": None})
+
+    def _custody_unread(self, tenant, driver, msg, state, vehicle, key, sha256) -> None:
+        """Photo de prise ou de remise que l'agent n'a pas pu lire : la garde est enregistrée sans le
+        kilométrage, la photo est gardée et le référent la vérifie."""
+        if state["garde"] == "remise":
+            held = self._held(tenant, driver)
+            vehicle = (self.store.get_vehicle(tenant.id, held["vehicle_id"]) if held else None) or vehicle
+        reading_id = self._raw_reading(tenant, driver, vehicle, msg, None, key, sha256)
+        self._custody_photo(tenant, driver, msg, state, reading_id, vehicle, Extraction(kind="tableau_de_bord", confidence=0.0, summary=""),
+                            False)
+        verb = "remise" if state["garde"] == "remise" else "prise"
+        self.notify_referents(tenant, f"🔑 {verb.capitalize()} du {vehicle.label} par {driver.full_name} enregistrée, "
+                                      "mais la photo du tableau de bord n'a pas pu être lue : kilométrage et "
+                                      "carburant à vérifier sur la photo.", photo_key=key)
 
     def _assign_on_take(self, tenant, driver, vehicle, at, when) -> None:
         """La prise vaut affectation : durée, kilomètres et carburant de la période vont à ce chauffeur."""
@@ -2008,3 +2065,8 @@ def _fuel_text(pct, capacity) -> str:
         return " (niveau de carburant non lu : cadrez bien la jauge E-F la prochaine fois)"
     liters = estimated_liters(pct, capacity)
     return f", carburant {pct:.0f} %" + (f" (environ {liters:.0f} L sur {float(capacity):g} L)" if liters is not None else "")
+
+
+def _error_text(err: BaseException) -> str:
+    """Cause d'un échec, courte, pour le journal d'audit (jamais de jeton : les erreurs Telegram n'ont pas l'URL)."""
+    return f"{type(err).__name__}: {err}"[:300]
