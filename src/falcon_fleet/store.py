@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import uuid
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time, timezone
 from typing import Iterator, Protocol
 from uuid import UUID
 
@@ -52,6 +52,7 @@ class Store(Protocol):
     def complete_fill(self, tenant_id: UUID, expense_id: UUID, *, odometer_km: float | None = None,
                       full_tank: bool | None = None) -> None: ...
     def fuel_fills(self, tenant_id: UUID, start: date, end: date) -> list[dict]: ...
+    def fuel_receipts_of_day(self, tenant_id: UUID, day: date) -> list[tuple[UUID, Expense]]: ...
     def current_documents(self, tenant_id: UUID, vehicle_id: UUID | None = None) -> list[VehicleDocument]: ...
     def maintenance_plans(self, tenant_id: UUID) -> list[MaintenancePlan]: ...
     def alerts_sent(self, tenant_id: UUID, kind: str, ref_id: UUID) -> set[str]: ...
@@ -423,6 +424,20 @@ class PostgresStore:
                                 FROM expenses WHERE category = 'carburant' AND status IN ('enregistre', 'valide')
                                   AND coalesce(spent_on, created_at::date) BETWEEN %s AND %s""",
                              (start, end)).fetchall()
+
+    def fuel_receipts_of_day(self, tenant_id, day):
+        """Reçus de carburant du jour (date du reçu, sinon date d'envoi), rejetés exceptés, dans l'ordre du plein."""
+        with self._tx(tenant_id) as c:
+            rows = c.execute("""SELECT * FROM expenses WHERE category = 'carburant' AND status <> 'rejete'
+                                  AND coalesce(spent_on, created_at::date) = %s
+                                ORDER BY receipt_time NULLS LAST, created_at""", (day,)).fetchall()
+        f = lambda x: float(x) if x is not None else None  # noqa: E731
+        return [(r["id"], Expense(r["category"], r["vehicle_id"], r["driver_id"], r["spent_on"], f(r["amount_fcfa"]),
+                                  f(r["liters"]), odometer_km=f(r["odometer_km"]), vendor=r["vendor"],
+                                  status=r["status"], receipt_time=r["receipt_time"], anomalies=r["anomalies"] or [],
+                                  full_tank=r["full_tank"], station_brand=r["station_brand"],
+                                  station_place=r["station_place"]))
+                for r in rows]
 
     def complete_fill(self, tenant_id, expense_id, *, odometer_km=None, full_tank=None):
         """Complète un plein : kilométrage repris d'un relevé s'il manque (le premier relevé l'emporte),
@@ -1173,6 +1188,11 @@ class MemoryStore:
                 for t, eid, e in self.expenses
                 if t == tenant_id and e.category == "carburant" and e.status in ("enregistre", "valide")
                 and e.spent_on and start <= e.spent_on <= end]
+
+    def fuel_receipts_of_day(self, tenant_id, day):
+        rows = [(eid, e) for t, eid, e in self.expenses if t == tenant_id and e.category == "carburant"
+                and e.status != "rejete" and (e.spent_on or date.today()) == day]
+        return sorted(rows, key=lambda r: (r[1].receipt_time is None, r[1].receipt_time or time()))
 
     def complete_fill(self, tenant_id, expense_id, *, odometer_km=None, full_tank=None):
         for t, eid, e in self.expenses:
