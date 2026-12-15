@@ -286,12 +286,12 @@ class PostgresStore:
             rid = c.execute(
                 """INSERT INTO dashboard_readings (tenant_id, vehicle_id, driver_id, read_at, odometer_km,
                        fuel_level_pct, warning_lights, file_key, recorded, file_sha256, anomalies,
-                       proposed_vehicle_id, change_status)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                       proposed_vehicle_id, change_status, sent_at)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 (tenant_id, r["vehicle_id"], r["driver_id"], r["read_at"], r["odometer_km"], r["fuel_level_pct"],
                  list(r["warning_lights"]), r["file_key"], r["recorded"], r.get("file_sha256"),
                  json.dumps(r.get("anomalies") or []), r.get("proposed_vehicle_id"),
-                 r.get("change_status"))).fetchone()["id"]
+                 r.get("change_status"), r.get("sent_at"))).fetchone()["id"]
             if r["recorded"] and r["vehicle_id"] and r["fuel_level_pct"] is not None:
                 c.execute("""UPDATE vehicles SET fuel_level_pct = %s, fuel_level_at = %s
                              WHERE id = %s AND (fuel_level_at IS NULL OR fuel_level_at <= %s)""",
@@ -301,7 +301,7 @@ class PostgresStore:
     def dashboard_readings(self, tenant_id, vehicle_id, start, end):
         """Relevés retenus d'un véhicule sur la période, du plus ancien au plus récent."""
         with self._tx(tenant_id) as c:
-            return c.execute("""SELECT read_at, odometer_km::float AS odometer_km, fuel_level_pct
+            return c.execute("""SELECT read_at, odometer_km::float AS odometer_km, fuel_level_pct, sent_at
                                 FROM dashboard_readings WHERE vehicle_id = %s AND recorded
                                   AND read_at BETWEEN %s AND %s ORDER BY read_at""",
                              (vehicle_id, start, end)).fetchall()
