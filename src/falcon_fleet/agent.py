@@ -12,7 +12,7 @@ import logging
 import re
 import unicodedata
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Protocol
@@ -1049,6 +1049,8 @@ class Agent:
         """Reçu de dépense. Carburant : le plein devient un point du suivi plein à plein (kilométrage repris
         de la photo du tableau de bord ou de Wialon si le reçu ne le porte pas ; plein complet ou appoint)."""
         category = CATEGORY_BY_KIND[ex.kind]
+        if category == "carburant" and vehicle and ex.date and ex.receipt_time is None:
+            ex = self._fill_time_from_late_photos(tenant, vehicle, msg, ex)
         fill = self._fill_facts(tenant, vehicle, ex, msg.sent_at) if category == "carburant" and vehicle \
             else (None, None)
         expense_id = self._record_expense(tenant, driver, vehicle, msg, ex, key, sure, sha256, fill)
@@ -1060,6 +1062,30 @@ class Agent:
         elif self.has_buttons:
             self.reply(tenant, msg.chat_id, FULL_TANK_QUESTION, driver,
                        buttons=[("⛽ Plein complet", f"pl:o:{expense_id}"), ("Appoint seulement", f"pl:n:{expense_id}")])
+
+    def _fill_time_from_late_photos(self, tenant, vehicle, msg, ex: Extraction) -> Extraction:
+        """Reçu sans heure (reçu manuscrit) envoyé après des photos du tableau de bord datées par le GPS :
+        le plein a eu lieu au moment de ces photos."""
+        rules = tenant.rules
+        late = timedelta(minutes=rules.receipt_window_minutes)
+        try:
+            rows = [r for r in self.store.dashboard_readings(
+                        tenant.id, vehicle.id, msg.sent_at - timedelta(hours=rules.late_photo_max_hours), msg.sent_at)
+                    if r.get("sent_at") and r["sent_at"] - r["read_at"] > late
+                    and msg.sent_at - r["sent_at"] <= timedelta(hours=rules.fill_photo_window_hours)
+                    and r["read_at"].astimezone(tenant.tz).date() == ex.date]
+        except Exception:
+            log.exception("Relevés introuvables pour %s", vehicle.label)
+            return ex
+        if not rows:
+            return ex
+        group = [r for r in rows if rows[-1]["read_at"] - r["read_at"] <= timedelta(minutes=30)]
+        # Entre la photo d'avant et celle d'après (deux minutes d'écart) ; une seule photo : celle d'après.
+        step = timedelta(minutes=1) if len(group) > 1 else -timedelta(minutes=1)
+        at = (group[0]["read_at"] + step).astimezone(tenant.tz)
+        self._audit_quiet(tenant, "agent", "heure_plein_retrouvee", "vehicle", vehicle.id,
+                          {"heure": f"{at:%H:%M}", "photos": len(group)})
+        return replace(ex, receipt_time=at.time().replace(second=0, microsecond=0))
 
     def _fill_facts(self, tenant, vehicle, ex: Extraction, sent_at) -> tuple[float | None, bool | None]:
         """Kilométrage et plein complet d'un reçu de carburant, d'après les relevés autour du plein :
@@ -1440,6 +1466,13 @@ class Agent:
             return None, vehicle
         recorded = False
         rules = tenant.rules
+        sent_at, late = msg.sent_at, False
+        if propose and sure and vehicle and ex.odometer_km:
+            # Photo prise plus tôt (plein du matin envoyé à midi) : le GPS dit quand le véhicule affichait ce
+            # compteur, et le relevé est daté de ce moment-là au lieu d'être pris pour une photo ancienne.
+            moment = self._photo_moment(tenant, vehicle, ex.odometer_km, sent_at)
+            if moment is not None:
+                msg, late = replace(msg, sent_at=moment), True
         blocking: list[Anomaly] = []      # relevé non retenu, le référent tranche
         notes: list[Anomaly] = []         # relevé retenu, le référent est prévenu
         change, jump = None, False   # autre véhicule du parc qui correspond au compteur ; saut inexpliqué
@@ -1494,13 +1527,19 @@ class Agent:
                                           f"{driver.full_name}, non enregistré :"
                                           + "".join(f"\n• {a.text}" for a in blocking))
         elif vehicle and sure and ex.odometer_km:
-            self.store.update_odometer(tenant.id, vehicle.id, ex.odometer_km, "photo")
+            if not (late and vehicle.odometer_km and ex.odometer_km < float(vehicle.odometer_km)):
+                self.store.update_odometer(tenant.id, vehicle.id, ex.odometer_km, "photo")
             self.store.audit(tenant.id, "agent", "releve_compteur", "vehicle", vehicle.id,
                              {"km": ex.odometer_km, "carburant_pct": ex.fuel_level_pct})
             recorded = True
             when = msg.sent_at.astimezone(tenant.tz)
             text = (f"Relevé du {when:%d/%m/%Y} à {when:%H:%M} enregistré pour {vehicle.label} : "
                     f"{num(ex.odometer_km)} km" + _fuel_text(ex.fuel_level_pct, vehicle.tank_capacity_l) + ".")
+            if late:
+                text += " Photo envoyée après coup : son heure a été retrouvée grâce au GPS du véhicule."
+                self.store.audit(tenant.id, "agent", "photo_tardive", "vehicle", vehicle.id,
+                                 {"km": ex.odometer_km, "date_retrouvee": msg.sent_at.isoformat(),
+                                  "envoyee_le": sent_at.isoformat()})
         elif not (vehicle and sure):
             text = self._ask_back(ex)
         else:
@@ -1518,17 +1557,19 @@ class Agent:
                 notes.append(Anomaly("niveau_bas", f"niveau de carburant bas ({ex.fuel_level_pct:.0f} %)"))
         reading_id = self.store.add_dashboard_reading(tenant.id, {
             "vehicle_id": vehicle.id if vehicle else None, "driver_id": driver.id, "read_at": msg.sent_at,
-            "odometer_km": ex.odometer_km, "fuel_level_pct": ex.fuel_level_pct,
+            "sent_at": sent_at, "odometer_km": ex.odometer_km, "fuel_level_pct": ex.fuel_level_pct,
             "warning_lights": ex.warning_lights, "file_key": key, "recorded": recorded, "file_sha256": sha256,
             "anomalies": [{"code": a.code, "texte": a.text} for a in blocking + notes],
             "proposed_vehicle_id": change[0].id if change else None, "change_status": "question" if change else None})
         if recorded and notes:
             self.notify_referents(tenant, f"{vehicle.label} : relevé de {driver.full_name} enregistré, à surveiller :"
                                           + "".join(f"\n• {a.text}" for a in notes))
-        if recorded:
+        if recorded and not late:   # compteur Wialon déjà plus loin : ne pas le ramener à la photo du matin
             self._sync_wialon(tenant, vehicle, driver, reading_id, ex.odometer_km, key)
         lights_question = None
-        if ex.warning_lights and _lights_to_confirm(ex, rules, self.has_buttons):
+        if late:
+            pass                    # voyants d'un moment passé : rien à faire constater maintenant
+        elif ex.warning_lights and _lights_to_confirm(ex, rules, self.has_buttons):
             # Contact mis, moteur à l'arrêt (ou moteur non lu) : les voyants s'allument pour le test des ampoules.
             # Ils sont relevés, et le chauffeur dit d'un appui s'ils s'éteignent au démarrage ; le référent n'est
             # prévenu que si un voyant reste allumé.
@@ -1687,6 +1728,47 @@ class Agent:
         except Exception:
             log.exception("Compteur Wialon illisible pour %s", vehicle.label)
             return None
+
+    def _photo_moment(self, tenant, vehicle, km: float, now: datetime) -> datetime | None:
+        """Photo du tableau de bord envoyée après coup : le moment, d'après le GPS, où le véhicule affichait
+        ce compteur (arrêt le plus proche), s'il date de moins de late_photo_max_hours. None si la photo est
+        cohérente avec l'heure d'envoi, ou si rien ne permet de la dater (elle suit alors les contrôles)."""
+        rules = tenant.rules
+        if not (self.telemetry and vehicle.wialon_unit_id) or vehicle.odometer_source == "gps":
+            return None
+        try:
+            previous = [r for r in self.store.dashboard_readings(tenant.id, vehicle.id,
+                                                                 now - timedelta(days=rules.gps_check_max_days), now)
+                        if r["odometer_km"] is not None]
+            if not previous:
+                return None
+            last = previous[-1]
+            delta = km - float(last["odometer_km"])
+            if delta < 0:
+                return None
+            samples = sorted(self.telemetry.samples(vehicle.wialon_unit_id, last["read_at"], now), key=lambda s: s.at)
+        except Exception:  # Wialon indisponible : la photo suit les contrôles habituels
+            log.exception("Lecture Wialon impossible pour %s", vehicle.label)
+            return None
+        if len(samples) < 2:
+            return None
+        travelled = releves.cumulative_km(samples)
+        if not releves.gps_gap(km, float(last["odometer_km"]), travelled[-1], last["read_at"], rules):
+            return None   # compteur cohérent avec l'heure d'envoi
+        tolerance = max(rules.gps_km_tolerance / 3, 2.0)
+        close = [(abs(d - delta), s) for d, s in zip(travelled, samples) if abs(d - delta) <= tolerance]
+        stopped = [c for c in close if (c[1].speed_kmh or 0) <= 3]
+        if not (stopped or close):
+            return None
+        moment = min(stopped or close, key=lambda c: (c[0], -c[1].at.timestamp()))[1].at.replace(second=0, microsecond=0)
+        if moment < now - timedelta(hours=rules.late_photo_max_hours):
+            return None
+        # Photos d'avant et d'après le plein : même compteur, même arrêt ; on garde leur ordre d'envoi.
+        taken = [r["read_at"] for r in self.store.dashboard_readings(tenant.id, vehicle.id, moment,
+                                                                    moment + timedelta(minutes=10))]
+        if taken:
+            moment = max(taken) + timedelta(minutes=2)
+        return moment
 
     def _fits(self, vehicle, km: float, now, rules) -> bool:
         """Le compteur photographié peut-il être celui de ce véhicule ? Un compteur inconnu ne permet pas

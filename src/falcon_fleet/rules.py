@@ -38,6 +38,7 @@ class Rules:
     gps_check_max_days: int = 7             # relevé précédent pris en compte pour la comparaison GPS
     dashboard_clock_tolerance_minutes: int = 30
     fill_photo_window_hours: int = 3        # photo « avant » et « après » le plein
+    late_photo_max_hours: int = 12          # photo du tableau de bord envoyée après coup, datée par le GPS
     gauge_gap_min_l: float = 10.0
     gauge_gap_ratio: float = 0.25
     gauge_consumption_min_km: float = 100.0

@@ -98,3 +98,17 @@ def odometer_fits(photo_km: float, known_km: float | None, known_at: datetime | 
         return False
     days = max(1.0, (now - known_at).total_seconds() / 86400) if known_at else rules.vehicle_change_unknown_days
     return photo_km - known_km <= max(rules.vehicle_change_min_jump_km, days * rules.vehicle_max_km_per_day)
+
+
+def cumulative_km(samples) -> list[float]:
+    """Kilomètres parcourus depuis le premier message, message par message (compteur Wialon s'il est
+    remonté, sinon distance entre les positions)."""
+    from .controls import _haversine_km
+    out, total = [0.0], 0.0
+    for a, b in zip(samples, samples[1:]):
+        if a.mileage_km is not None and b.mileage_km is not None and b.mileage_km >= a.mileage_km:
+            total += b.mileage_km - a.mileage_km
+        else:
+            total += _haversine_km(a, b)
+        out.append(total)
+    return out
