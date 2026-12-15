@@ -6,6 +6,7 @@ from __future__ import annotations
 from datetime import date
 from uuid import UUID
 
+MAX_LINES = 40   # un message Telegram tient en 4 096 caractères : au-delà, renvoi vers l'espace client
 DAYS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 
 
@@ -17,22 +18,21 @@ def _l(x: float) -> str:
     return f"{x:,.1f}".replace(",", " ").replace(".", ",").removesuffix(",0") + " L"
 
 
-def text(store, tenant_id: UUID, day: date, title: str) -> str | None:
+def text(store, tenant_id: UUID, day: date, title: str, tz: str = "UTC") -> str | None:
     """Texte du récapitulatif, ou None s'il n'y a eu aucun plein ce jour-là."""
-    rows = store.fuel_receipts_of_day(tenant_id, day)
+    rows = store.fuel_receipts_of_day(tenant_id, day, tz)
     if not rows:
         return None
-    vehicles = {v.id: v.label for v in store.list_vehicles(tenant_id)}
     drivers = {d.id: d.full_name for d in store.list_drivers(tenant_id, with_inactive=True)}
-    liters = sum(e.liters or 0 for _, e in rows)
-    amount = sum(e.amount_fcfa or 0 for _, e in rows)
-    to_check = sum(1 for _, e in rows if e.status == "a_verifier")
+    liters = sum(e.liters or 0 for _, e, _ in rows)
+    amount = sum(e.amount_fcfa or 0 for _, e, _ in rows)
+    to_check = sum(1 for _, e, _ in rows if e.status == "a_verifier")
     n = len(rows)
     head = (f"⛽ {title} ({DAYS[day.weekday()]} {day:%d/%m}) : {n} plein{'s' if n > 1 else ''}"
             + (f", {_l(liters)}" if liters else "") + (f", {_fcfa(amount)}" if amount else "") + ".")
     lines = [head]
-    for _, e in rows:
-        parts = [vehicles.get(e.vehicle_id, "véhicule non identifié")]
+    for _, e, label in rows[:MAX_LINES]:
+        parts = [label or "véhicule non identifié"]
         if e.liters:
             parts.append(_l(e.liters))
         if e.amount_fcfa:
@@ -46,6 +46,8 @@ def text(store, tenant_id: UUID, day: date, title: str) -> str | None:
         status = ("⚠️ à vérifier" if e.status == "a_verifier" else "plein complet" if e.full_tank is True
                   else "appoint" if e.full_tank is False else "")
         lines.append("• " + " · ".join(parts) + (f" ({status})" if status else ""))
+    if n > MAX_LINES:
+        lines.append(f"… et {n - MAX_LINES} autres : détail dans l'espace client, rubrique « Dépenses et reçus ».")
     if to_check:
         lines.append(f"{to_check} reçu{'s' if to_check > 1 else ''} à vérifier : bouton « Reçus à vérifier ».")
     else:

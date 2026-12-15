@@ -579,7 +579,8 @@ class Agent:
                 return self._pending_receipts(tenant, msg.chat_id)
             if choice == "pleins":
                 day = msg.sent_at.astimezone(tenant.tz).date()
-                return self.reply(tenant, msg.chat_id, recap_pleins.text(self.store, tenant.id, day, "Pleins du jour")
+                return self.reply(tenant, msg.chat_id, recap_pleins.text(self.store, tenant.id, day, "Pleins du jour",
+                                                                  str(tenant.tz))
                                   or "Aucun plein reçu aujourd'hui.", menu=REFERENT_MENU)
             if choice == "aide" and driver is None:
                 return self.reply(tenant, msg.chat_id, REFERENT_HELP, menu=REFERENT_MENU)

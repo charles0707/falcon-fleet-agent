@@ -178,15 +178,17 @@ def test_parcours_complet_d_un_nouveau_client(admin_app):
     assert 'name="opt_gauge_photos" value="1" >' in client.get("/admin/clients/kouassi").text
     client.post("/admin/clients/kouassi/parametres", data={
         "csrf": csrf, "name": "Transports Kouassi", "timezone": "Africa/Abidjan", "referents": "111, 222",
-        "opt_gauge_photos": "1", "opt_monthly_review": "1", "model_gap": "25"})
+        "opt_gauge_photos": "1", "opt_monthly_review": "1", "model_gap": "25", "opt_fuel_recap": "1"})
     rules = deps.store.get_tenant("kouassi").rules
     assert rules.fuel_gauge_photos_required and rules.monthly_consumption_review and rules.model_gap_ratio == 0.25
+    assert rules.daily_fuel_recap and 'name="opt_fuel_recap" value="1" checked' in client.get("/admin/clients/kouassi").text
     assert 'name="opt_monthly_review" value="1" checked' in client.get("/admin/clients/kouassi").text
     client.post("/admin/clients/kouassi/parametres", data={
         "csrf": csrf, "name": "Transports Kouassi", "timezone": "Africa/Abidjan", "referents": "111, 222",
         "fuel_gap": "20", "price_tolerance": "5", "advance_days": "10", "document_alert_days": "30, 15, 7, 3"})
     rules = deps.store.get_tenant("kouassi").rules
     assert not rules.fuel_gauge_photos_required and not rules.monthly_consumption_review   # décochées
+    assert not rules.daily_fuel_recap                                                        # récap désactivé
     assert client.post("/admin/clients/kouassi/parametres", data={"csrf": csrf, "name": "x", "timezone": "Mars/Olympus"},
                        follow_redirects=False).headers["location"].endswith("err=fuseau")
 

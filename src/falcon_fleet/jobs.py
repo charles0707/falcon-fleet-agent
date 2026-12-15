@@ -336,7 +336,7 @@ def _fuel_recap(store: Store, sender: Sender, tenant: Tenant, today: date) -> li
     stage = f"pleins:{day:%Y-%m-%d}"
     if stage in store.alerts_sent(tenant.id, "carburant", ref):
         return []
-    text = recap_pleins.text(store, tenant.id, day, "Pleins d'hier")
+    text = recap_pleins.text(store, tenant.id, day, "Pleins d'hier", str(tenant.tz))
     for chat_id in tenant.referent_chat_ids if text else []:
         _send(store, sender, tenant, chat_id, text)
     store.mark_alert_sent(tenant.id, "carburant", ref, stage)

@@ -52,7 +52,7 @@ class Store(Protocol):
     def complete_fill(self, tenant_id: UUID, expense_id: UUID, *, odometer_km: float | None = None,
                       full_tank: bool | None = None) -> None: ...
     def fuel_fills(self, tenant_id: UUID, start: date, end: date) -> list[dict]: ...
-    def fuel_receipts_of_day(self, tenant_id: UUID, day: date) -> list[tuple[UUID, Expense]]: ...
+    def fuel_receipts_of_day(self, tenant_id: UUID, day: date, tz: str = "UTC") -> list[tuple[UUID, Expense, str | None]]: ...
     def current_documents(self, tenant_id: UUID, vehicle_id: UUID | None = None) -> list[VehicleDocument]: ...
     def maintenance_plans(self, tenant_id: UUID) -> list[MaintenancePlan]: ...
     def alerts_sent(self, tenant_id: UUID, kind: str, ref_id: UUID) -> set[str]: ...
@@ -425,18 +425,21 @@ class PostgresStore:
                                   AND coalesce(spent_on, created_at::date) BETWEEN %s AND %s""",
                              (start, end)).fetchall()
 
-    def fuel_receipts_of_day(self, tenant_id, day):
-        """Reçus de carburant du jour (date du reçu, sinon date d'envoi), rejetés exceptés, dans l'ordre du plein."""
+    def fuel_receipts_of_day(self, tenant_id, day, tz="UTC"):
+        """Reçus de carburant du jour (date du reçu, sinon date d'envoi chez le client), rejetés exceptés, dans
+        l'ordre du plein, avec le nom du véhicule (même désactivé depuis)."""
         with self._tx(tenant_id) as c:
-            rows = c.execute("""SELECT * FROM expenses WHERE category = 'carburant' AND status <> 'rejete'
-                                  AND coalesce(spent_on, created_at::date) = %s
-                                ORDER BY receipt_time NULLS LAST, created_at""", (day,)).fetchall()
+            rows = c.execute("""SELECT e.*, v.label AS vehicle_label FROM expenses e
+                                LEFT JOIN vehicles v ON v.id = e.vehicle_id
+                                WHERE e.category = 'carburant' AND e.status <> 'rejete'
+                                  AND coalesce(e.spent_on, (e.created_at AT TIME ZONE %s)::date) = %s
+                                ORDER BY e.receipt_time NULLS LAST, e.created_at""", (tz, day)).fetchall()
         f = lambda x: float(x) if x is not None else None  # noqa: E731
         return [(r["id"], Expense(r["category"], r["vehicle_id"], r["driver_id"], r["spent_on"], f(r["amount_fcfa"]),
                                   f(r["liters"]), odometer_km=f(r["odometer_km"]), vendor=r["vendor"],
                                   status=r["status"], receipt_time=r["receipt_time"], anomalies=r["anomalies"] or [],
                                   full_tank=r["full_tank"], station_brand=r["station_brand"],
-                                  station_place=r["station_place"]))
+                                  station_place=r["station_place"]), r["vehicle_label"])
                 for r in rows]
 
     def complete_fill(self, tenant_id, expense_id, *, odometer_km=None, full_tank=None):
@@ -1189,9 +1192,10 @@ class MemoryStore:
                 if t == tenant_id and e.category == "carburant" and e.status in ("enregistre", "valide")
                 and e.spent_on and start <= e.spent_on <= end]
 
-    def fuel_receipts_of_day(self, tenant_id, day):
-        rows = [(eid, e) for t, eid, e in self.expenses if t == tenant_id and e.category == "carburant"
-                and e.status != "rejete" and (e.spent_on or date.today()) == day]
+    def fuel_receipts_of_day(self, tenant_id, day, tz="UTC"):
+        rows = [(eid, e, getattr(self.vehicles.get(e.vehicle_id), "label", None)) for t, eid, e in self.expenses
+                if t == tenant_id and e.category == "carburant" and e.status != "rejete"
+                and (e.spent_on or date.today()) == day]
         return sorted(rows, key=lambda r: (r[1].receipt_time is None, r[1].receipt_time or time()))
 
     def complete_fill(self, tenant_id, expense_id, *, odometer_km=None, full_tank=None):
