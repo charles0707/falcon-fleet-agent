@@ -196,3 +196,67 @@ def test_voyant_huile_moteur_en_marche_reste_une_alerte_immediate(world):
     agent.reader = reader(odometer_km=168_380.0, plate_seen=None, warning_lights=["huile"], engine_running=True)
     agent.handle(tenant, photo(1))
     assert len(store.incidents) == 1 and any("huile" in t for t in tg.texts(REFERENT))
+
+
+# -- la remise des clés aboutit même quand une étape annexe échoue (incident du 15/12) ----------------
+
+def _remise_jusqu_a_la_photo(store, tenant, agent, tg):
+    agent.handle(tenant, say(1, "🔑 Je prends le véhicule", chat=DRIVER_CHAT))
+    agent.handle(tenant, photo(2))
+    agent.handle(tenant, say(3, "🔑 Je remets le véhicule", chat=DRIVER_CHAT))
+    agent.handle_callback(tenant, press(code(driver_buttons(tg), "Au gestionnaire (M. COULIBALY)"), chat=DRIVER_CHAT))
+
+
+def test_remise_aboutit_quand_un_referent_est_injoignable(world):
+    """Jauge presque vide : l'alerte « carburant bas » part au référent avant la réponse au chauffeur. Un
+    référent injoignable sur Telegram faisait échouer tout le message (« problème technique »)."""
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    _remise_jusqu_a_la_photo(store, tenant, agent, tg)
+    sent = tg.send_alert
+
+    def referent_injoignable(chat_id, *a, **k):
+        if chat_id == REFERENT:
+            raise RuntimeError("sendMessage: Forbidden: bot was blocked by the user")
+        return sent(chat_id, *a, **k)
+
+    tg.send_alert = referent_injoignable
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, fuel_level_pct=10)
+    agent.handle(tenant, photo(6, 1))
+    [k] = store.custodies
+    assert k["returned_to"] == "gestionnaire" and k["returned_km"] == 168_380.0
+    assert "Remise du 4868 LL 01 · DOKKER à M. COULIBALY enregistrée" in tg.texts(DRIVER_CHAT)[-1]
+    assert not any("problème technique" in t for t in tg.texts(DRIVER_CHAT))
+    [echec] = [a for a in store.audit_log if a["action"] == "alerte_referent_echec"]
+    assert "Forbidden" in echec["details"]["erreur"]
+
+
+def test_remise_aboutit_quand_la_photo_ne_peut_pas_etre_lue(world):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    _remise_jusqu_a_la_photo(store, tenant, agent, tg)
+
+    class Indisponible:
+        def extract(self, image, media_type, context=""):
+            raise RuntimeError("API indisponible")
+
+    agent.reader = Indisponible()
+    agent.handle(tenant, photo(6, 1))
+    [k] = store.custodies
+    assert k["returned_to"] == "gestionnaire" and k["returned_at"] is not None and k["returned_km"] is None
+    assert "Remise du 4868 LL 01 · DOKKER à M. COULIBALY enregistrée" in tg.texts(DRIVER_CHAT)[-1]
+    assert "n'a pas pu être lue" in tg.texts(REFERENT)[-1]
+
+
+def test_remise_aboutit_quand_un_controle_du_releve_echoue(world, monkeypatch):
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    _remise_jusqu_a_la_photo(store, tenant, agent, tg)
+
+    def en_panne(*a, **k):
+        raise TypeError("contrôle carburant en échec")
+
+    monkeypatch.setattr(agent, "_fuel_checks", en_panne)
+    agent.reader = reader(odometer_km=168_380.0, plate_seen=None, fuel_level_pct=40)
+    agent.handle(tenant, photo(6, 1))
+    [k] = store.custodies
+    assert k["returned_to"] == "gestionnaire" and k["returned_at"] is not None
+    assert "n'est plus sous votre garde" in tg.texts(DRIVER_CHAT)[-1]
+    assert any(a["action"] == "releve_echec" for a in store.audit_log)
