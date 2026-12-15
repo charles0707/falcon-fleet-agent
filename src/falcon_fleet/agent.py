@@ -17,7 +17,8 @@ from types import SimpleNamespace
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Protocol
 
-from . import changement_vehicule, compteur_wialon, config, erreurs, releves, sinistres, stations, utilisation
+from . import (changement_vehicule, compteur_wialon, config, erreurs, recap_pleins, releves, sinistres, stations,
+               utilisation)
 from .controls import Anomaly, advance_balance, check_receipt, check_telemetry, usage
 from .deadlines import DOC_LABELS, document_status
 from .extraction import QUOTA_STAGES, Extraction, ExtractionRefused, quota_of
@@ -72,17 +73,19 @@ REFERENT_HELP = (
     "• « Donner une avance » : enregistrer en quelques appuis une avance carburant remise à un chauffeur ;\n"
     "• « Soldes des avances » : avances reçues, justifiées et restant à justifier, par chauffeur ;\n"
     "• « Reçus à vérifier » : les reçus en attente, avec la photo et les boutons Valider / Rejeter ;\n"
+    "• « Pleins du jour » : les pleins reçus aujourd'hui (le récapitulatif de la veille arrive chaque matin) ;\n"
     "• « Déclarer un accident » : à la place d'un chauffeur qui ne peut pas le faire (blessé, téléphone "
     "cassé) ; vous répondez aux questions et envoyez les photos.\n"
     "Les alertes qui demandent une décision arrivent avec leurs boutons.\n\n"
     "Vous pouvez aussi poser vos questions sur la flotte en écrivant simplement, par exemple : "
     "« où est le DOKKER ? », « combien de carburant ce mois-ci ? », « quels documents expirent bientôt ? »."
 )
-REFERENT_MENU = [["💰 Donner une avance", "📊 Soldes des avances"], ["🧾 Reçus à vérifier", "🚨 Déclarer un accident"],
-                 ["❓ Aide"]]
+REFERENT_MENU = [["💰 Donner une avance", "📊 Soldes des avances"], ["🧾 Reçus à vérifier", "⛽ Pleins du jour"],
+                 ["🚨 Déclarer un accident", "❓ Aide"]]
 DRIVER_MENU = [["🔑 Je prends le véhicule", "🔑 Je remets le véhicule"], ["📅 Mes échéances", "💰 Mon solde"],
                ["❓ Aide"]]
 MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "recus a verifier": "a_verifier",
+                "pleins du jour": "pleins",
                 "declarer un accident": "accident",
                 "aide": "aide", "mes echeances": "echeances", "mon solde": "solde",
                 "je prends le vehicule": "prise", "je remets le vehicule": "remise"}
@@ -574,6 +577,11 @@ class Agent:
                 return self._all_balances(tenant, msg.chat_id)
             if choice == "a_verifier":
                 return self._pending_receipts(tenant, msg.chat_id)
+            if choice == "pleins":
+                day = msg.sent_at.astimezone(tenant.tz).date()
+                return self.reply(tenant, msg.chat_id, recap_pleins.text(self.store, tenant.id, day, "Pleins du jour",
+                                                                  str(tenant.tz))
+                                  or "Aucun plein reçu aujourd'hui.", menu=REFERENT_MENU)
             if choice == "aide" and driver is None:
                 return self.reply(tenant, msg.chat_id, REFERENT_HELP, menu=REFERENT_MENU)
             if command in ("/avance", "/solde", "/valider", "/rejeter", "/referent"):

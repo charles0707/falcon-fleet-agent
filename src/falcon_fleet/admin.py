@@ -197,6 +197,7 @@ CLIENT = """{% extends "base" %}{% block title %}{{ t.name }}{% endblock %}{% bl
 <fieldset class="options"><legend>Options anti-fraude carburant (selon la demande du client)</legend>
 <label class="check"><input type="checkbox" name="opt_gauge_photos" value="1" {{ 'checked' if opt_gauge_photos }}> Reçu de carburant compté seulement avec la photo de la jauge avant et après le plein</label>
 <label class="check"><input type="checkbox" name="opt_monthly_review" value="1" {{ 'checked' if opt_monthly_review }}> Bilan mensuel de la consommation : chaque véhicule comparé à sa référence et aux véhicules du même modèle</label>
+<label class="check"><input type="checkbox" name="opt_fuel_recap" value="1" {{ 'checked' if opt_fuel_recap }}> Récapitulatif des pleins de la veille envoyé chaque matin aux référents</label>
 <label>Écart toléré avec le même modèle (%)<input name="model_gap" inputmode="decimal" value="{{ model_gap }}"></label></fieldset>
 <p class="note">Quota : nombre de photos que l'Agent Bot lit chaque mois pour ce client (≈ 16 par véhicule). Au-delà, le bot continue ; le client et ses référents sont prévenus à 80 % puis à 100 %, et le dépassement apparaît dans Consommation Agent Bot.</p>
 <p class="note">Le plus simple : chaque utilisateur de l'espace client crée son lien d'alertes dans Gestion > Équipe (aucun identifiant à recopier). Sinon, un référent obtient son identifiant en écrivant « bonjour » au bot.</p><button class="btn primary">Enregistrer</button></form></section>
@@ -539,6 +540,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
                     fuel_gap=_fmt(round(rules.fuel_gap_ratio * 100, 1)),
                     model_gap=_fmt(round(rules.model_gap_ratio * 100, 1)),
                     opt_gauge_photos=rules.fuel_gauge_photos_required, opt_monthly_review=rules.monthly_consumption_review,
+                    opt_fuel_recap=rules.daily_fuel_recap,
                     price_tol=_fmt(round(rules.fuel_price_tolerance_ratio * 100, 1)),
                     advance_days=rules.advance_justify_days, controls=CONTROLS,
                     ai_quota=t.settings.get("ai_quota_readings"),
@@ -556,6 +558,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
                       document_alert_days: str = Form(""), fuel_gap: str = Form(""),
                       price_tolerance: str = Form(""), advance_days: str = Form(""), ai_quota: str = Form(""),
                       opt_gauge_photos: str = Form(""), opt_monthly_review: str = Form(""), model_gap: str = Form(""),
+                      opt_fuel_recap: str = Form(""),
                       vehicle_manager: str = Form(""), fuel_networks: str = Form("")):
         s = require(request)
         check_csrf(s, csrf)
@@ -597,6 +600,10 @@ def build_router(deps: AdminDeps) -> APIRouter:
                     rules[key] = True
                 else:
                     rules.pop(key, None)
+            if opt_fuel_recap == "1":   # activé par défaut : seule la désactivation est enregistrée
+                rules.pop("daily_fuel_recap", None)
+            else:
+                rules["daily_fuel_recap"] = False
             for key, raw in (("fuel_gap_ratio", fuel_gap), ("fuel_price_tolerance_ratio", price_tolerance),
                              ("model_gap_ratio", model_gap)):
                 v = _num(raw)

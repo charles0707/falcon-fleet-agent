@@ -53,6 +53,7 @@ class Rules:
     #   des véhicules du même modèle (écart au-delà de fuel_gap_ratio, resp. model_gap_ratio).
     fuel_gauge_photos_required: bool = False
     monthly_consumption_review: bool = False
+    daily_fuel_recap: bool = True           # récapitulatif des pleins de la veille aux référents, le matin
     model_gap_ratio: float = 0.20
     # Montants proposés en boutons quand le référent donne une avance depuis Telegram (FCFA).
     advance_amounts_fcfa: tuple[int, ...] = (10_000, 20_000, 30_000, 50_000)

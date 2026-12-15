@@ -95,6 +95,11 @@ def _tour(store: Store, senders: dict[str, Sender], tenant: Tenant, today: date,
         erreurs.record("tournée du jour", err)
         log.exception("Relances des avances en échec pour le client %s", tenant.slug)
     try:
+        report += _fuel_recap(store, sender, tenant, today)
+    except Exception as err:
+        erreurs.record("tournée du jour", err)
+        log.exception("Récapitulatif des pleins en échec pour le client %s", tenant.slug)
+    try:
         report += _monthly_consumption(store, sender, tenant, today)
     except Exception as err:
         erreurs.record("tournée du jour", err)
@@ -316,6 +321,26 @@ def _consumption_review(store: Store, sender: Sender, tenant: Tenant, today: dat
 
 MONTH_NAMES = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
                "octobre", "novembre", "décembre"]
+
+
+def _fuel_recap(store: Store, sender: Sender, tenant: Tenant, today: date) -> list[SentAlert]:
+    """Pleins de la veille, envoyés une fois aux référents (rien s'il n'y en a pas eu)."""
+    import uuid
+
+    from . import recap_pleins
+
+    if not tenant.rules.daily_fuel_recap or not tenant.referent_chat_ids:
+        return []
+    day = today - timedelta(days=1)
+    ref = uuid.uuid5(uuid.NAMESPACE_URL, f"falcon-fleet/recap-pleins/{tenant.id}")
+    stage = f"pleins:{day:%Y-%m-%d}"
+    if stage in store.alerts_sent(tenant.id, "carburant", ref):
+        return []
+    text = recap_pleins.text(store, tenant.id, day, "Pleins d'hier", str(tenant.tz))
+    for chat_id in tenant.referent_chat_ids if text else []:
+        _send(store, sender, tenant, chat_id, text)
+    store.mark_alert_sent(tenant.id, "carburant", ref, stage)
+    return [SentAlert(tenant.slug, "carburant", "pleins de la veille", stage, len(tenant.referent_chat_ids))] if text else []
 
 
 def _monthly_consumption(store: Store, sender: Sender, tenant: Tenant, today: date) -> list[SentAlert]:
