@@ -691,9 +691,10 @@ class Agent:
         file_id = msg.photo_file_id or msg.document_file_id
         content, path = self.messenger.download_file(file_id)
         media_type = media_type_for(path, msg.document_mime)
-        # L'agent lit la photo d'origine ; seule une version allégée est rangée.
+        # L'agent lit la photo d'origine ; seule une version allégée est rangée, et seulement quand elle sert
+        # après la lecture (reçu, document, sinistre, photo illisible). La photo du tableau de bord n'est pas
+        # gardée : kilométrage, carburant et voyants lus suffisent, et le stockage de la base est limité.
         stored, media_type_out = compress_image(content, media_type)
-        key = self.files.save(tenant.slug, stored, media_type_out)
         vehicle = self._current_vehicle(tenant, driver)
         custody = self._custody_state(tenant, driver, msg)
         if custody and custody.get("garde") == "remise":
@@ -711,6 +712,7 @@ class Agent:
             if not (custody and vehicle) and not isinstance(err, (ExtractionRefused, ValueError, KeyError)):
                 raise   # service momentanément indisponible : le chauffeur est invité à renvoyer la photo
             self._record_usage(tenant, getattr(err, "usage", None), ok=False)
+            key = self._store(tenant, stored, media_type_out)
             log.warning("Lecture de photo impossible (%s, pièce %s) : %s", tenant.slug, key, _error_text(err))
             self._audit_quiet(tenant, "agent", "lecture_echec", "file", None, {"key": key, "err": _error_text(err)})
             if custody and vehicle:
@@ -722,6 +724,7 @@ class Agent:
             return
 
         self._record_usage(tenant, ex.usage, ok=True, kind=ex.kind)
+        key = None if ex.kind == "tableau_de_bord" else self._store(tenant, stored, media_type_out)
         self.store.audit(tenant.id, "agent", "lecture", "file", None,
                          {"key": key, "kind": ex.kind, "confidence": ex.confidence})
         log.info("Photo lue (%s) : %s %s, confiance %.2f, manquants %s", tenant.slug, ex.kind,
@@ -754,7 +757,7 @@ class Agent:
         if ex.kind == "document_vehicule":
             return self._vehicle_document(tenant, driver, vehicle, msg, ex, key, sure)
         claim = self._claim_for_photo(tenant, driver)
-        if claim:
+        if claim and key:
             kind = "constat" if "constat" in f"{ex.summary or ''} {msg.text or ''}".lower() else "photo_sinistre"
             self.store.add_claim_piece(tenant.id, claim["id"], claim["vehicle_id"], kind=kind,
                                        title=sinistres.PIECE_KINDS[kind], file_key=key, media_type=media_type_out,
@@ -766,6 +769,16 @@ class Agent:
             return
         self.reply(tenant, msg.chat_id, "Photo bien reçue, je la transmets au référent.", driver)
         self.notify_referents(tenant, f"Photo de {driver.full_name} : {ex.summary} (pièce {key}).")
+
+    def _store(self, tenant: Tenant, content: bytes, media_type: str) -> str | None:
+        """Range une pièce ; None si le stockage échoue (base pleine, par exemple) : la lecture et
+        l'enregistrement des informations continuent sans la photo."""
+        try:
+            return self.files.save(tenant.slug, content, media_type)
+        except Exception as err:
+            log.exception("Pièce non rangée (%s)", tenant.slug)
+            self._audit_quiet(tenant, "agent", "stockage_echec", "file", None, {"erreur": _error_text(err)})
+            return None
 
     def _question(self, tenant: Tenant, chat_id: int, question: str) -> None:
         """Question de la direction : réponse calculée sur les données du client, lecture seule."""

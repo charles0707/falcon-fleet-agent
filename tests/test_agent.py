@@ -200,7 +200,7 @@ def test_releve_du_niveau_de_carburant_et_de_la_date(world):
     reply = tg.texts(DRIVER_CHAT)[0]
     assert "carburant 25 % (environ 12 L sur 50 L)" in reply and re.search(r"Relevé du \d\d/\d\d/\d{4} à \d\d:\d\d", reply)
     [r] = store.readings
-    assert r["fuel_level_pct"] == 25 and r["vehicle_id"] == vehicle.id and r["file_key"] and r["recorded"]
+    assert r["fuel_level_pct"] == 25 and r["vehicle_id"] == vehicle.id and r["file_key"] is None and r["recorded"]
 
 
 def test_niveau_de_carburant_lu_dans_la_reponse_du_modele():

@@ -260,3 +260,27 @@ def test_remise_aboutit_quand_un_controle_du_releve_echoue(world, monkeypatch):
     assert k["returned_to"] == "gestionnaire" and k["returned_at"] is not None
     assert "n'est plus sous votre garde" in tg.texts(DRIVER_CHAT)[-1]
     assert any(a["action"] == "releve_echec" for a in store.audit_log)
+
+
+def test_photo_du_tableau_de_bord_lue_sans_etre_rangee(world):
+    """Demande de CHARLES (15/12) : la photo du tableau de bord sert à la lecture, elle n'est pas stockée."""
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+    saved = []
+    agent.files.save = lambda *a: saved.append(a) or "falcon/piece.jpg"
+    agent.handle(tenant, photo(1))
+    assert saved == [] and store.readings[-1]["file_key"] is None and store.readings[-1]["recorded"]
+
+
+def test_releve_enregistre_quand_le_stockage_est_plein(world):
+    """Base pleine : une pièce qui ne peut pas être rangée ne fait plus échouer le message."""
+    store, tenant, vehicle, driver, other, agent, tg = setup(world)
+
+    def plein(*a):
+        raise RuntimeError("could not extend file because project size limit (512 MB) has been exceeded")
+
+    agent.files.save = plein
+    from test_agent import FakeReader
+    agent.reader = FakeReader(plate_seen="4868 LL 01")   # reçu de carburant : pièce à ranger
+    agent.handle(tenant, photo(1))
+    assert not any("problème technique" in t for t in tg.texts(DRIVER_CHAT))
+    assert any(a["action"] == "stockage_echec" for a in store.audit_log)
