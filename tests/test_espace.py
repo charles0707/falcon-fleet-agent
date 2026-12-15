@@ -186,6 +186,7 @@ def test_connexion_et_tableau_de_bord(espace):
     assert "/valider" not in html and "/valider" not in alertes
     dep = client.get("/espace/espace-a/depenses").text
     assert "Total compté" in dep and "À vérifier" in dep
+    assert dep.rindex("30\u202f000 F") < dep.index("35\u202f000 F")   # le reçu le plus récent en haut
     a_verifier = client.get("/espace/espace-a/depenses?filtre=a_verifier").text
     assert 'warning on" href="/espace/espace-a/depenses?mois=' in a_verifier   # filtre actif mis en avant
     assert "1 pièce · à vérifier" in a_verifier and "Capacité du réservoir" in a_verifier

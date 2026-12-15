@@ -674,6 +674,7 @@ def build_router(deps: EspaceDeps) -> APIRouter:
             shown = [e for e in rows if EXPENSE_GROUP.get(e["category"], "autres") == filtre and e["status"] != "rejete"]
         else:
             shown = rows
+        shown = shown[::-1]   # les plus récents en haut (la requête est chronologique, l'export CSV aussi)
         groups = {"carburant": 0.0, "entretien": 0.0, "autres": 0.0}
         for e in counted:
             groups[EXPENSE_GROUP.get(e["category"], "autres")] += e["amount"] or 0
