@@ -135,3 +135,22 @@ def test_une_lecture_refusee_est_comptee_quand_meme():
     with pytest.raises(ExtractionRefused) as err:
         Extractor(client=_with_usage(FakeAnthropic(None, stop_reason="max_tokens"), o=16000)).extract(b"x", "image/jpeg")
     assert err.value.usage.output_tokens == 16000
+
+
+def test_schemas_de_lecture_acceptes_par_l_api():
+    """15/12 : l'API refusait toute lecture de photo (« 17 parameters with type arrays or anyOf », limite 16)
+    depuis l'ajout des champs station du reçu. Chaque schéma de sortie reste sous la limite."""
+    from falcon_fleet.extraction import MAX_UNION_FIELDS, SCHEMA, ZOOM_SCHEMA, union_fields
+    assert union_fields(SCHEMA) <= MAX_UNION_FIELDS - 3   # marge pour de futurs champs
+    assert union_fields(ZOOM_SCHEMA) <= MAX_UNION_FIELDS
+    assert set(SCHEMA["required"]) == set(SCHEMA["properties"])
+
+
+def test_textes_vides_lus_comme_absents():
+    from falcon_fleet.extraction import Extraction
+    ex = Extraction.from_json({"kind": "recu_carburant", "confidence": 0.9, "summary": "", "vendor": " ",
+                               "receipt_number": "", "plate_seen": "", "doc_number": "", "station_brand": "",
+                               "station_place": "", "warning_lights": [], "unreadable_fields": []})
+    assert (ex.vendor, ex.receipt_number, ex.plate_seen, ex.doc_number, ex.station_brand) == (None,) * 5
+    assert Extraction.from_json({"kind": "recu_carburant", "confidence": 0.9, "summary": "",
+                                 "plate_seen": "2196 HU 01"}).plate_seen == "2196 HU 01"

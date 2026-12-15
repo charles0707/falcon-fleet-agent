@@ -39,6 +39,21 @@ def _nullable(schema: dict) -> dict:
     return {"anyOf": [schema, {"type": "null"}]}
 
 
+def _text(description: str = "") -> dict:
+    """Texte libre : chaîne vide quand l'information est absente. L'API refuse un schéma de sortie qui a plus
+    de 16 champs « nullables » (anyOf) : les textes simples n'en sont donc pas."""
+    return {"type": "string", "description": (description + " ; " if description else "") + "vide si absent ou illisible"}
+
+
+def union_fields(schema: dict) -> int:
+    """Champs à type union (anyOf ou liste de types) d'un schéma : 16 au plus pour l'API."""
+    return sum(1 for p in schema.get("properties", {}).values()
+               if "anyOf" in p or isinstance(p.get("type"), list))
+
+
+MAX_UNION_FIELDS = 16
+
+
 SCHEMA = {
     "type": "object",
     "properties": {
@@ -49,18 +64,16 @@ SCHEMA = {
         "odometer_km": _nullable({"type": "number"}),
         "fuel_level_pct": _nullable({"type": "number", "description": "Niveau de la jauge à carburant, 0 à 100"}),
         "display_time": _nullable({"type": "string", "description": "Heure affichée par le tableau de bord, HH:MM"}),
-        "vendor": _nullable({"type": "string"}),
-        "station_brand": _nullable({"type": "string", "description": "Reçu de carburant : réseau ou marque de la "
-                                                                     "station (TotalEnergies, Petroci, Shell…)"}),
-        "station_place": _nullable({"type": "string", "description": "Reçu de carburant : lieu de la station "
-                                                                     "(quartier, route, ville) tel qu'écrit"}),
+        "vendor": _text("Commerçant ou garage"),
+        "station_brand": _text("Reçu de carburant : réseau ou marque de la station (TotalEnergies, Petroci, Shell…)"),
+        "station_place": _text("Reçu de carburant : lieu de la station (quartier, route, ville) tel qu'écrit"),
         "time": _nullable({"type": "string", "description": "Heure imprimée sur le reçu, HH:MM"}),
-        "receipt_number": _nullable({"type": "string", "description": "Numéro du ticket ou de la facture"}),
-        "plate_seen": _nullable({"type": "string"}),
+        "receipt_number": _text("Numéro du ticket ou de la facture"),
+        "plate_seen": _text("Immatriculation lue sur la pièce"),
         "warning_lights": {"type": "array", "items": {"type": "string"}},
         "engine_running": _nullable({"type": "boolean", "description": "Tableau de bord : le moteur tourne-t-il ?"}),
         "doc_type": _nullable({"type": "string", "enum": DOC_TYPES}),
-        "doc_number": _nullable({"type": "string"}),
+        "doc_number": _text("Numéro du document"),
         "expires_on": _nullable({"type": "string", "description": "AAAA-MM-JJ"}),
         "display_box": _nullable({
             "type": "object",
@@ -102,7 +115,7 @@ Règles :
 - Ne devine jamais un chiffre illisible : mets le champ à null et cite-le dans unreadable_fields.
 - confidence reflète ta certitude sur les champs que tu as remplis ; baisse-la si la photo est
   floue, coupée, ou si un montant ne correspond pas au produit litres x prix unitaire.
-- Pour un reçu, relève l'heure et le numéro du ticket s'ils sont imprimés (sinon null).
+- Pour un reçu, relève l'heure et le numéro du ticket s'ils sont imprimés (sinon : heure null, numéro vide).
 - Pour un reçu de carburant, relève dans station_brand le réseau de la station tel qu'il s'écrit
   (logo ou en-tête : TotalEnergies, Petroci, Shell, Oryx, Afriq'Oil…) et dans station_place son lieu
   (quartier, route, ville : « Biafra-Piste », « Yopougon Siporex »). Le nom complet reste dans vendor.
@@ -223,16 +236,16 @@ class Extraction:
             odometer_km=data.get("odometer_km"),
             fuel_level_pct=_pct(data.get("fuel_level_pct")),
             display_time=as_time(data.get("display_time")),
-            vendor=data.get("vendor"),
+            vendor=_clean(data.get("vendor")),
             station_brand=(data.get("station_brand") or "").strip()[:80] or None,
             station_place=(data.get("station_place") or "").strip()[:120] or None,
             receipt_time=as_time(data.get("time")),
-            receipt_number=data.get("receipt_number"),
-            plate_seen=data.get("plate_seen"),
+            receipt_number=_clean(data.get("receipt_number")),
+            plate_seen=_clean(data.get("plate_seen")),
             warning_lights=list(data.get("warning_lights") or []),
             engine_running=data.get("engine_running") if isinstance(data.get("engine_running"), bool) else None,
             doc_type=data.get("doc_type") if data.get("doc_type") in DOC_TYPES else None,
-            doc_number=data.get("doc_number"),
+            doc_number=_clean(data.get("doc_number")),
             expires_on=as_date(data.get("expires_on")),
             unreadable_fields=list(data.get("unreadable_fields") or []),
             display_box=_box(data.get("display_box")),
@@ -386,6 +399,12 @@ def zoom_on(image: bytes, box: tuple[float, float, float, float]) -> bytes | Non
             return out.getvalue()
     except Exception:
         return None
+
+
+def _clean(value) -> str | None:
+    """Texte lu : None quand le modèle a laissé le champ vide."""
+    text = (value or "").strip() if isinstance(value, str) else value
+    return text or None
 
 
 def _level(bars_lit, bars_total, pct) -> float | None:
