@@ -323,15 +323,15 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
 {% elif view == 'avances' %}
 {% set late = o.advances|selectattr('late')|list|length %}
 {{ stats([("Avancé", fcfa(o.advances|sum(attribute='advanced')), o.advances|length ~ " chauffeur" ~ ('s' if o.advances|length > 1 else '') ~ " avec une avance ouverte", ""),
-          ("Justifié par les reçus", fcfa(o.advances|sum(attribute='justified')), "reçus de carburant comptés", ""),
-          ("Reste à justifier", fcfa(o.advances|sum(attribute='remaining')), "à couvrir par des reçus", "warning" if o.advances|sum(attribute='remaining') else "good"),
+          ("Justifié", fcfa(o.advances|sum(attribute='justified')), "reçus de carburant et monnaie rendue", ""),
+          ("Reste à justifier", fcfa(o.advances|sum(attribute='remaining')), "à couvrir par des reçus ou de la monnaie rendue", "warning" if o.advances|sum(attribute='remaining') else "good"),
           ("En retard", late, "avance non justifiée dans le délai", "critical" if late else "good")]) }}
 <section class="panel" id="avances"><div class="panel-head"><h2>Avances carburant</h2><span>rapprochement avec les reçus</span></div>
 {% if o.advances %}<div class="tablewrap"><table><thead><tr><th>Chauffeur</th><th class="num">Avancé</th><th class="num">Justifié</th><th class="num">Reste</th><th>Plus ancienne ouverte</th></tr></thead><tbody>
 {% for a in o.advances %}<tr><td>{{ a.driver }}</td><td class="num">{{ fcfa(a.advanced) }}</td><td class="num">{{ fcfa(a.justified) }}</td><td class="num"><b>{{ fcfa(a.remaining) }}</b></td>
 <td>{{ a.oldest }}{% if a.late %} <span class="chip warning">en retard</span>{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 {% else %}<p class="empty">Aucune avance en cours.</p>{% endif %}
-<p class="note">Les reçus de carburant enregistrés ou validés justifient les avances, la plus ancienne d'abord.</p></section>
+<p class="note">Les reçus de carburant enregistrés ou validés, et la monnaie rendue confirmée par un référent, justifient les avances, la plus ancienne d'abord.</p></section>
 {% elif view == 'rapport' %}
 <section class="panel" id="rapport"><div class="panel-head"><h2>Rapport des coûts · {{ o.month.label }}</h2><span><a href="{{ base }}/depenses.csv?mois={{ mois }}">Télécharger le détail (Excel, CSV)</a></span></div>
 <div class="report">{% for r in o.report %}<div><small>{{ r[0] }}</small><b>{{ r[1] }}</b><small>{{ r[2] }}</small></div>{% endfor %}</div></section>
