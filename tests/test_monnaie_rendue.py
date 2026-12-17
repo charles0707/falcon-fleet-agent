@@ -90,3 +90,14 @@ def test_monnaie_rendue_en_base(pg):
     assert not store.decide_advance_return(tid, rid, "contestee", 901)
     assert store.justified_fuel_fcfa(tid, did, date(2026, 12, 1)) == 8000
     assert store.advance_return(tid, rid)["amount_fcfa"] == 8000
+
+
+def test_retour_refuse_s_il_depasse_le_reste_au_moment_de_confirmer(world):
+    store, tenant, driver, agent, tg = _setup(world)
+    agent.handle_callback(tenant, press("rd:m:8000", chat=DRIVER_CHAT))
+    store.add_expense(tenant.id, Expense(category="carburant", vehicle_id=None, driver_id=driver.id,
+                                         spent_on=TODAY, amount_fcfa=5_000, liters=6))   # reçu compté entre-temps
+    yes = [code for _, code in _buttons(tg, REFERENT)][-2]
+    agent.handle_callback(tenant, press(yes))
+    assert "dépasse ce qui reste à justifier (3 000 FCFA)" in tg.texts(REFERENT)[-1]
+    assert agent._balance(tenant, driver.id).remaining == 3_000

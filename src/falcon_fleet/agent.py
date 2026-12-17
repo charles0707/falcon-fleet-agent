@@ -1359,7 +1359,7 @@ class Agent:
         b = self._balance(tenant, driver.id)
         if b is None:
             return self.reply(tenant, chat_id, "Aucune avance carburant n'est enregistrée à votre nom.", driver)
-        since = min(a.given_on for a in self.store.advances(tenant.id, driver.id))
+        since = self._advance_since(tenant, driver.id)
         returned = self.store.returned_fcfa(tenant.id, driver.id, since)
         pending = self.store.returned_fcfa(tenant.id, driver.id, since, "en_attente")
         receipts = min(b.justified, b.advanced) - min(returned, b.advanced)
@@ -1377,12 +1377,17 @@ class Agent:
 
     # -- monnaie rendue au référent ---------------------------------------------------------------------
 
+    def _advance_since(self, tenant, driver_id):
+        """Début du rapprochement : la plus ancienne avance comptée (même règle que _balance)."""
+        return min(a.given_on for a in self.store.advances(tenant.id, driver_id)
+                   if a.status in ("en_attente", "confirmee"))
+
     def _returnable(self, tenant, driver) -> int:
         """Ce que le chauffeur peut encore déclarer rendre : reste à justifier, moins les retours en attente."""
         b = self._balance(tenant, driver.id)
         if b is None:
             return 0
-        since = min(a.given_on for a in self.store.advances(tenant.id, driver.id))
+        since = self._advance_since(tenant, driver.id)
         return int(max(b.remaining - self.store.returned_fcfa(tenant.id, driver.id, since, "en_attente"), 0))
 
     def _return_step(self, tenant, driver, chat_id, verb: str, ref: str) -> str | None:
@@ -1412,11 +1417,12 @@ class Agent:
                                       datetime.now(timezone.utc) - timedelta(minutes=ADVANCE_STATE_MINUTES))
         if not state or state.get("etape") != "monnaie_montant":
             return False
-        self.store.set_chat_state(tenant.id, msg.chat_id, None)
         m = re.fullmatch(r"(\d[\d .\u202f\u00a0]*)\s*(?:f|fcfa|francs?)?", text.strip(), flags=re.IGNORECASE)
         if not m:
+            self.store.set_chat_state(tenant.id, msg.chat_id, None)
             return False   # autre message : la déclaration est abandonnée
         left = self._returnable(tenant, driver)
+        self.store.set_chat_state(tenant.id, msg.chat_id, None)   # après les lectures : un échec laisse l'étape ouverte
         reply = self._declare_return(tenant, driver, msg.chat_id, int(re.sub(r"\D", "", m[1])), left)
         if reply:
             self.reply(tenant, msg.chat_id, reply, driver)
@@ -1443,6 +1449,17 @@ class Agent:
         return_id = uuid.UUID(hex=ref)
         row = self.store.advance_return(tenant.id, return_id)
         yes = verb == "o"
+        if row and row["status"] == "en_attente":
+            own = next((d for d in self.store.list_drivers(tenant.id, with_inactive=True)
+                        if d.id == row["driver_id"]), None)
+            if own and own.telegram_chat_id == chat_id:
+                return "Vous ne pouvez pas confirmer votre propre monnaie : un autre référent doit le faire."
+            b = self._balance(tenant, row["driver_id"]) if yes else None
+            if yes and (b is None or row["amount_fcfa"] > b.remaining):
+                # Des reçus comptés depuis la déclaration ont réduit le reste : le retour dépasserait l'avance.
+                left = fcfa(b.remaining) if b else fcfa(0)
+                return (f"Ce retour de {fcfa(row['amount_fcfa'])} dépasse ce qui reste à justifier ({left}) : "
+                        "non enregistré. Le chauffeur peut déclarer à nouveau le bon montant.")
         if row is None or not self.store.decide_advance_return(tenant.id, return_id,
                                                                "confirmee" if yes else "contestee", chat_id):
             return "Ce retour de monnaie a déjà été traité."
