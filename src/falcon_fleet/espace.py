@@ -323,7 +323,7 @@ HOME = """{% extends "base" %}{% from "period" import bar, stats %}{% block crum
 {% elif view == 'avances' %}
 {% set late = o.advances|selectattr('late')|list|length %}
 {{ stats([("Avancé", fcfa(o.advances|sum(attribute='advanced')), o.advances|length ~ " chauffeur" ~ ('s' if o.advances|length > 1 else '') ~ " avec une avance ouverte", ""),
-          ("Justifié par les reçus", fcfa(o.advances|sum(attribute='justified')), "reçus de carburant comptés", ""),
+          ("Justifié", fcfa(o.advances|sum(attribute='justified')), "reçus de carburant et monnaie rendue", ""),
           ("Reste à justifier", fcfa(o.advances|sum(attribute='remaining')), "à couvrir par des reçus", "warning" if o.advances|sum(attribute='remaining') else "good"),
           ("En retard", late, "avance non justifiée dans le délai", "critical" if late else "good")]) }}
 <section class="panel" id="avances"><div class="panel-head"><h2>Avances carburant</h2><span>rapprochement avec les reçus</span></div>

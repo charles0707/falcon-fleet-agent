@@ -79,6 +79,10 @@ class Store(Protocol):
     def advances(self, tenant_id: UUID, driver_id: UUID | None = None) -> list[Advance]: ...
     def set_advance_status(self, tenant_id: UUID, advance_id: UUID, status: str) -> None: ...
     def justified_fuel_fcfa(self, tenant_id: UUID, driver_id: UUID, since: date) -> float: ...
+    def add_advance_return(self, tenant_id: UUID, driver_id: UUID, amount_fcfa: float, returned_on: date) -> UUID: ...
+    def advance_return(self, tenant_id: UUID, return_id: UUID) -> dict | None: ...
+    def decide_advance_return(self, tenant_id: UUID, return_id: UUID, status: str, by: int) -> bool: ...
+    def returned_fcfa(self, tenant_id: UUID, driver_id: UUID, since: date, status: str = "confirmee") -> float: ...
     def declared_fuel_liters(self, tenant_id: UUID, vehicle_id: UUID, start: date, end: date) -> float: ...
     def get_secret(self, tenant_id: UUID, kind: str) -> str | None: ...
     def link_contact(self, tenant_id: UUID, code: str, chat_id: int) -> dict | None: ...
@@ -931,12 +935,38 @@ class PostgresStore:
                          WHERE id = %s""", (status, status, advance_id))
 
     def justified_fuel_fcfa(self, tenant_id, driver_id, since):
+        """Avances justifiées : reçus de carburant comptés, plus la monnaie rendue confirmée par le référent."""
         with self._tx(tenant_id) as c:
-            return float(c.execute(
+            receipts = float(c.execute(
                 """SELECT coalesce(sum(amount_fcfa), 0) AS s FROM expenses
                    WHERE driver_id = %s AND category = 'carburant' AND status = ANY(%s)
                    AND coalesce(spent_on, created_at::date) >= %s""",
                 (driver_id, list(COUNTED_EXPENSES), since)).fetchone()["s"])
+        return receipts + self.returned_fcfa(tenant_id, driver_id, since)
+
+    def add_advance_return(self, tenant_id, driver_id, amount_fcfa, returned_on):
+        with self._tx(tenant_id) as c:
+            return c.execute("""INSERT INTO advance_returns (tenant_id, driver_id, amount_fcfa, returned_on)
+                                VALUES (%s,%s,%s,%s) RETURNING id""",
+                             (tenant_id, driver_id, amount_fcfa, returned_on)).fetchone()["id"]
+
+    def advance_return(self, tenant_id, return_id):
+        with self._tx(tenant_id) as c:
+            row = c.execute("SELECT * FROM advance_returns WHERE id = %s", (return_id,)).fetchone()
+        return {**row, "amount_fcfa": float(row["amount_fcfa"])} if row else None
+
+    def decide_advance_return(self, tenant_id, return_id, status, by):
+        """Le référent confirme (ou conteste) la monnaie rendue ; une seule décision par retour."""
+        with self._tx(tenant_id) as c:
+            return c.execute("""UPDATE advance_returns SET status = %s, decided_by = %s, decided_at = now()
+                                WHERE id = %s AND status = 'en_attente' RETURNING id""",
+                             (status, by, return_id)).fetchone() is not None
+
+    def returned_fcfa(self, tenant_id, driver_id, since, status="confirmee"):
+        with self._tx(tenant_id) as c:
+            return float(c.execute("""SELECT coalesce(sum(amount_fcfa), 0) AS s FROM advance_returns
+                                      WHERE driver_id = %s AND status = %s AND returned_on >= %s""",
+                                   (driver_id, status, since)).fetchone()["s"])
 
     def get_secret(self, tenant_id, kind):
         """Jeton chiffré saisi dans l'espace admin (déchiffré par l'appelant, voir runtime.py)."""
@@ -1396,7 +1426,31 @@ class MemoryStore:
     def justified_fuel_fcfa(self, tenant_id, driver_id, since):
         return float(sum(e.amount_fcfa or 0 for _, e in self._expenses(tenant_id)
                          if e.driver_id == driver_id and e.category == "carburant"
-                         and e.status in COUNTED_EXPENSES and (e.spent_on or date.today()) >= since))
+                         and e.status in COUNTED_EXPENSES and (e.spent_on or date.today()) >= since)) \
+            + self.returned_fcfa(tenant_id, driver_id, since)
+
+    def add_advance_return(self, tenant_id, driver_id, amount_fcfa, returned_on):
+        rid = uuid.uuid4()
+        self.__dict__.setdefault("advance_returns", []).append(
+            {"id": rid, "tenant_id": tenant_id, "driver_id": driver_id, "amount_fcfa": float(amount_fcfa),
+             "returned_on": returned_on, "status": "en_attente", "decided_by": None})
+        return rid
+
+    def advance_return(self, tenant_id, return_id):
+        return next((r for r in self.__dict__.get("advance_returns", [])
+                     if r["tenant_id"] == tenant_id and r["id"] == return_id), None)
+
+    def decide_advance_return(self, tenant_id, return_id, status, by):
+        r = self.advance_return(tenant_id, return_id)
+        if r is None or r["status"] != "en_attente":
+            return False
+        r.update(status=status, decided_by=by)
+        return True
+
+    def returned_fcfa(self, tenant_id, driver_id, since, status="confirmee"):
+        return float(sum(r["amount_fcfa"] for r in self.__dict__.get("advance_returns", [])
+                         if r["tenant_id"] == tenant_id and r["driver_id"] == driver_id
+                         and r["status"] == status and r["returned_on"] >= since))
 
     def declared_fuel_liters(self, tenant_id, vehicle_id, start, end):
         return float(sum(e.liters or 0 for _, e in self._expenses(tenant_id)
