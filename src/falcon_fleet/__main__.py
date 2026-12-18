@@ -59,8 +59,15 @@ def _assistant():
 
 
 def _agent(runtime: Runtime, tenant, extractor: Extractor) -> Agent:
+    try:
+        telemetry = runtime.telemetry(tenant)
+    except Exception:
+        # Base indisponible avant toute lecture du jeton Wialon : l'agent part sans Wialon, pour pouvoir
+        # au moins prévenir le chauffeur.
+        logging.exception("Jeton Wialon illisible pour %s", tenant.slug)
+        telemetry = None
     return Agent(store=runtime.store, messenger=runtime.telegram(tenant), reader=extractor, files=_files(),
-                 telemetry=runtime.telemetry(tenant), assistant=_assistant())
+                 telemetry=telemetry, assistant=_assistant())
 
 
 def _notify(runtime: Runtime, tenant, chat_id: int, text: str) -> None:

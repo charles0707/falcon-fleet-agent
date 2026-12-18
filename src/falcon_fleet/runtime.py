@@ -26,6 +26,7 @@ class Runtime:
     def __init__(self, store, vault: Vault | None):
         self.store = store
         self.vault = vault
+        self._last_known: dict[tuple, str | None] = {}
 
     def secret(self, tenant: Tenant, kind: str) -> str | None:
         value = ENV[kind](tenant.slug)
@@ -33,8 +34,18 @@ class Runtime:
             return value
         if self.vault is None:
             return None
-        cipher = self.store.get_secret(tenant.id, kind)
-        return self.vault.decrypt(cipher) if cipher else None
+        key = (tenant.id, kind)
+        try:
+            cipher = self.store.get_secret(tenant.id, kind)
+        except Exception:
+            # Base indisponible : le dernier jeton lu permet encore de prévenir les chauffeurs.
+            if key in self._last_known:
+                log.warning("Base indisponible : jeton %s de %s repris de la mémoire", kind, tenant.slug)
+                return self._last_known[key]
+            raise
+        value = self.vault.decrypt(cipher) if cipher else None
+        self._last_known[key] = value
+        return value
 
     def telegram(self, tenant: Tenant) -> TelegramClient:
         token = self.secret(tenant, "telegram_bot_token")
