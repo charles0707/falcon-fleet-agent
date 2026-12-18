@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
 import time as clock
 import unicodedata
 import uuid
@@ -94,9 +95,10 @@ DRIVER_BUTTONS = ("vq", "aq", "sq", "gr", "km", "vy", "pl", "rd")   # réponses 
 #                         avance, sinistre, remise des clés, kilométrage à confirmer, voyants au contact, plein complet,
 #                         monnaie rendue au référent)
 UNAVAILABLE_TEXT = ("Le service est momentanément indisponible : votre message n'a pas pu être enregistré. "
-                    "Merci de le renvoyer plus tard. Le responsable de la flotte est prévenu.")
+                    "Merci de le renvoyer plus tard.")
 UNAVAILABLE_WARN_S = 1800   # au plus un avertissement par conversation et par demi-heure
-_UNAVAILABLE_WARNED: dict[int, float] = {}
+_UNAVAILABLE_WARNED: dict[tuple, float] = {}
+_UNAVAILABLE_LOCK = threading.Lock()
 CUSTODY_STATE_MINUTES = 30   # après « Je prends / Je remets », la photo du tableau de bord doit suivre
 LIGHTS_QUESTION = ("Démarrez le moteur et desserrez le frein à main : les voyants s'éteignent-ils tous ?")
 FULL_TANK_QUESTION = "Avez-vous fait le plein complet du réservoir ?"
@@ -215,7 +217,17 @@ class Agent:
         agir. Chauffeur : répondre Oui / Non à une question qui lui est posée."""
         answer = getattr(self.messenger, "answer_callback", None)
         kind, _, rest = cb.data.partition(":")
-        driver = self.store.find_driver_by_telegram(tenant.id, cb.user_id) if kind in DRIVER_BUTTONS else None
+        try:
+            driver = self.store.find_driver_by_telegram(tenant.id, cb.user_id) if kind in DRIVER_BUTTONS else None
+        except Exception:
+            # Base indisponible : le bouton reçoit une réponse et le chauffeur est prévenu.
+            self._warn_unavailable(tenant, cb.chat_id)
+            if answer:
+                try:
+                    answer(cb.callback_id, "Service momentanément indisponible. Réessayez plus tard.")
+                except Exception:
+                    log.exception("Réponse au bouton non envoyée")
+            raise
         referent = cb.chat_id in tenant.referent_chat_ids and cb.user_id == cb.chat_id
         if not (referent or (driver and driver.telegram_chat_id == cb.chat_id)):
             if answer:
@@ -554,7 +566,7 @@ class Agent:
         except Exception:
             # Base de données indisponible (quota de l'hébergeur épuisé, stockage plein, coupure) : rien ne
             # peut être enregistré, mais le chauffeur doit le savoir plutôt que de parler à un bot muet.
-            self._warn_unavailable(msg.chat_id)
+            self._warn_unavailable(tenant, msg.chat_id)
             raise
         if first_time is None:
             return  # mise à jour déjà traitée (renvoi Telegram)
@@ -573,15 +585,19 @@ class Agent:
                 pass
             raise
 
-    def _warn_unavailable(self, chat_id: int) -> None:
+    def _warn_unavailable(self, tenant: Tenant, chat_id: int) -> None:
         """Message direct, sans passer par la base, au plus une fois par conversation et par demi-heure."""
-        now = clock.monotonic()
-        if now < _UNAVAILABLE_WARNED.get(chat_id, 0.0):
-            return
-        _UNAVAILABLE_WARNED[chat_id] = now + UNAVAILABLE_WARN_S
+        key = (tenant.id, chat_id)
+        with _UNAVAILABLE_LOCK:
+            now = clock.monotonic()
+            if now < _UNAVAILABLE_WARNED.get(key, 0.0):
+                return
+            _UNAVAILABLE_WARNED[key] = now + UNAVAILABLE_WARN_S
         try:
             self.messenger.send_message(chat_id, UNAVAILABLE_TEXT)
         except Exception:
+            with _UNAVAILABLE_LOCK:
+                _UNAVAILABLE_WARNED.pop(key, None)   # pas remis : le prochain message réessaiera
             log.exception("Avertissement « service indisponible » non envoyé")
 
     def _dispatch(self, tenant: Tenant, msg: IncomingMessage, driver: Driver | None, today: date) -> None:

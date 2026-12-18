@@ -105,10 +105,10 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
         except Exception as err:
             # Base indisponible : le client déjà vu reste reconnu, pour que le bot prévienne l'expéditeur.
             erreurs.record(f"base indisponible ({slug})", err)
-            log.exception("Base indisponible à la réception d'un message Telegram (%s)", slug)
+            log.exception("Base indisponible à la réception d'un message Telegram (%r)", slug)
             tenant = known_tenants.get(slug)
             if tenant is None:
-                raise
+                raise HTTPException(status_code=403)   # même réponse qu'un client inconnu
         expected = secret_for(tenant) if tenant else None
         # Client inconnu et secret faux donnent la même réponse : rien n'est révélé.
         if not expected or not x_telegram_bot_api_secret_token or not hmac.compare_digest(

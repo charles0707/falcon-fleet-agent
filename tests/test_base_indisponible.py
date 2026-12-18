@@ -21,15 +21,46 @@ def _couper(store, *names):
         setattr(store, n, boom)
 
 
-def test_chauffeur_prevenu_une_fois_quand_la_base_ne_repond_plus(world, monkeypatch):
+@pytest.mark.parametrize("coupees", [("find_driver_by_telegram",), ("record_message",)])
+def test_chauffeur_prevenu_une_fois_quand_la_base_ne_repond_plus(world, monkeypatch, coupees):
     store, tenant, *_ = world
     monkeypatch.setattr(agent_mod, "_UNAVAILABLE_WARNED", {})
     agent, tg = make_agent(store)
-    _couper(store, "find_driver_by_telegram", "record_message")
+    _couper(store, *coupees)
     for i in (1, 2):
         with pytest.raises(Coupure):
             agent.handle(tenant, msg(i, text="bonjour"))
     assert tg.texts(DRIVER_CHAT) == [agent_mod.UNAVAILABLE_TEXT]   # une seule fois par demi-heure
+
+
+def test_avertissement_non_remis_retente_au_message_suivant(world, monkeypatch):
+    store, tenant, *_ = world
+    monkeypatch.setattr(agent_mod, "_UNAVAILABLE_WARNED", {})
+    agent, tg = make_agent(store)
+    _couper(store, "record_message")
+    real = tg.send_message
+    tg.send_message = lambda *a: (_ for _ in ()).throw(RuntimeError("Telegram injoignable"))
+    with pytest.raises(Coupure):
+        agent.handle(tenant, msg(1, text="bonjour"))
+    tg.send_message = real
+    with pytest.raises(Coupure):
+        agent.handle(tenant, msg(2, text="bonjour"))
+    assert tg.texts(DRIVER_CHAT) == [agent_mod.UNAVAILABLE_TEXT]
+
+
+def test_bouton_pendant_la_coupure(world, monkeypatch):
+    from falcon_fleet.telegram import IncomingCallback
+    store, tenant, *_ = world
+    monkeypatch.setattr(agent_mod, "_UNAVAILABLE_WARNED", {})
+    agent, tg = make_agent(store)
+    answers = []
+    tg.answer_callback = lambda cid, text: answers.append(text)
+    _couper(store, "find_driver_by_telegram")
+    cb = IncomingCallback(update_id=1, callback_id="c1", chat_id=DRIVER_CHAT, user_id=DRIVER_CHAT,
+                          message_id=None, data="km:o:1")
+    with pytest.raises(Coupure):
+        agent.handle_callback(tenant, cb)
+    assert "indisponible" in answers[0] and tg.texts(DRIVER_CHAT) == [agent_mod.UNAVAILABLE_TEXT]
 
 
 class Vault:
@@ -67,4 +98,4 @@ def test_webhook_accepte_le_message_d_un_client_deja_vu():
     _couper(store, "get_tenant")
     assert c.post("/telegram/falcon/webhook", json=update, headers=h).status_code == 200
     assert handled == ["falcon", "falcon"]
-    assert c.post("/telegram/autre/webhook", json=update, headers=h).status_code == 500
+    assert c.post("/telegram/autre/webhook", json=update, headers=h).status_code == 403
