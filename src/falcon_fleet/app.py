@@ -42,6 +42,7 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
         app.include_router(espace_router(espace))
 
     next_check = [0.0]
+    known_tenants: dict[str, Tenant] = {}
     check_lock = threading.Lock()
 
     @app.middleware("http")
@@ -97,7 +98,17 @@ def create_app(store: Store, agent_for: Callable[[Tenant], Agent],
         background: BackgroundTasks,
         x_telegram_bot_api_secret_token: str | None = Header(default=None),
     ) -> dict:
-        tenant = store.get_tenant(slug)
+        try:
+            tenant = store.get_tenant(slug)
+            if tenant is not None:
+                known_tenants[slug] = tenant
+        except Exception as err:
+            # Base indisponible : le client déjà vu reste reconnu, pour que le bot prévienne l'expéditeur.
+            erreurs.record(f"base indisponible ({slug})", err)
+            log.exception("Base indisponible à la réception d'un message Telegram (%s)", slug)
+            tenant = known_tenants.get(slug)
+            if tenant is None:
+                raise
         expected = secret_for(tenant) if tenant else None
         # Client inconnu et secret faux donnent la même réponse : rien n'est révélé.
         if not expected or not x_telegram_bot_api_secret_token or not hmac.compare_digest(

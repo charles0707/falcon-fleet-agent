@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time as clock
 import unicodedata
 import uuid
 from dataclasses import dataclass, replace
@@ -92,6 +93,10 @@ MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "
 DRIVER_BUTTONS = ("vq", "aq", "sq", "gr", "km", "vy", "pl", "rd")   # réponses du chauffeur (changement de véhicule,
 #                         avance, sinistre, remise des clés, kilométrage à confirmer, voyants au contact, plein complet,
 #                         monnaie rendue au référent)
+UNAVAILABLE_TEXT = ("Le service est momentanément indisponible : votre message n'a pas pu être enregistré. "
+                    "Merci de le renvoyer plus tard. Le responsable de la flotte est prévenu.")
+UNAVAILABLE_WARN_S = 1800   # au plus un avertissement par conversation et par demi-heure
+_UNAVAILABLE_WARNED: dict[int, float] = {}
 CUSTODY_STATE_MINUTES = 30   # après « Je prends / Je remets », la photo du tableau de bord doit suivre
 LIGHTS_QUESTION = ("Démarrez le moteur et desserrez le frein à main : les voyants s'éteignent-ils tous ?")
 FULL_TANK_QUESTION = "Avez-vous fait le plein complet du réservoir ?"
@@ -541,10 +546,16 @@ class Agent:
 
     def handle(self, tenant: Tenant, msg: IncomingMessage, today: date | None = None) -> None:
         today = today or date.today()
-        driver = self.store.find_driver_by_telegram(tenant.id, msg.user_id)
-        first_time = self.store.record_message(
-            tenant.id, channel=self.channel, direction="in", chat_id=msg.chat_id,
-            external_id=str(msg.message_id), body=msg.text, driver_id=driver.id if driver else None)
+        try:
+            driver = self.store.find_driver_by_telegram(tenant.id, msg.user_id)
+            first_time = self.store.record_message(
+                tenant.id, channel=self.channel, direction="in", chat_id=msg.chat_id,
+                external_id=str(msg.message_id), body=msg.text, driver_id=driver.id if driver else None)
+        except Exception:
+            # Base de données indisponible (quota de l'hébergeur épuisé, stockage plein, coupure) : rien ne
+            # peut être enregistré, mais le chauffeur doit le savoir plutôt que de parler à un bot muet.
+            self._warn_unavailable(msg.chat_id)
+            raise
         if first_time is None:
             return  # mise à jour déjà traitée (renvoi Telegram)
         try:
@@ -561,6 +572,17 @@ class Agent:
             except Exception:
                 pass
             raise
+
+    def _warn_unavailable(self, chat_id: int) -> None:
+        """Message direct, sans passer par la base, au plus une fois par conversation et par demi-heure."""
+        now = clock.monotonic()
+        if now < _UNAVAILABLE_WARNED.get(chat_id, 0.0):
+            return
+        _UNAVAILABLE_WARNED[chat_id] = now + UNAVAILABLE_WARN_S
+        try:
+            self.messenger.send_message(chat_id, UNAVAILABLE_TEXT)
+        except Exception:
+            log.exception("Avertissement « service indisponible » non envoyé")
 
     def _dispatch(self, tenant: Tenant, msg: IncomingMessage, driver: Driver | None, today: date) -> None:
         text = (msg.text or "").strip()
