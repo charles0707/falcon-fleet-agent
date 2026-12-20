@@ -99,6 +99,10 @@ class TelegramClient:
     def get_me(self) -> dict:
         return self._call("getMe")
 
+    def webhook_info(self) -> dict:
+        """Où Telegram envoie les messages du bot, messages en attente et dernière erreur de remise."""
+        return self._call("getWebhookInfo")
+
     def send_message(self, chat_id: int, text: str) -> dict:
         return self._call("sendMessage", chat_id=chat_id, text=text)
 
