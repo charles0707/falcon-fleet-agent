@@ -875,5 +875,7 @@ def build_router(deps: AdminDeps) -> APIRouter:
         return back(slug, ok="acces_modifie", anchor="#acces")
 
     admin_conso.add_routes(r, SimpleNamespace(store=st, require=require, check_csrf=check_csrf, page=page))
-    admin_erreurs.add_routes(r, SimpleNamespace(store=st, require=require, page=page))
+    admin_erreurs.add_routes(r, SimpleNamespace(store=st, require=require, page=page, check_csrf=check_csrf,
+                                                runtime=deps.runtime, public_url=deps.public_url,
+                                                telegram_factory=deps.telegram_factory))
     return r

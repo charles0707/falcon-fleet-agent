@@ -393,3 +393,31 @@ def test_page_erreurs_cause_exacte_et_place_dans_la_base(admin_app):
     usage = deps.store.storage_usage()
     assert usage["database_bytes"] > 1024 * 1024 and any(f["client"] == t.name for f in usage["files"])
     assert f"Base de données : <strong>{admin_erreurs._mo(usage['database_bytes'])}</strong>" in page
+
+
+def test_branchement_du_bot_visible_et_rebranchable(admin_app):
+    """20/12 : bot muet car Telegram envoyait ses messages à un autre service ; /admin/erreurs le montre
+    et le rebranche."""
+    client, deps, _ = admin_app
+    csrf = login(client)
+    client.post("/admin/clients", data={"csrf": csrf, "slug": "branche", "name": "Client branché"})
+    t = deps.store.get_tenant("branche")
+    secret = "secret-du-webhook"
+    deps.store.set_secret(t.id, "telegram_bot_token", deps.vault.encrypt(TOKEN))
+    deps.store.set_secret(t.id, "telegram_webhook_secret", deps.vault.encrypt(secret))
+    ailleurs = {"url": "https://falcon-station-pro.onrender.com/telegram/fcs/webhook", "pending_update_count": 7,
+                "last_error_date": 1766200000, "last_error_message": "Wrong response from the webhook: 403 Forbidden"}
+    FakeBot.webhook_info = lambda self: ailleurs
+    try:
+        page = client.get("/admin/erreurs").text
+        assert "pas branché sur ce service" in page and "falcon-station-pro.onrender.com" in page
+        assert "Wrong response from the webhook: 403 Forbidden" in page and "en attente chez Telegram : 7" in page
+        r = client.post("/admin/erreurs/rebrancher/branche", data={"csrf": csrf}, follow_redirects=False)
+        assert r.headers["location"] == "/admin/erreurs?bot=ok"
+        assert FakeBot.instances[-1].webhooks[-1] == ("https://flotte.example/telegram/branche/webhook", secret)
+        FakeBot.webhook_info = lambda self: {"url": "https://flotte.example/telegram/branche/webhook",
+                                             "pending_update_count": 0}
+        assert "branché sur ce service" in client.get("/admin/erreurs").text
+        assert client.post("/admin/erreurs/rebrancher/branche", data={"csrf": "faux"}).status_code == 403
+    finally:
+        del FakeBot.webhook_info
