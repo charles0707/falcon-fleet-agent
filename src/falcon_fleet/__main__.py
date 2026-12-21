@@ -218,6 +218,8 @@ def main(argv: list[str] | None = None) -> None:
                          webhook_secret=lambda t: runtime.secret(t, "telegram_webhook_secret"), admin=admin,
                          espace=espace)
         _register_webhooks(runtime)
+        from . import keepalive
+        keepalive.start(config.public_url())
         uvicorn.run(app, host=args.host, port=args.port)
 
 
