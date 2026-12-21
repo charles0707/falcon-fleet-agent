@@ -500,13 +500,15 @@ class Agent:
             return self._advance_method(tenant, chat_id, driver, int(amount))
         if verb in ("e", "w"):
             # Un seul enregistrement par message, même si le bouton est touché deux fois.
-            if message_id and self.store.record_message(tenant.id, channel=self.channel, direction="in",
-                                                        chat_id=chat_id, external_id=f"avance:{message_id}",
-                                                        body=f"avance {amount}") is None:
-                return "Cette avance est déjà enregistrée."
+            marker = None
+            if message_id:
+                marker = self.store.record_message(tenant.id, channel=self.channel, direction="in", chat_id=chat_id,
+                                                   external_id=f"avance:{message_id}", body=f"avance {amount}")
+                if marker is None:
+                    return "Cette avance est déjà enregistrée."
             today = datetime.now(tenant.tz).date()
             self._give_advance(tenant, chat_id, driver, int(amount), "especes" if verb == "e" else "mobile_money",
-                               today)
+                               today, marker=marker)
             return None
         raise ValueError(f"Étape d'avance inconnue : {verb}")
 
@@ -1569,9 +1571,16 @@ class Agent:
             return self.reply(tenant, chat_id, "Le montant doit être positif.")
         self._give_advance(tenant, chat_id, driver, amount, method, today)
 
-    def _give_advance(self, tenant, chat_id, driver, amount: int, method: str, today) -> None:
-        """Enregistre l'avance remise par le référent et demande au chauffeur d'en confirmer la réception."""
-        advance_id = self.store.add_advance(tenant.id, driver.id, amount, today, method, chat_id)
+    def _give_advance(self, tenant, chat_id, driver, amount: int, method: str, today, marker=None) -> None:
+        """Enregistre l'avance remise par le référent et demande au chauffeur d'en confirmer la réception.
+        `marker` : trace « bouton déjà traité » ; retirée si l'avance n'a pas pu être enregistrée, pour que
+        Telegram (ou le référent) puisse renvoyer le même appui."""
+        try:
+            advance_id = self.store.add_advance(tenant.id, driver.id, amount, today, method, chat_id)
+        except Exception:
+            if marker is not None:
+                self.store.forget_message(tenant.id, marker)
+            raise
         self.store.audit(tenant.id, "referent", "avance_creee", "fuel_advance", advance_id,
                          {"montant": amount, "mode": method})
         how = METHOD_LABELS.get(method, "")

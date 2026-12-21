@@ -15,23 +15,45 @@ from test_agent import DRIVER_CHAT, REFERENT, FakeFiles, FakeReader, world  # no
 
 
 class FakeApi:
-    """API Telegram simulée : garde chaque appel (méthode, paramètres) et répond « ok »."""
+    """API Telegram simulée : garde chaque appel (méthode, paramètres), numérote les messages envoyés et refuse
+    toute modification d'un message qu'elle n'a pas envoyé."""
 
     def __init__(self):
         self.calls = []
+        self.messages = {}          # message_id → paramètres d'envoi
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         method = request.url.path.rsplit("/", 1)[-1]
-        self.calls.append((method, json.loads(request.content or b"{}")))
-        return httpx.Response(200, json={"ok": True, "result": {"message_id": len(self.calls)}})
+        params = json.loads(request.content or b"{}")
+        self.calls.append((method, params))
+        if method == "editMessageReplyMarkup":
+            sent = self.messages.get(params["message_id"])
+            assert sent is not None and sent["chat_id"] == params["chat_id"], "boutons retirés d'un message inconnu"
+        if method == "sendMessage":
+            mid = len(self.messages) + 100
+            self.messages[mid] = params
+            return httpx.Response(200, json={"ok": True, "result": {"message_id": mid}})
+        return httpx.Response(200, json={"ok": True, "result": True})
 
     def sent(self, chat):
         return [p for m, p in self.calls if m == "sendMessage" and p["chat_id"] == chat]
+
+    def last_id(self, chat):
+        return max(mid for mid, p in self.messages.items() if p["chat_id"] == chat)
 
     def inline(self, chat):
         """Boutons sous le dernier message envoyé à `chat` : {libellé: code}."""
         markup = self.sent(chat)[-1]["reply_markup"]
         return {b["text"]: b["callback_data"] for row in markup["inline_keyboard"] for b in row}
+
+    def menu(self, chat):
+        """Libellés du menu permanent du dernier message qui en porte un."""
+        for p in reversed(self.sent(chat)):
+            markup = p.get("reply_markup") or {}
+            if "keyboard" in markup:
+                assert markup["is_persistent"] and markup["resize_keyboard"]
+                return [b["text"] for row in markup["keyboard"] for b in row]
+        return []
 
 
 def client(world):
@@ -60,32 +82,98 @@ def press_update(n, chat, data, message_id):
                                                            "chat": {"id": chat, "type": "private"}}}}
 
 
+def press(c, api, n, chat, label):
+    """Appui sur le bouton `label` du dernier message : réponse à l'appui et retrait des boutons de ce message."""
+    message_id, code = api.last_id(chat), api.inline(chat)[label]
+    assert len(code.encode()) <= 64                                       # limite Telegram de callback_data
+    post(c, press_update(n, chat, code, message_id))
+    assert ("answerCallbackQuery", {"callback_query_id": f"cb{n}", "text": ""}) in api.calls, label
+    assert ("editMessageReplyMarkup", {"chat_id": chat, "message_id": message_id,
+                                       "reply_markup": {"inline_keyboard": []}}) in api.calls, label
+
+
+REFERENT_LABELS = {"💰 Donner une avance", "📊 Soldes des avances", "🧾 Reçus à vérifier", "⛽ Pleins du jour",
+                   "🚨 Déclarer un accident", "❓ Aide"}
+DRIVER_LABELS = {"🔑 Je prends le véhicule", "🔑 Je remets le véhicule", "📅 Mes échéances", "💰 Mon solde", "❓ Aide"}
+
+
 def test_avance_du_referent_de_bout_en_bout(world):
     c, api, store, tenant = client(world)
     post(c, text_update(1, REFERENT, "💰 Donner une avance"))
     assert api.sent(REFERENT)[-1]["text"] == "À quel chauffeur remettez-vous l'avance carburant ?"
-    buttons = api.inline(REFERENT)
-    assert all(len(code.encode()) <= 64 for code in buttons.values())     # limite Telegram de callback_data
-    post(c, press_update(2, REFERENT, buttons["KOUAKOU BRUNO"], 10))
-    assert ("answerCallbackQuery", {"callback_query_id": "cb2", "text": ""}) in api.calls
-    assert any(m == "editMessageReplyMarkup" and p["message_id"] == 10 for m, p in api.calls)
-    post(c, press_update(3, REFERENT, api.inline(REFERENT)["20 000 FCFA"], 11))
-    post(c, press_update(4, REFERENT, api.inline(REFERENT)["📱 Par Mobile Money"], 12))
+    press(c, api, 2, REFERENT, "KOUAKOU BRUNO")
+    press(c, api, 3, REFERENT, "20 000 FCFA")
+    press(c, api, 4, REFERENT, "📱 Par Mobile Money")
     [a] = store.advances(tenant.id)
     assert (a.amount_fcfa, a.method) == (20_000, "mobile_money")
     assert "enregistrée pour KOUAKOU BRUNO" in api.sent(REFERENT)[-1]["text"]
     assert any("20 000 FCFA" in p["text"] for p in api.sent(DRIVER_CHAT))     # le chauffeur est prévenu
-    assert "keyboard" in api.sent(REFERENT)[-1]["reply_markup"]               # le menu revient
+    assert set(api.menu(REFERENT)) == REFERENT_LABELS                        # le menu complet revient
+
+
+def test_avance_rejouable_si_l_enregistrement_echoue(world, monkeypatch):
+    """Panne au moment d'enregistrer : le même appui, renvoyé par Telegram, enregistre l'avance."""
+    c, api, store, tenant = client(world)
+    post(c, text_update(1, REFERENT, "💰 Donner une avance"))
+    press(c, api, 2, REFERENT, "KOUAKOU BRUNO")
+    press(c, api, 3, REFERENT, "20 000 FCFA")
+    message_id, code = api.last_id(REFERENT), api.inline(REFERENT)["💵 En espèces"]
+    real = store.add_advance
+    monkeypatch.setattr(store, "add_advance", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("base")))
+    c.raise_server_exceptions = False
+    c.post("/telegram/falcon/webhook", json=press_update(4, REFERENT, code, message_id),
+           headers={"X-Telegram-Bot-Api-Secret-Token": "wh"})
+    assert store.advances(tenant.id) == []
+    monkeypatch.setattr(store, "add_advance", real)
+    post(c, press_update(4, REFERENT, code, message_id))
+    [a] = store.advances(tenant.id)
+    assert (a.amount_fcfa, a.method) == (20_000, "especes")
+    post(c, press_update(5, REFERENT, code, message_id))                    # double appui : une seule avance
+    assert len(store.advances(tenant.id)) == 1
+
+
+# Libellé du menu → début de la réponse attendue (prouve que l'action prévue a tourné, pas une réponse générique).
+REFERENT_REPLIES = {"📊 Soldes des avances": "Aucune avance carburant en cours.",
+                    "🧾 Reçus à vérifier": "Aucun reçu à vérifier.",
+                    "⛽ Pleins du jour": "Aucun plein reçu aujourd'hui.",
+                    "❓ Aide": "Utilisez les boutons en bas de l'écran",
+                    "🚨 Déclarer un accident": "Déclaration d'un accident à la place du chauffeur.",
+                    "💰 Donner une avance": "À quel chauffeur remettez-vous l'avance carburant ?"}
+DRIVER_REPLIES = {"📅 Mes échéances": "Aucune échéance n'est encore enregistrée",
+                  "💰 Mon solde": "Aucune avance carburant n'est enregistrée à votre nom.",
+                  "❓ Aide": "Je suis l'assistant flotte.",
+                  "🔑 Je prends le véhicule": "Envoyez maintenant la photo du tableau de bord",
+                  "🔑 Je remets le véhicule": "Aucune prise de véhicule n'est enregistrée à votre nom."}
 
 
 def test_menus_de_bout_en_bout(world):
+    """Chaque libellé du menu réellement affiché déclenche sa propre action."""
     c, api, store, tenant = client(world)
-    for n, label in enumerate(["📊 Soldes des avances", "🧾 Reçus à vérifier", "⛽ Pleins du jour", "❓ Aide",
-                               "🚨 Déclarer un accident"], 1):
-        post(c, text_update(n, REFERENT, label))
-        assert len(api.sent(REFERENT)) == n, label                           # chaque bouton reçoit une réponse
-    for n, label in enumerate(["📅 Mes échéances", "💰 Mon solde", "❓ Aide", "🔑 Je prends le véhicule",
-                               "🔑 Je remets le véhicule"], 10):
-        before = len(api.sent(DRIVER_CHAT))
-        post(c, text_update(n, DRIVER_CHAT, label))
-        assert len(api.sent(DRIVER_CHAT)) > before, label
+    n = 1
+    for chat, labels, replies in ((REFERENT, REFERENT_LABELS, REFERENT_REPLIES),
+                                  (DRIVER_CHAT, DRIVER_LABELS, DRIVER_REPLIES)):
+        post(c, text_update(n, chat, "❓ Aide"))
+        shown = api.menu(chat)
+        assert set(shown) == labels and len(shown) == len(labels)
+        for label in shown:
+            n += 1
+            before = len(api.sent(chat))
+            post(c, text_update(n, chat, label))
+            assert len(api.sent(chat)) == before + 1, label
+            assert api.sent(chat)[-1]["text"].startswith(replies[label]), label
+        n += 1
+
+
+def test_trace_d_appui_retiree_en_base(pg):
+    import psycopg
+    from falcon_fleet.store import PostgresStore
+    admin_dsn, app_dsn = pg
+    with psycopg.connect(admin_dsn, autocommit=True) as c:
+        tid = c.execute("""INSERT INTO tenants (slug, name) VALUES ('rejeu', 'Rejeu') ON CONFLICT (slug)
+                           DO UPDATE SET name = 'Rejeu' RETURNING id""").fetchone()[0]
+    store = PostgresStore(app_dsn)
+    args = dict(channel="telegram", direction="in", chat_id=900, external_id="avance:12", body="avance 20000")
+    marker = store.record_message(tid, **args)
+    assert marker is not None and store.record_message(tid, **args) is None
+    store.forget_message(tid, marker)
+    assert store.record_message(tid, **args) is not None
