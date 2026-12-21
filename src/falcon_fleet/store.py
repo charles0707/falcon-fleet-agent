@@ -27,6 +27,7 @@ class Store(Protocol):
     def record_message(self, tenant_id: UUID, *, channel: str, direction: str, chat_id: int,
                        external_id: str | None, body: str | None, driver_id: UUID | None = None,
                        media_file_key: str | None = None) -> UUID | None: ...
+    def forget_message(self, tenant_id: UUID, message_id: UUID) -> None: ...
     def count_messages_out_today(self, tenant_id: UUID, chat_id: int, today: date) -> int: ...
     def add_expense(self, tenant_id: UUID, expense: Expense) -> UUID: ...
     def update_odometer(self, tenant_id: UUID, vehicle_id: UUID, km: float, source: str) -> None: ...
@@ -200,6 +201,10 @@ class PostgresStore:
                 (tenant_id, channel, direction, driver_id, str(chat_id), external_id, body,
                  media_file_key)).fetchone()
             return row["id"] if row else None
+
+    def forget_message(self, tenant_id, message_id):
+        with self._tx(tenant_id) as c:
+            c.execute("DELETE FROM messages WHERE id = %s", (message_id,))
 
     def count_messages_out_today(self, tenant_id, chat_id, today):
         with self._tx(tenant_id) as c:
@@ -1080,6 +1085,9 @@ class MemoryStore:
                               "chat_id": chat_id, "body": body, "driver_id": driver_id,
                               "at": datetime.now(timezone.utc)})
         return mid
+
+    def forget_message(self, tenant_id, message_id):
+        self.messages = [m for m in self.messages if not (m["tenant_id"] == tenant_id and m["id"] == message_id)]
 
     def count_messages_out_today(self, tenant_id, chat_id, today):
         return sum(1 for m in self.messages if m["tenant_id"] == tenant_id and m["direction"] == "out"
