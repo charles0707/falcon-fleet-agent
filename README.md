@@ -158,8 +158,10 @@ Francfort). Les alertes de 8 h sont déclenchées par GitHub Actions. Tout est d
 
 Une fois les tests finis, désactiver le chauffeur d'essai dans l'administration.
 
-Limites de l'offre gratuite : le service s'endort après 15 minutes sans activité (premier
-message après une pause : environ 30 à 60 secondes de délai, sans perte) ; 0,5 Go de base
+Limites de l'offre gratuite : le service s'endort après 15 minutes sans activité. Il se garde
+lui-même éveillé dans la plage `KEEPALIVE_HOURS` (24 h/24 dans `render.yaml`, 744 h par mois sur
+les 750 h gratuites : le compte Render ne doit héberger que ce service). Hors de cette plage, ou
+après un redéploiement avant le premier message, le premier message attend le redémarrage ; 0,5 Go de base
 chez Neon, ce qui suffit pour plusieurs milliers de photos de reçus.
 
 Passage en payant : changer d'offre dans les tableaux de bord Render et Neon. Aucune

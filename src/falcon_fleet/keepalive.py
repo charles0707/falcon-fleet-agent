@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -26,11 +26,12 @@ TZ = ZoneInfo("Africa/Abidjan")
 
 def window(raw: str | None) -> tuple[time, time] | None:
     """« 06:00-21:00 » → (6 h, 21 h) ; « off » ou valeur illisible → None (désactivé)."""
-    raw = (raw or DEFAULT_WINDOW).strip().lower()
-    if raw in ("off", "non", "0", ""):
+    raw = DEFAULT_WINDOW if raw is None else raw.strip().lower()
+    if raw in ("off", "non", "0", ""):   # valeur vide explicite : désactivé
         return None
     try:
-        start, end = (time.fromisoformat(p.strip()) for p in raw.split("-"))
+        # Heures d'Abidjan sans décalage : un éventuel décalage saisi est ignoré.
+        start, end = (time.fromisoformat(p.strip()).replace(tzinfo=None) for p in raw.split("-"))
     except ValueError:
         log.warning("KEEPALIVE_HOURS illisible (%r) : service laissé en veille normale", raw)
         return None
@@ -45,6 +46,17 @@ def in_window(now: datetime, w: tuple[time, time]) -> bool:
     return start <= t < end if start <= end else (t >= start or t < end)
 
 
+def next_wait(now: datetime, w: tuple[time, time]) -> float:
+    """10 minutes ; hors plage, jusqu'à l'ouverture si elle tombe plus tôt (Render dort à 15 minutes)."""
+    if in_window(now, w):
+        return EVERY_S
+    local = now.astimezone(TZ)
+    opening = local.replace(hour=w[0].hour, minute=w[0].minute, second=0, microsecond=0)
+    if opening <= local:
+        opening += timedelta(days=1)
+    return max(1.0, min(EVERY_S, (opening - local).total_seconds()))
+
+
 def start(public_url: str | None, raw_window: str | None = None) -> threading.Thread | None:
     w = window(raw_window if raw_window is not None else os.environ.get("KEEPALIVE_HOURS"))
     if not public_url or w is None:
@@ -54,13 +66,15 @@ def start(public_url: str | None, raw_window: str | None = None) -> threading.Th
 
     def loop():
         with httpx.Client(timeout=30) as http:
-            while not stop.wait(EVERY_S):
-                if not in_window(datetime.now(TZ), w):
-                    continue
-                try:
-                    http.get(url)
-                except Exception as err:   # un appel raté ne doit jamais arrêter la boucle
-                    log.warning("Maintien en éveil : %s injoignable (%s)", url, type(err).__name__)
+            delay = 0.0   # premier appel tout de suite après le démarrage
+            while not stop.wait(delay):
+                now = datetime.now(TZ)
+                if in_window(now, w):
+                    try:
+                        http.get(url)
+                    except Exception as err:   # un appel raté ne doit jamais arrêter la boucle
+                        log.warning("Maintien en éveil : %s injoignable (%s)", url, type(err).__name__)
+                delay = next_wait(datetime.now(TZ), w)
 
     th = threading.Thread(target=loop, name="maintien-eveil", daemon=True)
     th.stop = stop
