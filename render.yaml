@@ -18,6 +18,10 @@ services:
         value: "falcon:FALCON"
       - key: FILES_BACKEND
         value: postgres
+      # Service gardé éveillé aux heures de travail (heure d'Abidjan) : réponse du bot sans attente.
+      # « off » pour laisser Render l'endormir ; l'offre gratuite donne 750 h/mois pour tout le compte.
+      - key: KEEPALIVE_HOURS
+        value: "06:00-21:00"
       # Chaîne de connexion Neon (compte propriétaire, connexion directe non poolée)
       - key: ADMIN_DATABASE_URL
         sync: false
