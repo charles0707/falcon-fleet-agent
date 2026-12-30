@@ -137,6 +137,17 @@ def num(x: float) -> str:
     return f"{x:,.1f}".replace(",", " ").replace(".", ",").removesuffix(",0")
 
 
+def _return_question(name: str, amount) -> str:
+    return (f"↩️ {name} déclare vous avoir rendu {fcfa(amount)} de monnaie sur ses avances carburant. "
+            "L'avez-vous bien reçue ?")
+
+
+def _return_actions(return_id) -> list:
+    """Boutons du référent sur un retour de monnaie : oui, non, ou la somme réellement reçue."""
+    return [[("✅ Oui, reçue", f"rm:o:{return_id.hex}"), ("❌ Non", f"rm:n:{return_id.hex}")],
+            [("✏️ Autre montant", f"rm:a:{return_id.hex}")]]
+
+
 @dataclass
 class Agent:
     store: Store
@@ -610,7 +621,7 @@ class Agent:
         command = text.split()[0].lower() if text else ""
         choice = MENU_CHOICES.get(_fold(re.sub(r"^\W+", "", text))) if 0 < len(text) < 40 else None
         if msg.chat_id in tenant.referent_chat_ids:
-            if text and self._typed_amount(tenant, msg, text):
+            if text and (self._typed_amount(tenant, msg, text) or self._typed_received(tenant, msg, text)):
                 return
             if choice == "accident":
                 return self._accident_start(tenant, msg.chat_id)
@@ -1477,34 +1488,59 @@ class Agent:
         today = datetime.now(tenant.tz).date()
         return_id = self.store.add_advance_return(tenant.id, driver.id, amount, today)
         self._audit_quiet(tenant, "chauffeur", "monnaie_declaree", "advance_return", return_id, {"montant": amount})
-        self.notify_referents(tenant, f"↩️ {driver.full_name} déclare vous avoir rendu {fcfa(amount)} de monnaie sur "
-                                      "ses avances carburant. L'avez-vous bien reçue ?",
-                              actions=[("✅ Oui, reçue", f"rm:o:{return_id.hex}"), ("❌ Non", f"rm:n:{return_id.hex}")])
+        self.notify_referents(tenant, _return_question(driver.full_name, amount), actions=_return_actions(return_id))
         self.reply(tenant, chat_id, f"C'est noté : {fcfa(amount)} rendus au référent. Je lui demande de confirmer "
                                     "la réception ; le montant sera alors déduit de votre reste à justifier.", driver)
         return None
 
-    def _return_decision(self, tenant, chat_id, verb: str, ref: str) -> str:
-        """Référent : monnaie bien reçue (o) ou non (n). Seule une monnaie confirmée justifie l'avance."""
-        return_id = uuid.UUID(hex=ref)
-        row = self.store.advance_return(tenant.id, return_id)
-        yes = verb == "o"
-        if row and row["status"] == "en_attente":
-            own = next((d for d in self.store.list_drivers(tenant.id, with_inactive=True)
-                        if d.id == row["driver_id"]), None)
-            if own and own.telegram_chat_id == chat_id:
-                return "Vous ne pouvez pas confirmer votre propre monnaie : un autre référent doit le faire."
-            b = self._balance(tenant, row["driver_id"]) if yes else None
-            if yes and (b is None or row["amount_fcfa"] > b.remaining):
+    def _return_blocked(self, tenant, chat_id, row, amount: float | None) -> str | None:
+        """Raison de refuser la décision du référent sur un retour de monnaie en attente, sinon None.
+        `amount` : somme à déduire (None pour un refus)."""
+        own = next((d for d in self.store.list_drivers(tenant.id, with_inactive=True)
+                    if d.id == row["driver_id"]), None)
+        if own and own.telegram_chat_id == chat_id:
+            return "Vous ne pouvez pas confirmer votre propre monnaie : un autre référent doit le faire."
+        if amount is not None:
+            b = self._balance(tenant, row["driver_id"])
+            if b is None or amount > b.remaining:
                 # Des reçus comptés depuis la déclaration ont réduit le reste : le retour dépasserait l'avance.
                 left = fcfa(b.remaining) if b else fcfa(0)
-                return (f"Ce retour de {fcfa(row['amount_fcfa'])} dépasse ce qui reste à justifier ({left}) : "
+                return (f"Ce retour de {fcfa(amount)} dépasse ce qui reste à justifier ({left}) : "
                         "non enregistré. Le chauffeur peut déclarer à nouveau le bon montant.")
-        if row is None or not self.store.decide_advance_return(tenant.id, return_id,
-                                                               "confirmee" if yes else "contestee", chat_id):
+        return None
+
+    def _return_decision(self, tenant, chat_id, verb: str, ref: str, received: int | None = None) -> str | None:
+        """Référent : monnaie bien reçue (o), pas reçue (n), ou autre montant reçu (a, puis montant tapé).
+        Seule la monnaie confirmée justifie l'avance."""
+        return_id = uuid.UUID(hex=ref)
+        row = self.store.advance_return(tenant.id, return_id)
+        if verb == "a" and received is None:
+            if row is None or row["status"] != "en_attente":
+                return "Ce retour de monnaie a déjà été traité."
+            blocked = self._return_blocked(tenant, chat_id, row, None)
+            if blocked:
+                return blocked
+            self.store.set_chat_state(tenant.id, chat_id, {"etape": "monnaie_recue", "retour": return_id.hex})
+            return self.reply(tenant, chat_id, f"Écrivez le montant que vous avez réellement reçu, en FCFA "
+                                               f"(déclaré : {fcfa(row['amount_fcfa'])}). Écrivez 0 si vous n'avez "
+                                               "rien reçu.")
+        if verb == "a" and received == 0:
+            verb = "n"
+        yes = verb in ("o", "a")
+        declared = row["amount_fcfa"] if row else 0
+        amount = (received if verb == "a" else declared) if yes else None
+        if row and row["status"] == "en_attente":
+            blocked = self._return_blocked(tenant, chat_id, row, amount)
+            if blocked:
+                return blocked
+        if row is None or not self.store.decide_advance_return(
+                tenant.id, return_id, "confirmee" if yes else "contestee", chat_id,
+                amount=amount if verb == "a" else None):
             return "Ce retour de monnaie a déjà été traité."
+        gap = yes and amount != declared
         self._audit_quiet(tenant, f"referent:{chat_id}", "monnaie_confirmee" if yes else "monnaie_contestee",
-                          "advance_return", return_id, {"montant": row["amount_fcfa"]})
+                          "advance_return", return_id,
+                          {"montant": amount if yes else declared, **({"declare": declared} if gap else {})})
         driver = next((d for d in self.store.list_drivers(tenant.id, with_inactive=True) if d.id == row["driver_id"]),
                       None)
         name = driver.full_name if driver else "le chauffeur"
@@ -1513,19 +1549,50 @@ class Agent:
                 if yes:
                     b = self._balance(tenant, driver.id)
                     rest = f" Reste à justifier : {fcfa(b.remaining)}." if b else ""
-                    self.reply(tenant, driver.telegram_chat_id, f"Le référent confirme avoir reçu les "
-                                                                f"{fcfa(row['amount_fcfa'])} que vous avez rendus.{rest}",
-                               driver)
+                    said = (f"Le référent indique avoir reçu {fcfa(amount)} sur les {fcfa(declared)} que vous avez "
+                            f"déclaré rendre : {fcfa(amount)} sont déduits." if gap else
+                            f"Le référent confirme avoir reçu les {fcfa(amount)} que vous avez rendus.")
+                    self.reply(tenant, driver.telegram_chat_id, said + rest, driver)
                 else:
                     self.reply(tenant, driver.telegram_chat_id, f"Le référent dit ne pas avoir reçu les "
-                                                                f"{fcfa(row['amount_fcfa'])} de monnaie : ils restent "
+                                                                f"{fcfa(declared)} de monnaie : ils restent "
                                                                 "à justifier. Voyez-le directement.", driver)
             except Exception as err:
                 erreurs.record(f"monnaie rendue ({tenant.slug})", err)
                 log.exception("Chauffeur non prévenu de la décision sur la monnaie rendue")
+        if gap:
+            return (f"Merci : {fcfa(amount)} reçus de {name} (déclaré : {fcfa(declared)}), déduits de son reste "
+                    "à justifier. Je le préviens de l'écart.")
         if yes:
-            return f"Merci : {fcfa(row['amount_fcfa'])} rendus par {name}, déduits de son reste à justifier."
-        return f"C'est noté : les {fcfa(row['amount_fcfa'])} de {name} restent à justifier. Je l'en informe."
+            return f"Merci : {fcfa(amount)} rendus par {name}, déduits de son reste à justifier."
+        return f"C'est noté : les {fcfa(declared)} de {name} restent à justifier. Je l'en informe."
+
+    def _typed_received(self, tenant, msg, text: str) -> bool:
+        """Montant tapé par le référent après « Autre montant » sur un retour de monnaie."""
+        state = self.store.chat_state(tenant.id, msg.chat_id,
+                                      datetime.now(timezone.utc) - timedelta(minutes=ADVANCE_STATE_MINUTES))
+        if not state or state.get("etape") != "monnaie_recue":
+            return False
+        m = re.fullmatch(r"(\d[\d .\u202f\u00a0]*)\s*(?:f|fcfa|francs?)?", text.strip(), flags=re.IGNORECASE)
+        self.store.set_chat_state(tenant.id, msg.chat_id, None)
+        if not m:
+            # Autre message : la saisie est abandonnée ; la question revient avec ses boutons (retirés à l'appui).
+            row = self.store.advance_return(tenant.id, uuid.UUID(hex=state.get("retour", "")))
+            if row and row["status"] == "en_attente":
+                name = next((d.full_name for d in self.store.list_drivers(tenant.id, with_inactive=True)
+                             if d.id == row["driver_id"]), "Le chauffeur")
+                self.reply(tenant, msg.chat_id, _return_question(name, row["amount_fcfa"]),
+                           buttons=_return_actions(row["id"]))
+            return False
+        amount = int(re.sub(r"\D", "", m[1]))
+        if amount > 10_000_000:
+            self.store.set_chat_state(tenant.id, msg.chat_id, state)
+            self.reply(tenant, msg.chat_id, "Ce montant n'est pas valable. Écrivez-le en chiffres, par exemple 4000.")
+            return True
+        answer = self._return_decision(tenant, msg.chat_id, "a", state.get("retour", ""), received=amount)
+        if answer:
+            self.reply(tenant, msg.chat_id, answer, menu=REFERENT_MENU)
+        return True
 
     def _confirm_advance(self, tenant, driver, chat_id, advance, yes: bool) -> None:
         self.store.set_advance_status(tenant.id, advance.id, "confirmee" if yes else "contestee")

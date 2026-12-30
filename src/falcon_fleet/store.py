@@ -82,7 +82,8 @@ class Store(Protocol):
     def justified_fuel_fcfa(self, tenant_id: UUID, driver_id: UUID, since: date) -> float: ...
     def add_advance_return(self, tenant_id: UUID, driver_id: UUID, amount_fcfa: float, returned_on: date) -> UUID: ...
     def advance_return(self, tenant_id: UUID, return_id: UUID) -> dict | None: ...
-    def decide_advance_return(self, tenant_id: UUID, return_id: UUID, status: str, by: int) -> bool: ...
+    def decide_advance_return(self, tenant_id: UUID, return_id: UUID, status: str, by: int,
+                              amount: float | None = None) -> bool: ...
     def returned_fcfa(self, tenant_id: UUID, driver_id: UUID, since: date, status: str = "confirmee") -> float: ...
     def declared_fuel_liters(self, tenant_id: UUID, vehicle_id: UUID, start: date, end: date) -> float: ...
     def get_secret(self, tenant_id: UUID, kind: str) -> str | None: ...
@@ -960,12 +961,16 @@ class PostgresStore:
             row = c.execute("SELECT * FROM advance_returns WHERE id = %s", (return_id,)).fetchone()
         return {**row, "amount_fcfa": float(row["amount_fcfa"])} if row else None
 
-    def decide_advance_return(self, tenant_id, return_id, status, by):
-        """Le référent confirme (ou conteste) la monnaie rendue ; une seule décision par retour."""
+    def decide_advance_return(self, tenant_id, return_id, status, by, amount=None):
+        """Le référent confirme (ou conteste) la monnaie rendue ; une seule décision par retour. `amount` :
+        somme réellement reçue quand elle diffère de la déclaration (la déclaration est gardée à part)."""
         with self._tx(tenant_id) as c:
-            return c.execute("""UPDATE advance_returns SET status = %s, decided_by = %s, decided_at = now()
+            return c.execute("""UPDATE advance_returns SET status = %s, decided_by = %s, decided_at = now(),
+                                       declared_fcfa = CASE WHEN %s::numeric IS NULL THEN declared_fcfa
+                                                            ELSE amount_fcfa END,
+                                       amount_fcfa = coalesce(%s::numeric, amount_fcfa)
                                 WHERE id = %s AND status = 'en_attente' RETURNING id""",
-                             (status, by, return_id)).fetchone() is not None
+                             (status, by, amount, amount, return_id)).fetchone() is not None
 
     def returned_fcfa(self, tenant_id, driver_id, since, status="confirmee"):
         with self._tx(tenant_id) as c:
@@ -1448,11 +1453,13 @@ class MemoryStore:
         return next((r for r in self.__dict__.get("advance_returns", [])
                      if r["tenant_id"] == tenant_id and r["id"] == return_id), None)
 
-    def decide_advance_return(self, tenant_id, return_id, status, by):
+    def decide_advance_return(self, tenant_id, return_id, status, by, amount=None):
         r = self.advance_return(tenant_id, return_id)
         if r is None or r["status"] != "en_attente":
             return False
         r.update(status=status, decided_by=by)
+        if amount is not None:
+            r.update(declared_fcfa=r["amount_fcfa"], amount_fcfa=float(amount))
         return True
 
     def returned_fcfa(self, tenant_id, driver_id, since, status="confirmee"):

@@ -74,7 +74,8 @@ def _seed(admin_dsn):
                '[{"code": "capacite", "texte": "90 L pour un réservoir de 50 L"}]', '=cmd', 'espace-a/recu.jpg')
                RETURNING id""", (a, v1, d1, start)).fetchone()[0]
         c.execute("""INSERT INTO fuel_advances (tenant_id, driver_id, amount_fcfa, given_on, status)
-                     VALUES (%s, %s, 100000, %s, 'confirmee')""", (a, d1, TODAY - timedelta(days=20)))
+                     VALUES (%s, %s, 100000, %s, 'confirmee')""",
+                  (a, d1, min(start, TODAY - timedelta(days=20))))   # avant les reçus, quel que soit le jour du mois
         c.execute("""INSERT INTO incidents (tenant_id, vehicle_id, kind, description)
                      VALUES (%s, %s, 'panne', 'Batterie à plat')""", (a, v2))
     ids["pending"] = pending
