@@ -18,6 +18,11 @@ services:
         value: "falcon:FALCON"
       - key: FILES_BACKEND
         value: postgres
+      # Service gardé éveillé (heure d'Abidjan) : réponse du bot sans attente. « 00:00-00:00 » = 24 h/24,
+      # soit 744 h/mois sur les 750 h gratuites : possible seulement parce que ce compte Render ne sert qu'à
+      # Falcon Fleet Agent (règle de CHARLES, Station Pro a son propre compte). « 06:00-21:00 » ou « off » sinon.
+      - key: KEEPALIVE_HOURS
+        value: "00:00-00:00"
       # Chaîne de connexion Neon (compte propriétaire, connexion directe non poolée)
       - key: ADMIN_DATABASE_URL
         sync: false
