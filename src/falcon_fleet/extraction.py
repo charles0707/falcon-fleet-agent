@@ -29,7 +29,7 @@ PRICES = {
 }
 
 KINDS = [
-    "recu_carburant", "recu_peage", "facture_reparation", "amende",
+    "recu_carburant", "recu_peage", "facture_reparation", "amende", "recu_autre",
     "tableau_de_bord", "document_vehicule", "photo_vehicule", "autre",
 ]
 DOC_TYPES = ["carte_grise", "assurance", "visite_technique", "vignette", "patente", "carte_stationnement"]
@@ -97,9 +97,9 @@ SCHEMA = {
 }
 
 SYSTEM = """Tu lis des photos envoyées par des chauffeurs d'une flotte d'entreprise en Côte d'Ivoire :
-reçus de carburant ou de péage, factures de garage, amendes, photos du tableau de bord, documents
-du véhicule (carte grise, assurance, visite technique, vignette, patente, carte de stationnement)
-ou photos du véhicule.
+reçus de carburant ou de péage, factures de garage, amendes, autres reçus de frais de route, photos du
+tableau de bord, documents du véhicule (carte grise, assurance, visite technique, vignette, patente, carte
+de stationnement) ou photos du véhicule.
 
 Règles :
 - Beaucoup de reçus sont remplis à la main par le pompiste (prix au litre, quantité, montant, date,
@@ -119,6 +119,9 @@ Règles :
 - Pour un reçu de carburant, relève dans station_brand le réseau de la station tel qu'il s'écrit
   (logo ou en-tête : TotalEnergies, Petroci, Shell, Oryx, Afriq'Oil…) et dans station_place son lieu
   (quartier, route, ville : « Biafra-Piste », « Yopougon Siporex »). Le nom complet reste dans vendor.
+- Un reçu ou une facture d'une autre dépense de route (hôtel ou hébergement, restauration, lavage,
+  parking, pièce achetée hors garage…) est un recu_autre : vendor = l'établissement, summary commence
+  par la nature de la dépense (« Hébergement », « Restauration », « Lavage »…).
 - Pour un document du véhicule, expires_on est la date de fin de validité : « date d'expiration »,
   « valable jusqu'au », « prochaine visite », ou la date de fin d'une période « du ... au ... ».
   La carte grise n'a pas d'échéance (expires_on = null). Relève l'immatriculation dans plate_seen.
@@ -258,6 +261,7 @@ class Extraction:
             "recu_peage": ["date", "amount_fcfa"],
             "facture_reparation": ["date", "amount_fcfa"],
             "amende": ["date", "amount_fcfa"],
+            "recu_autre": ["date", "amount_fcfa"],
             "tableau_de_bord": ["odometer_km"],
             # La carte grise n'a pas de date d'échéance.
             "document_vehicule": ["doc_type"] + ([] if self.doc_type == "carte_grise" else ["expires_on"]),
