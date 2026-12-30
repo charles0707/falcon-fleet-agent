@@ -31,7 +31,7 @@ DEFAULT_RATE = 600               # FCFA pour 1 dollar US (à ajuster)
 DEFAULT_MARGIN = 100             # % ajoutés au coût Claude pour le prix conseillé
 SIZES = [5, 10, 20, 50, 100, 200]
 
-KIND_LABELS = {"recu_carburant": "Reçus carburant", "recu_peage": "Reçus de péage", "facture_reparation": "Factures garage",
+KIND_LABELS = {"recu_carburant": "Reçus carburant", "recu_peage": "Reçus de péage", "recu_autre": "Autres reçus", "facture_reparation": "Factures garage",
                "amende": "Amendes", "tableau_de_bord": "Compteurs (tableau de bord)",
                "document_vehicule": "Documents du véhicule", "photo_vehicule": "Photos du véhicule",
                "autre": "Autres photos", "lecture": "Lectures en échec"}

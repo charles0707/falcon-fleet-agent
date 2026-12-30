@@ -41,12 +41,14 @@ CATEGORY_BY_KIND = {
     "recu_peage": "peage",
     "facture_reparation": "reparation",
     "amende": "amende",
+    "recu_autre": "autre",
 }
 KIND_LABELS = {
     "recu_carburant": "Reçu carburant",
     "recu_peage": "Reçu de péage",
     "facture_reparation": "Facture de réparation",
     "amende": "Amende",
+    "recu_autre": "Autre dépense",
 }
 INCIDENT_WORDS = {
     "accident": "accident", "accroch": "accident", "choc": "accident",
@@ -59,7 +61,8 @@ FIELD_LABELS = {"date": "la date", "amount_fcfa": "le montant", "liters": "les l
 
 HELP = (
     "Je suis l'assistant flotte. Envoyez-moi ici :\n"
-    "• la photo de chaque reçu (carburant, péage, réparation), le jour même ;\n"
+    "• la photo de chaque reçu (carburant, péage, réparation, hébergement…), le jour même ; si vous l'avez "
+    "payé avec votre avance carburant, dites-le avec les boutons et le référent le déduira de l'avance ;\n"
     "• la photo du tableau de bord (compteur et jauge visibles) avant et après chaque plein ;\n"
     "• tout incident (panne, accident, amende), avec une photo et le lieu ;\n"
     "• la photo d'un document renouvelé (assurance, visite technique…).\n\n"
@@ -91,9 +94,9 @@ MENU_CHOICES = {"donner une avance": "avance", "soldes des avances": "soldes", "
                 "declarer un accident": "accident",
                 "aide": "aide", "mes echeances": "echeances", "mon solde": "solde",
                 "je prends le vehicule": "prise", "je remets le vehicule": "remise"}
-DRIVER_BUTTONS = ("vq", "aq", "sq", "gr", "km", "vy", "pl", "rd")   # réponses du chauffeur (changement de véhicule,
-#                         avance, sinistre, remise des clés, kilométrage à confirmer, voyants au contact, plein complet,
-#                         monnaie rendue au référent)
+DRIVER_BUTTONS = ("vq", "aq", "sq", "gr", "km", "vy", "pl", "rd", "ap")   # réponses du chauffeur (changement de
+#                         véhicule, avance, sinistre, remise des clés, kilométrage à confirmer, voyants au contact, plein
+#                         complet, monnaie rendue au référent, autre dépense payée avec l'avance)
 UNAVAILABLE_TEXT = ("Le service est momentanément indisponible : votre message n'a pas pu être enregistré. "
                     "Merci de le renvoyer plus tard.")
 UNAVAILABLE_WARN_S = 1800   # au plus un avertissement par conversation et par demi-heure
@@ -137,15 +140,43 @@ def num(x: float) -> str:
     return f"{x:,.1f}".replace(",", " ").replace(".", ",").removesuffix(",0")
 
 
-def _return_question(name: str, amount) -> str:
+def _return_question(name: str, amount, row: dict | None = None) -> str:
+    """Question au référent sur un justificatif d'avance : monnaie rendue, ou autre dépense (`row` kind depense)."""
+    if row and row.get("kind") == "depense":
+        return (f"🧾 {name} déclare avoir payé {fcfa(amount)} avec son avance carburant : {row.get('label') or 'dépense'}"
+                ". D'accord pour le déduire de son avance ?")
     return (f"↩️ {name} déclare vous avoir rendu {fcfa(amount)} de monnaie sur ses avances carburant. "
             "L'avez-vous bien reçue ?")
 
 
 def _return_actions(return_id) -> list:
-    """Boutons du référent sur un retour de monnaie : oui, non, ou la somme réellement reçue."""
+    """Boutons du référent sur un justificatif d'avance : oui, non, ou la somme réellement admise."""
     return [[("✅ Oui, reçue", f"rm:o:{return_id.hex}"), ("❌ Non", f"rm:n:{return_id.hex}")],
             [("✏️ Autre montant", f"rm:a:{return_id.hex}")]]
+
+
+CATEGORY_LABELS = {"peage": "Péage", "reparation": "Réparation", "entretien": "Entretien", "amende": "Amende",
+                   "autre": "Autre dépense"}
+
+
+def _category_label(category: str) -> str:
+    return CATEGORY_LABELS.get(category, "Dépense")
+
+
+def _expense_label(e: Expense) -> str:
+    """Nature de la dépense pour le référent : « Péage – Grand-Bassam », « Autre dépense – Hôtel du Lac »…"""
+    nature = _category_label(e.category)
+    vendor = (e.vendor or "").strip()[:60]
+    return f"{nature} – {vendor}" if vendor else nature
+
+
+def _spend_actions(return_id) -> list:
+    return [[("✅ Oui, déduire", f"rm:o:{return_id.hex}"), ("❌ Non", f"rm:n:{return_id.hex}")],
+            [("✏️ Autre montant", f"rm:a:{return_id.hex}")]]
+
+
+def _actions_for(row: dict) -> list:
+    return _spend_actions(row["id"]) if row.get("kind") == "depense" else _return_actions(row["id"])
 
 
 @dataclass
@@ -309,6 +340,8 @@ class Agent:
             return self._full_tank_answer(tenant, driver, verb, ref)
         if kind == "rd":
             return self._return_step(tenant, driver, chat_id, verb, ref)
+        if kind == "ap":
+            return self._spend_step(tenant, driver, chat_id, verb, ref)
         yes = verb == "o"
         if kind == "vq":
             change = self.store.pending_vehicle_change(
@@ -676,7 +709,8 @@ class Agent:
             return self._custody_take_start(tenant, driver, msg.chat_id)
         if choice == "remise":
             return self._custody_return_start(tenant, driver, msg.chat_id)
-        if text and not (msg.photo_file_id or msg.document_file_id) and self._typed_return(tenant, driver, msg, text):
+        if text and not (msg.photo_file_id or msg.document_file_id) and (
+                self._typed_return(tenant, driver, msg, text) or self._typed_spend(tenant, driver, msg, text)):
             return
         if text and not (msg.photo_file_id or msg.document_file_id) and self._typed_km(tenant, driver, msg, text):
             return
@@ -1120,7 +1154,10 @@ class Agent:
         fill = self._fill_facts(tenant, vehicle, ex, msg.sent_at) if category == "carburant" and vehicle \
             else (None, None)
         expense_id = self._record_expense(tenant, driver, vehicle, msg, ex, key, sure, sha256, fill)
-        if category != "carburant" or not vehicle or not expense_id:
+        if category != "carburant" and expense_id:
+            self._ask_paid_by_advance(tenant, driver, msg.chat_id, expense_id, ex)
+            return
+        if not vehicle or not expense_id:
             return
         km = ex.odometer_km if ex.odometer_km is not None else fill[0]
         if fill[1] is True:
@@ -1411,14 +1448,20 @@ class Agent:
         if b is None:
             return self.reply(tenant, chat_id, "Aucune avance carburant n'est enregistrée à votre nom.", driver)
         since = self._advance_since(tenant, driver.id)
-        returned = self.store.returned_fcfa(tenant.id, driver.id, since)
-        pending = self.store.returned_fcfa(tenant.id, driver.id, since, "en_attente")
-        receipts = min(b.justified, b.advanced) - min(returned, b.advanced)
+        returned = self.store.returned_fcfa(tenant.id, driver.id, since, kind="monnaie")
+        spent = self.store.returned_fcfa(tenant.id, driver.id, since, kind="depense")
+        pending = self.store.returned_fcfa(tenant.id, driver.id, since, "en_attente", kind="monnaie")
+        pending_spent = self.store.returned_fcfa(tenant.id, driver.id, since, "en_attente", kind="depense")
+        receipts = min(b.justified, b.advanced) - min(returned + spent, b.advanced)
         text = (f"Vos avances carburant : {fcfa(b.advanced)} reçus, {fcfa(max(receipts, 0))} justifiés par des reçus"
+                + (f", {fcfa(spent)} d'autres dépenses acceptées par le référent" if spent else "")
                 + (f", {fcfa(returned)} de monnaie rendue" if returned else "")
                 + f", {fcfa(b.remaining)} restant à justifier.")
         if pending:
             text += f" Monnaie rendue en attente de confirmation du référent : {fcfa(pending)}."
+        if pending_spent:
+            text += f" Autres dépenses en attente d'accord du référent : {fcfa(pending_spent)}."
+        pending += pending_spent
         if b.open_items:
             text += f" Plus ancienne avance non justifiée : celle du {b.open_items[0][0].given_on:%d/%m/%Y}."
         if b.remaining - pending > 0 and self.has_buttons:
@@ -1493,37 +1536,137 @@ class Agent:
                                     "la réception ; le montant sera alors déduit de votre reste à justifier.", driver)
         return None
 
+    # -- autres dépenses payées avec l'avance (hébergement, péage, réparation…) --------------------------
+
+    def _ask_paid_by_advance(self, tenant, driver, chat_id, expense_id, ex: Extraction) -> None:
+        """Reçu hors carburant : le chauffeur dit s'il l'a payé (en tout ou en partie) avec son avance carburant.
+        Rien n'est demandé sans avance à justifier."""
+        if not self.has_buttons or not ex.amount_fcfa or ex.amount_fcfa <= 0:
+            return
+        try:
+            left = self._returnable(tenant, driver)
+        except Exception:
+            log.exception("Solde d'avance introuvable pour %s", driver.full_name)
+            return
+        if left <= 0:
+            return
+        whole = int(min(ex.amount_fcfa, left))
+        self.reply(tenant, chat_id, f"Avez-vous payé cette dépense avec votre avance carburant ? Il vous reste "
+                                    f"{fcfa(left)} à justifier.", driver,
+                   buttons=[[(f"Tout : {fcfa(whole)}", f"ap:t:{expense_id}"), ("Une partie", f"ap:p:{expense_id}")],
+                            [("Non", f"ap:n:{expense_id}")]])
+
+    def _spend_expense(self, tenant, driver, ref: str):
+        found = self.store.find_expense(tenant.id, ref)
+        if not found or found[1].driver_id != driver.id or found[1].category == "carburant":
+            return None
+        return found
+
+    def _spend_step(self, tenant, driver, chat_id, verb: str, ref: str) -> str | None:
+        """Chauffeur : reçu payé avec l'avance en entier (t), en partie (p, puis montant tapé), ou pas (n)."""
+        found = self._spend_expense(tenant, driver, ref)
+        if found is None or verb not in ("t", "p", "n"):
+            return "Cette question n'est plus d'actualité."
+        expense_id, e = found
+        if self.store.spend_for_expense(tenant.id, expense_id):
+            return "Cette dépense est déjà déclarée sur votre avance."
+        if verb == "n":
+            self.store.set_chat_state(tenant.id, chat_id, None)
+            return "Noté : cette dépense n'est pas payée avec l'avance carburant."
+        left = self._returnable(tenant, driver)
+        if left <= 0:
+            return "Il ne vous reste rien à justifier sur vos avances carburant."
+        label = _expense_label(e)
+        if verb == "p":
+            self.store.set_chat_state(tenant.id, chat_id, {"etape": "depense_montant", "depense": str(expense_id)})
+            return self.reply(tenant, chat_id, f"Écrivez la part payée avec l'avance, en FCFA (au plus "
+                                               f"{fcfa(min(e.amount_fcfa or left, left))}, par exemple 3000).", driver)
+        self.store.set_chat_state(tenant.id, chat_id, None)
+        return self._declare_spend(tenant, driver, chat_id, expense_id, e, label, int(min(e.amount_fcfa or 0, left)),
+                                   left)
+
+    def _typed_spend(self, tenant, driver, msg, text: str) -> bool:
+        """Part tapée après « Une partie ». True si le message a été pris en charge."""
+        state = self.store.chat_state(tenant.id, msg.chat_id,
+                                      datetime.now(timezone.utc) - timedelta(minutes=ADVANCE_STATE_MINUTES))
+        if not state or state.get("etape") != "depense_montant":
+            return False
+        m = re.fullmatch(r"(\d[\d .\u202f\u00a0]*)\s*(?:f|fcfa|francs?)?", text.strip(), flags=re.IGNORECASE)
+        found = self._spend_expense(tenant, driver, state.get("depense", ""))
+        if not m or found is None:
+            self.store.set_chat_state(tenant.id, msg.chat_id, None)
+            return False   # autre message : la déclaration est abandonnée
+        expense_id, e = found
+        left = self._returnable(tenant, driver)
+        self.store.set_chat_state(tenant.id, msg.chat_id, None)
+        if self.store.spend_for_expense(tenant.id, expense_id):
+            self.reply(tenant, msg.chat_id, "Cette dépense est déjà déclarée sur votre avance.", driver)
+            return True
+        reply = self._declare_spend(tenant, driver, msg.chat_id, expense_id, e, _expense_label(e),
+                                    int(re.sub(r"\D", "", m[1])), left, retry=state)
+        if reply:
+            self.reply(tenant, msg.chat_id, reply, driver)
+        return True
+
+    def _declare_spend(self, tenant, driver, chat_id, expense_id, e, label: str, amount: int, left: int,
+                       retry: dict | None = None) -> str | None:
+        top = int(min(e.amount_fcfa or left, left))
+        if not 0 < amount <= top:
+            if retry and top > 0:
+                self.store.set_chat_state(tenant.id, chat_id, retry)
+            return (f"Ce montant n'est pas valable : au plus {fcfa(top)} (montant du reçu et reste à justifier). "
+                    "Écrivez-le en chiffres, par exemple 3000." if top > 0 else
+                    "Il ne vous reste rien à justifier sur vos avances carburant.")
+        today = datetime.now(tenant.tz).date()
+        detail = f"{label}, reçu de {fcfa(e.amount_fcfa)}" + (f" du {e.spent_on:%d/%m/%Y}" if e.spent_on else "")
+        return_id = self.store.add_advance_return(tenant.id, driver.id, amount, today, kind="depense",
+                                                  expense_id=expense_id, label=detail[:200])
+        self._audit_quiet(tenant, "chauffeur", "depense_sur_avance_declaree", "advance_return", return_id,
+                          {"montant": amount, "depense": str(expense_id)})
+        row = self.store.advance_return(tenant.id, return_id)
+        self.notify_referents(tenant, _return_question(driver.full_name, amount, row), actions=_spend_actions(return_id),
+                              photo_key=e.receipt_file_key)
+        self.reply(tenant, chat_id, f"C'est noté : {fcfa(amount)} payés avec l'avance ({label}). Je demande l'accord "
+                                    "du référent ; le montant sera alors déduit de votre reste à justifier.", driver)
+        return None
+
+    # -- décision du référent sur un justificatif d'avance (monnaie rendue ou autre dépense) ------------
+
     def _return_blocked(self, tenant, chat_id, row, amount: float | None) -> str | None:
-        """Raison de refuser la décision du référent sur un retour de monnaie en attente, sinon None.
+        """Raison de refuser la décision du référent sur un justificatif en attente, sinon None.
         `amount` : somme à déduire (None pour un refus)."""
         own = next((d for d in self.store.list_drivers(tenant.id, with_inactive=True)
                     if d.id == row["driver_id"]), None)
         if own and own.telegram_chat_id == chat_id:
-            return "Vous ne pouvez pas confirmer votre propre monnaie : un autre référent doit le faire."
+            return "Vous ne pouvez pas confirmer votre propre déclaration : un autre référent doit le faire."
         if amount is not None:
             b = self._balance(tenant, row["driver_id"])
             if b is None or amount > b.remaining:
                 # Des reçus comptés depuis la déclaration ont réduit le reste : le retour dépasserait l'avance.
                 left = fcfa(b.remaining) if b else fcfa(0)
-                return (f"Ce retour de {fcfa(amount)} dépasse ce qui reste à justifier ({left}) : "
+                what = "Cette dépense" if row.get("kind") == "depense" else "Ce retour"
+                return (f"{what} de {fcfa(amount)} dépasse ce qui reste à justifier ({left}) : "
                         "non enregistré. Le chauffeur peut déclarer à nouveau le bon montant.")
         return None
 
     def _return_decision(self, tenant, chat_id, verb: str, ref: str, received: int | None = None) -> str | None:
-        """Référent : monnaie bien reçue (o), pas reçue (n), ou autre montant reçu (a, puis montant tapé).
-        Seule la monnaie confirmée justifie l'avance."""
+        """Référent : monnaie bien reçue ou dépense acceptée (o), refusée (n), ou autre montant (a, puis montant
+        tapé). Seuls les montants confirmés justifient l'avance."""
         return_id = uuid.UUID(hex=ref)
         row = self.store.advance_return(tenant.id, return_id)
+        spend = bool(row) and row.get("kind") == "depense"
+        done = "Cette dépense a déjà été traitée." if spend else "Ce retour de monnaie a déjà été traité."
         if verb == "a" and received is None:
             if row is None or row["status"] != "en_attente":
-                return "Ce retour de monnaie a déjà été traité."
+                return done
             blocked = self._return_blocked(tenant, chat_id, row, None)
             if blocked:
                 return blocked
             self.store.set_chat_state(tenant.id, chat_id, {"etape": "monnaie_recue", "retour": return_id.hex})
-            return self.reply(tenant, chat_id, f"Écrivez le montant que vous avez réellement reçu, en FCFA "
-                                               f"(déclaré : {fcfa(row['amount_fcfa'])}). Écrivez 0 si vous n'avez "
-                                               "rien reçu.")
+            ask = ("Écrivez le montant à déduire de l'avance, en FCFA" if spend else
+                   "Écrivez le montant que vous avez réellement reçu, en FCFA")
+            return self.reply(tenant, chat_id, f"{ask} (déclaré : {fcfa(row['amount_fcfa'])}). Écrivez 0 pour "
+                                               f"{'ne rien déduire' if spend else 'rien reçu'}.")
         if verb == "a" and received == 0:
             verb = "n"
         yes = verb in ("o", "a")
@@ -1536,30 +1679,48 @@ class Agent:
         if row is None or not self.store.decide_advance_return(
                 tenant.id, return_id, "confirmee" if yes else "contestee", chat_id,
                 amount=amount if verb == "a" else None):
-            return "Ce retour de monnaie a déjà été traité."
+            return done
         gap = yes and amount != declared
-        self._audit_quiet(tenant, f"referent:{chat_id}", "monnaie_confirmee" if yes else "monnaie_contestee",
-                          "advance_return", return_id,
+        action = ("depense_sur_avance_acceptee" if yes else "depense_sur_avance_refusee") if spend else \
+            ("monnaie_confirmee" if yes else "monnaie_contestee")
+        self._audit_quiet(tenant, f"referent:{chat_id}", action, "advance_return", return_id,
                           {"montant": amount if yes else declared, **({"declare": declared} if gap else {})})
         driver = next((d for d in self.store.list_drivers(tenant.id, with_inactive=True) if d.id == row["driver_id"]),
                       None)
         name = driver.full_name if driver else "le chauffeur"
+        what = row.get("label") or "dépense"
         if driver and driver.telegram_chat_id:
             try:
                 if yes:
                     b = self._balance(tenant, driver.id)
                     rest = f" Reste à justifier : {fcfa(b.remaining)}." if b else ""
-                    said = (f"Le référent indique avoir reçu {fcfa(amount)} sur les {fcfa(declared)} que vous avez "
-                            f"déclaré rendre : {fcfa(amount)} sont déduits." if gap else
-                            f"Le référent confirme avoir reçu les {fcfa(amount)} que vous avez rendus.")
+                    if spend:
+                        said = (f"Le référent accepte de déduire {fcfa(amount)} de votre avance sur les "
+                                f"{fcfa(declared)} déclarés ({what})." if gap else
+                                f"Le référent accepte de déduire {fcfa(amount)} de votre avance ({what}).")
+                    else:
+                        said = (f"Le référent indique avoir reçu {fcfa(amount)} sur les {fcfa(declared)} que vous "
+                                f"avez déclaré rendre : {fcfa(amount)} sont déduits." if gap else
+                                f"Le référent confirme avoir reçu les {fcfa(amount)} que vous avez rendus.")
                     self.reply(tenant, driver.telegram_chat_id, said + rest, driver)
+                elif spend:
+                    self.reply(tenant, driver.telegram_chat_id, f"Le référent refuse de déduire {fcfa(declared)} de "
+                                                                f"votre avance ({what}) : ils restent à justifier. "
+                                                                "Voyez-le directement.", driver)
                 else:
                     self.reply(tenant, driver.telegram_chat_id, f"Le référent dit ne pas avoir reçu les "
                                                                 f"{fcfa(declared)} de monnaie : ils restent "
                                                                 "à justifier. Voyez-le directement.", driver)
             except Exception as err:
-                erreurs.record(f"monnaie rendue ({tenant.slug})", err)
-                log.exception("Chauffeur non prévenu de la décision sur la monnaie rendue")
+                erreurs.record(f"justificatif d'avance ({tenant.slug})", err)
+                log.exception("Chauffeur non prévenu de la décision du référent sur son avance")
+        if spend:
+            if gap:
+                return (f"Merci : {fcfa(amount)} déduits de l'avance de {name} (déclaré : {fcfa(declared)}). "
+                        "Je le préviens de l'écart.")
+            if yes:
+                return f"Merci : {fcfa(amount)} déduits de l'avance de {name} ({what})."
+            return f"C'est noté : les {fcfa(declared)} restent à justifier par {name}. Je l'en informe."
         if gap:
             return (f"Merci : {fcfa(amount)} reçus de {name} (déclaré : {fcfa(declared)}), déduits de son reste "
                     "à justifier. Je le préviens de l'écart.")
@@ -1568,7 +1729,7 @@ class Agent:
         return f"C'est noté : les {fcfa(declared)} de {name} restent à justifier. Je l'en informe."
 
     def _typed_received(self, tenant, msg, text: str) -> bool:
-        """Montant tapé par le référent après « Autre montant » sur un retour de monnaie."""
+        """Montant tapé par le référent après « Autre montant » sur un justificatif d'avance."""
         state = self.store.chat_state(tenant.id, msg.chat_id,
                                       datetime.now(timezone.utc) - timedelta(minutes=ADVANCE_STATE_MINUTES))
         if not state or state.get("etape") != "monnaie_recue":
@@ -1581,8 +1742,8 @@ class Agent:
             if row and row["status"] == "en_attente":
                 name = next((d.full_name for d in self.store.list_drivers(tenant.id, with_inactive=True)
                              if d.id == row["driver_id"]), "Le chauffeur")
-                self.reply(tenant, msg.chat_id, _return_question(name, row["amount_fcfa"]),
-                           buttons=_return_actions(row["id"]))
+                self.reply(tenant, msg.chat_id, _return_question(name, row["amount_fcfa"], row),
+                           buttons=_actions_for(row))
             return False
         amount = int(re.sub(r"\D", "", m[1]))
         if amount > 10_000_000:
